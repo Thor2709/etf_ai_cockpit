@@ -165,6 +165,53 @@ def test_edgar_debt_adds_disjoint_borrowings_and_normalizes_lease_inclusive_tota
     assert lease_row["ib_debt"] == 100.0 and lease_row["lease_liabilities"] == 25.0
 
 
+LEASE_DEBT_TAGS = ["LongTermDebtAndCapitalLeaseObligations", "LongTermDebtAndCapitalLeaseObligationsCurrent", "DebtCurrent"]
+
+
+def _debt_row(facts: dict[str, float], config: dict = CONFIG) -> dict:
+    payload = _companyfacts()
+    gaap = payload["facts"]["us-gaap"]
+    del gaap["LongTermDebtNoncurrent"], gaap["LongTermDebtCurrent"]
+    for name, value in facts.items():
+        gaap[name] = {"units": {"USD": [_fact(None, "2025-12-31", value, "2026-02-10")]}}
+    row = next(row for row in src.parse_edgar_companyfacts(payload, config, source_ref="test") if row["period_type"] == "FY")
+    return {**row, "_status": json.loads(row.get("value_status") or "{}").get("ib_debt")}
+
+
+def test_edgar_lease_inclusive_debt_tags_count_finance_leases_once_in_the_configured_tags() -> None:
+    # ABBV files only the debt-and-lease tags; finance leases inside them are counted once, in lease_liabilities
+    row = _debt_row({"LongTermDebtAndCapitalLeaseObligations": 1000.0, "LongTermDebtAndCapitalLeaseObligationsCurrent": 100.0,
+                     "ShortTermBorrowings": 0.0, "FinanceLeaseLiabilityNoncurrent": 20.0, "FinanceLeaseLiabilityCurrent": 5.0})
+    assert (row["ib_debt"], row["_status"], row["lease_liabilities"]) == (1075.0, "derived", 25.0)
+
+
+def test_edgar_debt_current_replaces_the_current_parts_it_already_holds() -> None:
+    config = {**CONFIG, "sec_edgar_concepts": {**CONFIG["sec_edgar_concepts"], "debt_parts": [*CONFIG["sec_edgar_concepts"]["debt_parts"], *LEASE_DEBT_TAGS]}}
+    row = _debt_row({"LongTermDebtNoncurrent": 900.0, "LongTermDebtCurrent": 50.0, "ShortTermBorrowings": 30.0,
+                     "DebtCurrent": 85.0, "FinanceLeaseLiabilityCurrent": 5.0}, config)
+    assert (row["ib_debt"], row["_status"]) == (980.0, "derived")  # 900 + 85 - 5 finance lease; 50 and 30 are inside DebtCurrent
+    smaller = _debt_row({"LongTermDebtNoncurrent": 900.0, "LongTermDebtCurrent": 50.0, "CommercialPaper": 30.0, "DebtCurrent": 50.0}, config)
+    assert smaller["ib_debt"] == 980.0  # IFF/BMY: a DebtCurrent below the parts it should hold does not hold them; the parts are used
+    lease_parts = _debt_row({"LongTermDebtAndCapitalLeaseObligations": 1000.0, "LongTermDebtNoncurrent": 980.0,
+                             "LongTermDebtAndCapitalLeaseObligationsCurrent": 100.0, "FinanceLeaseLiabilityNoncurrent": 20.0}, config)
+    assert lease_parts["ib_debt"] == 1080.0  # LongTermDebtNoncurrent is inside the lease-inclusive tag: never added twice
+    missing_leg = _debt_row({"DebtCurrent": 85.0}, config)
+    assert (missing_leg["ib_debt"], missing_leg["_status"]) == (85.0, "partial")  # no non-current leg: never zero-filled
+
+
+def test_edgar_debt_totals_never_add_a_part_they_already_hold() -> None:
+    parts = [*CONFIG["sec_edgar_concepts"]["debt_parts"], *LEASE_DEBT_TAGS]
+    including = {**CONFIG, "sec_edgar_concepts": {**CONFIG["sec_edgar_concepts"], "debt_parts": parts,
+                                                  "debt_total": ["LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities"]}}
+    facts = {"LongTermDebtAndCapitalLeaseObligations": 1000.0, "LongTermDebtAndCapitalLeaseObligationsCurrent": 100.0,
+             "ShortTermBorrowings": 40.0, "DebtCurrent": 145.0, "FinanceLeaseLiabilityNoncurrent": 20.0, "FinanceLeaseLiabilityCurrent": 5.0}
+    row = _debt_row({**facts, "LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities": 1100.0}, including)
+    assert (row["ib_debt"], row["_status"]) == (1115.0, "derived")  # 1100 - 25 finance leases + 40 short-term borrowings
+    long_term = {**CONFIG, "sec_edgar_concepts": {**CONFIG["sec_edgar_concepts"], "debt_parts": parts, "debt_total": ["LongTermDebt"]}}
+    row = _debt_row({**facts, "LongTermDebt": 1050.0}, long_term)
+    assert row["ib_debt"] == 1090.0  # LongTermDebt excludes leases; only the short-term borrowings are added
+
+
 def test_edgar_without_user_agent_is_unavailable_with_the_exact_step() -> None:
     result = src.fetch_edgar("0000789019", CONFIG, user_agent=None)
     assert result.status == "unavailable" and "ETF_COCKPIT_SEC_EDGAR_USER_AGENT" in result.reason

@@ -56,8 +56,9 @@ sec_edgar_concepts:
   dividends_paid: [PaymentsOfDividendsCommonStock, PaymentsOfDividends]
   equity_parent: [StockholdersEquity]
   minority_interest: [MinorityInterest]
-  debt_parts: [LongTermDebtNoncurrent, LongTermDebtCurrent, ShortTermBorrowings, CommercialPaper]
-  debt_total: [LongTermDebt, DebtAndCapitalLeaseObligations]
+  # A broader part replaces the parts it holds; finance leases inside a debt-and-lease tag count once, in lease_liabilities.
+  debt_parts: [LongTermDebtNoncurrent, LongTermDebtCurrent, ShortTermBorrowings, CommercialPaper, LongTermDebtAndCapitalLeaseObligations, LongTermDebtAndCapitalLeaseObligationsCurrent, DebtCurrent]
+  debt_total: [LongTermDebt, DebtAndCapitalLeaseObligations, LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities]
   lease_parts: [OperatingLeaseLiabilityNoncurrent, OperatingLeaseLiabilityCurrent, FinanceLeaseLiabilityNoncurrent, FinanceLeaseLiabilityCurrent]
   cash: [CashAndCashEquivalentsAtCarryingValue]
   short_term_investments: [ShortTermInvestments, MarketableSecuritiesCurrent, AvailableForSaleSecuritiesDebtSecuritiesCurrent]

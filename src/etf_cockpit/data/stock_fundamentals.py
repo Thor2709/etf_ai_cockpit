@@ -195,7 +195,7 @@ def append_period_rows(existing: pd.DataFrame, instrument_id: str, rows: Iterabl
         return key
 
     mine = frame[frame["instrument_id"].astype(str) == instrument_id]
-    for _, row in mine.sort_values("known_at").iterrows():
+    for _, row in mine.sort_values("known_at", kind="mergesort").iterrows():
         latest[version_key(row)] = row
     for row in rows:
         key = version_key(row)
@@ -232,7 +232,7 @@ def append_period_rows_batch(
     as the original one-row-at-a-time path.
     """
     mine = existing.loc[existing["instrument_id"].astype(str) == instrument_id]
-    ordered = mine.sort_values("known_at").copy()
+    ordered = mine.sort_values("known_at", kind="mergesort").copy()
     ordered["__visible_at"] = ordered["known_at"].astype(str)
     ordered["__rank"] = range(len(ordered))
     visible = ordered.sort_values("__visible_at", kind="mergesort").to_dict("records")
@@ -409,7 +409,7 @@ def _merged_view(
         by_source.setdefault(str(row["source"]), []).append(row)
     chosen: list[dict[str, Any]] = []
     for source in sorted(by_source, key=lambda name: rank.get(name, len(rank))):
-        known = by_source[source]
+        known = by_source[source][::-1]  # at an equal known_at the later-appended row is the newer version (a re-parse)
         latest = max(known, key=lambda item: item["_known"])
         merged_source = dict(latest)
         # A sparse later statement row is not evidence that an earlier field was retracted: carry each
@@ -476,7 +476,12 @@ def _merged_view(
     # may restore income removed by a newer filing's ownership-scope guard.
     # The one exception is a source that verified the attribution itself and said so with an explicit
     # ``observed`` state on the field (ESEF: ProfitLossAttributableToOwnersOfParent is parent-only by definition).
-    verified_parent_income = field_sources.get("net_income_parent") == "esef" and field_status.get("net_income_parent") == "observed"
+    # SEC NetIncomeLoss is parent-only too; its state counts only when the income and the NCI come from one version,
+    # whose parse saw the NCI and checked every selected concept.
+    income_source, income_state = field_sources.get("net_income_parent"), field_status.get("net_income_parent")
+    verified_parent_income = (income_source == "esef" and income_state == "observed") or (
+        income_source == "sec_edgar" and income_state in ("observed", "derived")
+        and values.get("_net_income_parent_known_at") == values.get("_minority_interest_known_at"))
     blocked_parent_income = (values.get("minority_interest") or 0.0) > 0.0 and not verified_parent_income
     if blocked_parent_income:
         for name in ("net_income_parent", "_net_income_parent_currency", "_net_income_parent_known_at"):

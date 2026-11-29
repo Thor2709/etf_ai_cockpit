@@ -937,6 +937,9 @@ class _Builder:
         if window is None:
             self.metrics["fcf_conversion"] = _missing("fcf_conversion", self._no_window("cash flow and net income", ("cfo", "capex", "net_income_parent")), formula)
             return
+        if any((period.values.get("minority_interest") or 0.0) != 0.0 for period in window.periods):
+            self.metrics["fcf_conversion"] = _missing("fcf_conversion", "ownership scope mismatch: consolidated free cash flow and parent-only net income with non-controlling interests", formula)
+            return
         net_income = sm.window_sum(window, "net_income_parent")
         fcf = sm.free_cash_flow(sm.window_sum(window, "cfo"), sm.window_sum(window, "capex"))
         if net_income is None or fcf is None:
