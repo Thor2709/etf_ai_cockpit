@@ -1319,7 +1319,9 @@ def _mark_recovery_required(
         return
 
 
-def _cleanup_schema3_transaction(payload: dict[str, object], journal_path: Path) -> None:
+def _cleanup_schema3_transaction(
+    payload: dict[str, object], journal_path: Path, *, staged_committed: bool = False
+) -> None:
     """Cleanup only evidence whose ownership is verified under native guards."""
     authority = _authority_from_payload(payload, journal_path)
     staged = payload.get("staged_paths", [])
@@ -1328,8 +1330,8 @@ def _cleanup_schema3_transaction(payload: dict[str, object], journal_path: Path)
     for value in staged:
         if not isinstance(value, str):
             raise QuarantineError("schema3 staged path is invalid")
-        if not os.path.lexists(value):
-            continue  # renamed at commit (flushed there) or never staged: no entry change to flush
+        if staged_committed and not os.path.lexists(value):
+            continue  # renamed and flushed at this process's commit: no entry change to flush
         _retry_unlink(Path(value))
         _fsync_directory(Path(value).parent)
     marker_values = payload.get("marker_paths", [])
@@ -2169,7 +2171,7 @@ def atomic_write_group(
         journal_payload["updated_at"] = datetime.now(timezone.utc).isoformat()
         _write_journal(journal_path, journal_payload)
         hook("cleaned")
-        _cleanup_schema3_transaction(journal_payload, journal_path)
+        _cleanup_schema3_transaction(journal_payload, journal_path, staged_committed=True)
         return tuple(
             AtomicWriteResult(
                 destination=destination,
