@@ -16,8 +16,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import pickle
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import ExitStack
 from dataclasses import asdict, dataclass, field, fields
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -25,6 +28,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
 
 from etf_cockpit.application.feature_service import FeatureService
 from etf_cockpit.analysis.stock_universe import with_as_traded_factors
@@ -41,6 +45,7 @@ from etf_cockpit.core.config import AppConfig, load_config
 from etf_cockpit.core.values import finite_float_or_none
 from etf_cockpit.core.versioning import build_version_registry
 from etf_cockpit.data.duckdb_store import load_prices
+from etf_cockpit.data.provenance import sha256_dataframe
 from etf_cockpit.data.fx_data import fx_cross_rate_memo, fx_rates_for_prices, fx_run_memo
 from etf_cockpit.data.reference_data import load_reference_dataset
 from etf_cockpit.data.score_history_backfill import (
@@ -238,6 +243,7 @@ def backfill_score_history(
     workers: int = 1,
     survivorship_mode: str = STRICT_MODE,
     completed_at: datetime | None = None,
+    frame_cache: bool = True,
 ) -> BackfillResult:
     """Compute and store the canonical score for each selected historical session; resumable.
 
@@ -259,6 +265,9 @@ def backfill_score_history(
     ``completed_at`` (t_S) makes this the forward nightly run of the one session ``start == end`` (SDD C4): rows get the
     ``forward_nightly`` provenance and ``run_completed_at`` = t_S, stored forward rows of that session are reused, and a
     scoring error raises. Historical runs never rewrite a session that has forward rows.
+
+    ``frame_cache`` keeps the prepared run frame under ``data/derived/cache/score_backfill_frame`` keyed by the price rows,
+    the FX rows and the code; a later run with the same inputs (e.g. the nightly forward run) maps it. False bypasses it.
     """
 
     root = Path(root)
@@ -376,22 +385,37 @@ def backfill_score_history(
             eligibility=existing_eligibility,
             survivorship_unverified=unverified_instruments(existing_eligibility),
         )
+    pool = workers > 1 and len(todo) > 1
+    frame_file: Path | None = None
     try:
-        # As-traded factors once per run (S6); score_as_of reuses them (with_as_traded_factors is idempotent).
-        try:
-            as_traded = with_as_traded_factors(frame)
-        except Exception as exc:  # fail closed per session, as score_as_of does; a forward run fails loudly (SDD C4)
-            if completed_at is not None:
-                raise
-            unavailable.update({session.isoformat(): f"{type(exc).__name__}: {str(exc)[:200]}" for _index, session in todo})
-            as_traded, todo = frame, []
+        # The prepared run frame (BF4): as-traded factors (S6) and the run parse (B3), kept between runs under the key of
+        # its inputs (prices, FX, code). Pool workers map the same file instead of receiving and re-parsing the frame.
+        key = _frame_key(frame, fx) if todo and frame_cache else ""
+        if key:
+            frame_file = root / _FRAME_CACHE_RELATIVE / f"{key}.arrow"
+        run_prices = _read_run_frame(frame_file, key, membership) if frame_file is not None else None
+        as_traded = run_prices.prices if run_prices is not None else frame
+        if run_prices is None and todo:
+            try:
+                as_traded = with_as_traded_factors(frame)  # score_as_of reuses them (with_as_traded_factors is idempotent)
+            except Exception as exc:  # fail closed per session, as score_as_of does; a forward run fails loudly (SDD C4)
+                if completed_at is not None:
+                    raise
+                unavailable.update({session.isoformat(): f"{type(exc).__name__}: {str(exc)[:200]}" for _index, session in todo})
+                todo = []
+        if run_prices is None and todo:
+            run_prices = _RunPrices.parse(as_traded, membership)
+            if frame_file is None and pool:  # bypassed cache: a file for this run's workers only
+                frame_file = root / _FRAME_CACHE_RELATIVE / f"pool-{os.getpid()}.arrow"
+            if frame_file is not None:
+                _write_run_frame(frame_file, run_prices, key)
         # FX quote days validated once per run (S6, OD-14): the memo is keyed by a day's quote rows, so a session reuses
-        # only a result for rows its own book holds. The run FX memo (B2, B5) reads the FX frame once for all sessions.
-        # Serial sessions only; pool workers keep their per-session books.
-        run_prices = _RunPrices.parse(as_traded, membership) if todo else None
+        # only a result for rows its own book holds. The run FX memo (B2, B5) reads the FX frame once for all sessions;
+        # each pool worker opens the same memo for its own sessions.
         last = max((session for _index, session in todo), default=start)
-        with fx_cross_rate_memo(), fx_run_memo(fx, known_by=datetime(last.year, last.month, last.day, 23, 59, 59, tzinfo=timezone.utc)):
-            for index, session, outcome in _score_sessions(config, as_traded, todo, fx, registry_signature, excluded, workers, membership, completed_at, reference_order_value, run_prices):
+        known_by = datetime(last.year, last.month, last.day, 23, 59, 59, tzinfo=timezone.utc)
+        with fx_cross_rate_memo(), fx_run_memo(fx, known_by=known_by):
+            for index, session, outcome in _score_sessions(config, as_traded, todo, fx, registry_signature, excluded, workers, membership, completed_at, reference_order_value, run_prices, frame_file, known_by):
                 say(f"[{index}/{len(sessions)}] scored as of {session}")
                 if isinstance(outcome, str):  # fail closed per session: never store a partial or guessed run
                     unavailable[session.isoformat()] = outcome
@@ -410,6 +434,8 @@ def backfill_score_history(
                     persist()
     finally:
         result = persist()  # also preserve completed sessions when a process pool dies
+        if frame_file is not None and not key:
+            frame_file.unlink(missing_ok=True)
     return result
 
 
@@ -434,14 +460,117 @@ class _RunPrices:
         return cls(prices, membership, dates, pd.to_datetime(dates).to_numpy(dtype="datetime64[D]"), codes, pd.Index(ids))
 
 
+_FRAME_CACHE_RELATIVE = Path("data") / "derived" / "cache" / "score_backfill_frame"
+_FRAME_FORMAT = "score_backfill_frame.v1"
+
+
+def _frame_key(prices: pd.DataFrame, fx: pd.DataFrame | None) -> str:
+    """Identity of a prepared run frame's inputs: the price rows (values, dtypes, index), the FX rows and the code."""
+
+    parts: list[object] = [_FRAME_FORMAT, _score_engine_hash()]
+    for frame in (prices, fx):
+        if frame is None:
+            parts.append(None)
+            continue
+        index = hashlib.sha256(pd.util.hash_pandas_object(frame.index, index=False).to_numpy().tobytes()).hexdigest()
+        parts.append([sha256_dataframe(frame), index, [[str(name), str(dtype)] for name, dtype in frame.dtypes.items()]])
+    return hashlib.sha256(json.dumps(parts).encode("utf-8")).hexdigest()
+
+
+def _write_run_frame(path: Path, run: _RunPrices, key: str) -> None:
+    """One Arrow IPC file of ``run`` (atomic). Text columns go as codes + a dictionary; any column whose values or
+    missing markers Arrow would not return exactly (e.g. NaN in a text column, ``None`` in a bool column) goes pickled."""
+
+    prices = run.prices
+    arrays: dict[str, pa.Array] = {"__index": pa.array(prices.index.to_numpy()) if prices.index.dtype.kind == "i" else pa.nulls(len(prices))}
+    kinds: dict[str, str] = {}
+    pickled: dict[str, object] = {} if prices.index.dtype.kind == "i" else {"__index": prices.index}
+    for name in prices.columns:
+        column = prices[name]
+        values = column.to_numpy()
+        if name == "date":
+            kinds[name] = "date"  # equals run.dates; rebuilt from the day ordinals
+            continue
+        if isinstance(column.dtype, np.dtype) and column.dtype.kind in "biufmM":
+            arrays[name], kinds[name] = pa.array(values), "numpy"  # no null mapping: NaN/NaT stay values (zero-copy read)
+            continue
+        if isinstance(column.dtype, pd.DatetimeTZDtype):
+            arrays[name], kinds[name] = pa.Array.from_pandas(column), "arrow"
+            continue
+        missing = column.isna().to_numpy()
+        if column.dtype == object and pd.api.types.infer_dtype(values, skipna=True) in {"string", "empty"} and all(value is None for value in values[missing]):
+            arrays[name], kinds[name] = pa.array(values, type=pa.string(), from_pandas=True).dictionary_encode(), "dict"
+            continue
+        pickled[name], kinds[name] = values, "pickle"
+    arrays["__days"] = pa.array(run.days.view("int64"))
+    arrays["__codes"] = pa.array(np.asarray(run.codes, dtype="int64"))
+    metadata = {
+        "format": _FRAME_FORMAT, "key": key, "columns": json.dumps(kinds), "ids": json.dumps([str(value) for value in run.ids]),
+        "pickled": pickle.dumps(pickled, protocol=pickle.HIGHEST_PROTOCOL),
+    }
+    table = pa.Table.from_arrays(list(arrays.values()), names=list(arrays), metadata=metadata)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    partial = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        with pa.OSFile(str(partial), "wb") as sink, pa.ipc.new_file(sink, table.schema) as writer:
+            writer.write_table(table)
+        os.replace(partial, path)  # a reader sees the whole file or none
+    finally:
+        partial.unlink(missing_ok=True)
+    if key:  # one kept frame per root: older keys are stale
+        for old in path.parent.glob("*.arrow"):
+            if old != path and len(old.stem) == len(key):
+                try:
+                    old.unlink()
+                except OSError:  # mapped by another process
+                    pass
+
+
+def _read_run_frame(path: Path, key: str | None, membership: ListingHistory) -> _RunPrices | None:
+    """The run frame of ``path`` memory-mapped, or None when the file is missing, partial, corrupt or of another ``key``
+    (None: any key)."""
+
+    try:
+        table = pa.ipc.open_file(pa.memory_map(str(path))).read_all()
+        metadata = table.schema.metadata or {}
+        if metadata.get(b"format") != _FRAME_FORMAT.encode() or (key is not None and metadata.get(b"key") != key.encode()):
+            return None
+        kinds = json.loads(metadata[b"columns"])
+        pickled = pickle.loads(metadata[b"pickled"])
+        ids = pd.Index(json.loads(metadata[b"ids"]), dtype=object)
+    except (OSError, ValueError, KeyError, EOFError, pickle.UnpicklingError, pa.ArrowException):
+        return None
+
+    def numpy(name: str) -> np.ndarray:
+        return table.column(name).combine_chunks().to_numpy(zero_copy_only=False)
+
+    index = pickled["__index"] if "__index" in pickled else pd.Index(numpy("__index"))
+    days = numpy("__days").view("datetime64[D]")
+    dates = _as_dates(pd.Series(days, index=index))
+    columns: dict[str, object] = {}
+    for name, kind in kinds.items():
+        if kind == "date":
+            columns[name] = dates
+        elif kind == "numpy":
+            columns[name] = numpy(name)
+        elif kind == "arrow":
+            columns[name] = table.column(name).to_pandas().set_axis(index)
+        elif kind == "dict":
+            array = table.column(name).combine_chunks()
+            codes = array.indices.fill_null(-1).to_numpy(zero_copy_only=False)
+            columns[name] = np.append(array.dictionary.to_numpy(zero_copy_only=False).astype(object), None)[codes]
+        else:
+            columns[name] = pickled[name]
+    prices = pd.DataFrame(columns, index=index, copy=False)
+    return _RunPrices(prices, membership, prices["date"], days, numpy("__codes"), ids)
+
+
 _WORKER_STATE: dict[str, Any] = {}
 
 
-def _worker_init(config: AppConfig, prices: pd.DataFrame, fx_rates: pd.DataFrame | None, registry_signature: str, excluded: Mapping[str, str] | None, membership: ListingHistory, reference_order_value_eur: float | None = None) -> None:
-    import os
-
+def _worker_init(config: AppConfig, frame_file: Path, fx_rates: pd.DataFrame | None, registry_signature: str, excluded: Mapping[str, str] | None, membership: ListingHistory, reference_order_value_eur: float | None = None, known_by: datetime | None = None) -> None:
     os.environ["CUDA_VISIBLE_DEVICES"] = "-1"  # an empty value deletes the variable on Windows: the GPU stays visible
-    _WORKER_STATE.update(config=config, prices=prices, fx=fx_rates, registry=registry_signature, excluded=excluded, membership=membership, reference=reference_order_value_eur)
+    _WORKER_STATE.update(config=config, frame_file=frame_file, fx=fx_rates, registry=registry_signature, excluded=excluded, membership=membership, reference=reference_order_value_eur, known_by=known_by)
 
 
 def _score_one(config: AppConfig, prices: pd.DataFrame, session: date, fx_rates: pd.DataFrame | None, registry_signature: str, excluded: Mapping[str, str] | None, membership: ListingHistory, completed_at: datetime | None = None, reference_order_value_eur: float | None = None, run_prices: _RunPrices | None = None):
@@ -458,10 +587,19 @@ def _score_one(config: AppConfig, prices: pd.DataFrame, session: date, fx_rates:
 
 def _worker_score(session: date):
     state = _WORKER_STATE
-    return _score_one(state["config"], state["prices"], session, state["fx"], state["registry"], state["excluded"], state["membership"], None, state["reference"])
+    if "run_prices" not in state:  # once per worker: map the run frame and open the run FX memo for all its sessions
+        run_prices = _read_run_frame(state["frame_file"], None, state["membership"])  # the parent's file of this run
+        if run_prices is None:
+            raise RuntimeError(f"prepared run frame unreadable: {state['frame_file']}")
+        scopes = ExitStack()
+        scopes.enter_context(fx_cross_rate_memo())
+        scopes.enter_context(fx_run_memo(state["fx"], known_by=state["known_by"]))
+        state.update(run_prices=run_prices, scopes=scopes)
+    run_prices = state["run_prices"]
+    return _score_one(state["config"], run_prices.prices, session, state["fx"], state["registry"], state["excluded"], state["membership"], None, state["reference"], run_prices)
 
 
-def _score_sessions(config, frame, todo, fx, registry_signature, excluded, workers, membership, completed_at=None, reference_order_value_eur=None, run_prices=None):
+def _score_sessions(config, frame, todo, fx, registry_signature, excluded, workers, membership, completed_at=None, reference_order_value_eur=None, run_prices=None, frame_file=None, known_by=None):
     """Yield ``(index, session, outcome)`` in session order; outcome is ``(run, eligibility)`` or an error string."""
 
     if workers <= 1 or len(todo) <= 1:  # a forward run has one session, so it always takes this branch
@@ -476,7 +614,7 @@ def _score_sessions(config, frame, todo, fx, registry_signature, excluded, worke
             max_workers=min(workers, len(todo)),
             mp_context=multiprocessing.get_context("spawn"),
             initializer=_worker_init,
-            initargs=(config, frame, fx, registry_signature, excluded, membership, reference_order_value_eur),
+            initargs=(config, frame_file, fx, registry_signature, excluded, membership, reference_order_value_eur, known_by),
         )
     except PermissionError:
         # Some Windows sandboxes deny multiprocessing's named pipes. No tasks
