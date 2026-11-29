@@ -1269,7 +1269,7 @@ def _factor_attribution(
             {
                 "etf_id": selected["instrument_id"].astype(str),
                 "current_weight": 1.0 / len(selected),
-                "market_value_eur": selected["size_value"].map(_float_or_none).fillna(1.0)
+                "market_value_eur": selected["size_value"].map(_float_or_none).astype(float).fillna(1.0)
                 if "size_value" in selected
                 else 1.0,
             }
