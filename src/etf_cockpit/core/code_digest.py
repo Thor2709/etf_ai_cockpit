@@ -60,5 +60,6 @@ def code_digest(package: Path, root_module: str) -> str:
                     todo.append(target.value)  # a constant module name resolves like an import statement
     digest = hashlib.sha256(Path(compiled.__file__).read_bytes())
     for path in sorted(files if files is not None else package.rglob("*.py")):
-        digest.update(path.relative_to(package).as_posix().encode("utf-8") + b"\0" + path.read_bytes())
+        # LF and CRLF checkouts of one git tree (core.autocrlf) give one key; the kernel bytes above stay raw.
+        digest.update(path.relative_to(package).as_posix().encode("utf-8") + b"\0" + path.read_bytes().replace(b"\r\n", b"\n"))
     return digest.hexdigest()

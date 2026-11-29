@@ -23,3 +23,17 @@ def test_seed_key_follows_the_snapshot_builder_import_closure(tmp_path: Path, mo
     key = conftest._seed_key()
     assert edit("application/rank_validation_service.py") == key  # outside the closure: the seed is kept
     assert edit("application/snapshot_builder.py") != key
+
+
+def test_code_digest_ignores_crlf_checkouts(tmp_path: Path) -> None:
+    from etf_cockpit.core.code_digest import code_digest
+
+    sources = {"__init__.py": "", "a.py": "from etf_cockpit import b\n\nVALUE = b.VALUE\n", "b.py": "VALUE = 1\n"}
+    digests = []
+    for name, newline in (("lf", "\n"), ("crlf", "\r\n")):  # core.autocrlf=true checks the same tree out with CRLF
+        package = tmp_path / name / "etf_cockpit"
+        package.mkdir(parents=True)
+        for file, text in sources.items():
+            (package / file).write_bytes(text.replace("\n", newline).encode("utf-8"))
+        digests.append(code_digest(package, "etf_cockpit.a"))
+    assert digests[0] == digests[1]
