@@ -13,7 +13,7 @@ import pandas as pd
 
 from etf_cockpit.core.atomic_io import AtomicWriteRequest, atomic_write_group, wait_for_atomic_group
 from etf_cockpit.core.file_guard import persistent_file_guard
-from etf_cockpit.data.classification import classification_score_state
+from etf_cockpit.data.classification import classification_score_state, classification_store_scope
 from etf_cockpit.governance.migrations import _snapshot_checksum, validated_portfolio_snapshot
 from etf_cockpit.core.paths import ROOT
 from etf_cockpit.core.research_states import (
@@ -431,56 +431,57 @@ def project_classification_score_frame(
             result[column] = default
 
     states: dict[str, dict[str, object]] = {}  # history repeats instruments; read each state once
-    for index, row in result.iterrows():
-        instrument_id = _clean_optional_text(row.get(id_column))
-        if instrument_id is None:
-            continue
-        state = states.get(instrument_id)
-        if state is None:
-            state = states[instrument_id] = classification_score_state(canonical_root, instrument_id)
-        current_token = str(state.get("invalidation_token") or "unavailable")
-        stored_token = _clean_optional_text(row.get("classification_invalidation_hash")) or "unavailable"
-        has_active_invalidation = bool(state.get("invalidated_score_keys"))
-        token_is_bound = stored_token not in {"", "none", "nan", "unavailable"}
-        invalid = (
-            str(state.get("status")) == "unavailable"
-            or str(row.get("classification_dependency_status")) == "classification_unavailable"
-            or (token_is_bound and stored_token != current_token)
-            or (has_active_invalidation and stored_token != current_token)
-        )
-        if not invalid:
-            result.at[index, "classification_dependency_status"] = (
-                "current" if stored_token == current_token else "legacy_unbound"
+    with classification_store_scope(canonical_root):  # one classification store open for the frame, not one per row
+        for index, row in result.iterrows():
+            instrument_id = _clean_optional_text(row.get(id_column))
+            if instrument_id is None:
+                continue
+            state = states.get(instrument_id)
+            if state is None:
+                state = states[instrument_id] = classification_score_state(canonical_root, instrument_id)
+            current_token = str(state.get("invalidation_token") or "unavailable")
+            stored_token = _clean_optional_text(row.get("classification_invalidation_hash")) or "unavailable"
+            has_active_invalidation = bool(state.get("invalidated_score_keys"))
+            token_is_bound = stored_token not in {"", "none", "nan", "unavailable"}
+            invalid = (
+                str(state.get("status")) == "unavailable"
+                or str(row.get("classification_dependency_status")) == "classification_unavailable"
+                or (token_is_bound and stored_token != current_token)
+                or (has_active_invalidation and stored_token != current_token)
             )
-            result.at[index, "execution_allowed"] = False
-            continue
+            if not invalid:
+                result.at[index, "classification_dependency_status"] = (
+                    "current" if stored_token == current_token else "legacy_unbound"
+                )
+                result.at[index, "execution_allowed"] = False
+                continue
 
-        dependent_columns = set(_CLASSIFICATION_DEPENDENT_NUMERIC_COLUMNS)
-        dependent_columns.update(
-            column for column in result.columns if str(column).endswith("_score_10")
-        )
-        for column in dependent_columns:
-            if column in result.columns:
-                result.at[index, column] = None
-        result.at[index, "classification_dependency_status"] = "classification_override_invalidated"
-        result.at[index, "analysis_status"] = "unavailable"
-        result.at[index, "research_promotion_allowed"] = False
-        result.at[index, "portfolio_review_allowed"] = False
-        result.at[index, "execution_allowed"] = False
-        result.at[index, "final_label"] = "manual_review"
-        if "final_action" in result.columns:
-            result.at[index, "final_action"] = "manual_review"
-        if "decision" in result.columns:
-            result.at[index, "decision"] = "manual_review"
-        if "research_state" in result.columns:
-            result.at[index, "research_state"] = ResearchState.MANUAL_REVIEW.value
-        if "portfolio_review_state" in result.columns:
-            result.at[index, "portfolio_review_state"] = PortfolioReviewState.NOT_APPLICABLE.value
-        marker = "classification_override_invalidated"
-        for column in ("blocked_by", "warnings"):
-            existing = _clean_optional_text(result.at[index, column])
-            values = [value for value in (existing, marker) if value]
-            result.at[index, column] = " | ".join(dict.fromkeys(values))
+            dependent_columns = set(_CLASSIFICATION_DEPENDENT_NUMERIC_COLUMNS)
+            dependent_columns.update(
+                column for column in result.columns if str(column).endswith("_score_10")
+            )
+            for column in dependent_columns:
+                if column in result.columns:
+                    result.at[index, column] = None
+            result.at[index, "classification_dependency_status"] = "classification_override_invalidated"
+            result.at[index, "analysis_status"] = "unavailable"
+            result.at[index, "research_promotion_allowed"] = False
+            result.at[index, "portfolio_review_allowed"] = False
+            result.at[index, "execution_allowed"] = False
+            result.at[index, "final_label"] = "manual_review"
+            if "final_action" in result.columns:
+                result.at[index, "final_action"] = "manual_review"
+            if "decision" in result.columns:
+                result.at[index, "decision"] = "manual_review"
+            if "research_state" in result.columns:
+                result.at[index, "research_state"] = ResearchState.MANUAL_REVIEW.value
+            if "portfolio_review_state" in result.columns:
+                result.at[index, "portfolio_review_state"] = PortfolioReviewState.NOT_APPLICABLE.value
+            marker = "classification_override_invalidated"
+            for column in ("blocked_by", "warnings"):
+                existing = _clean_optional_text(result.at[index, column])
+                values = [value for value in (existing, marker) if value]
+                result.at[index, column] = " | ".join(dict.fromkeys(values))
     return result
 
 

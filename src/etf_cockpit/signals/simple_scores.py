@@ -42,7 +42,7 @@ from etf_cockpit.core.atomic_io import AtomicWriteRequest, atomic_write_group, p
 from etf_cockpit.core.config import AppConfig
 from etf_cockpit.core.paths import BACKTESTS_DIR, DERIVED_DIR, FORECASTS_DIR, RAW_DIR, REPORTS_DIR, ROOT
 from etf_cockpit.core.types import SignalResult, latest_signal
-from etf_cockpit.data.classification import classification_score_state
+from etf_cockpit.data.classification import classification_score_state, classification_store_scope
 from etf_cockpit.data.fx_data import (
     MINOR_UNIT_MAJOR_CURRENCY,
     FxRateSnapshot,
@@ -1020,12 +1020,13 @@ def rank_and_finalize_scores(
     """
 
     identity_conflicts = _identity_conflict_reasons(score.display_id for score in scores)
-    scores = [
-        _with_critical_evidence(
-            _with_classification_dependency(_with_identity_conflict(score, identity_conflicts.get(score.display_id)))
-        )
-        for score in scores
-    ]
+    with classification_store_scope(ROOT):  # one classification store open for all scores, not one per score
+        scores = [
+            _with_critical_evidence(
+                _with_classification_dependency(_with_identity_conflict(score, identity_conflicts.get(score.display_id)))
+            )
+            for score in scores
+        ]
     scores = sorted(
         scores,
         key=lambda item: (

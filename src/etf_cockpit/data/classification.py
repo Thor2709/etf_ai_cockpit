@@ -844,6 +844,45 @@ def classification_state_memo() -> Iterator[None]:
         _STATE_MEMO.reset(token)
 
 
+_STORE_SCOPE: ContextVar[dict[str, Any] | None] = ContextVar("classification_store_scope", default=None)
+
+
+@contextmanager
+def classification_store_scope(root: Path) -> Iterator[None]:
+    """Share one open store among the ``classification_score_state`` reads at ``root`` inside the scope.
+
+    A caller loop reads one state per instrument; the scope opens the store and checks its schema once, at the first
+    read, not once per instrument.  If the store is absent or does not open, each read runs its own per-call path and
+    fails as before.  Nested scopes keep the outermost store; other threads do not see it.
+    """
+
+    if _STORE_SCOPE.get() is not None:
+        yield
+        return
+    scope: dict[str, Any] = {"root": Path(root).resolve()}
+    token = _STORE_SCOPE.set(scope)
+    try:
+        yield
+    finally:
+        _STORE_SCOPE.reset(token)
+        if scope.get("store") is not None:
+            scope["store"].close()
+
+
+def _scoped_store(root: Path) -> ClassificationStore | None:
+    scope = _STORE_SCOPE.get()
+    if scope is None or scope["root"] != Path(root).resolve():
+        return None
+    if "store" not in scope:
+        scope["store"] = None
+        try:
+            if classification_store_exists(scope["root"]):
+                scope["store"] = ClassificationStore(scope["root"])
+        except Exception:
+            pass  # each read then opens its own store and fails as before
+    return scope["store"]
+
+
 def classification_score_state(root: Path, instrument_id: str) -> dict[str, object]:
     """Return the canonical token used to reject stale classification-dependent scores."""
 
@@ -858,7 +897,7 @@ def classification_score_state(root: Path, instrument_id: str) -> dict[str, obje
 
 def _classification_score_state(root: Path, instrument_id: str) -> dict[str, object]:
     try:
-        context = read_instrument_context(root, instrument_id)
+        context = read_instrument_context(root, instrument_id, store=_scoped_store(root))
     except (ClassificationSchemaError, OSError, ValueError):
         return {
             "status": "unavailable",
