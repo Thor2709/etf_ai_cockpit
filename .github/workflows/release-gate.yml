@@ -590,7 +590,7 @@ jobs:
               echo "Kernel wheel $KERNELS_ARTIFACT of run $GITHUB_RUN_ID is unavailable" >&2
               exit 1
             fi
-            sleep 2
+            sleep $(( SECONDS < 60 ? 2 : 15 ))
           done
           python -m pip install --no-index --find-links "$RUNNER_TEMP/kernels" etf-kernels
 
