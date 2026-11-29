@@ -380,7 +380,6 @@ def backfill_score_history(
             eligibility=existing_eligibility,
             survivorship_unverified=unverified_instruments(existing_eligibility),
         )
-    frame_file: Path | None = None
     try:
         # As-traded factors once per run (S6); score_as_of reuses them (with_as_traded_factors is idempotent).
         try:
@@ -391,16 +390,12 @@ def backfill_score_history(
             unavailable.update({session.isoformat(): f"{type(exc).__name__}: {str(exc)[:200]}" for _index, session in todo})
             as_traded, todo = frame, []
         run_prices = _RunPrices.parse(as_traded, membership) if todo else None
-        if workers > 1 and len(todo) > 1:  # BF4: pool workers map one prepared file of this run, not a pickled frame each
-            frame_file = root / _RUN_FRAME_RELATIVE / f"run-{os.getpid()}.arrow"
-            _write_run_frame(frame_file, run_prices)
         # FX quote days validated once per run (S6, OD-14): the memo is keyed by a day's quote rows, so a session reuses
         # only a result for rows its own book holds. The run FX memo (B2, B5) reads the FX frame once for all sessions;
         # each pool worker opens the same memo for its own sessions.
         last = max((session for _index, session in todo), default=start)
-        known_by = datetime(last.year, last.month, last.day, 23, 59, 59, tzinfo=timezone.utc)
-        with fx_cross_rate_memo(), fx_run_memo(fx, known_by=known_by):
-            for index, session, outcome in _score_sessions(config, as_traded, todo, fx, registry_signature, excluded, workers, membership, completed_at, reference_order_value, run_prices, frame_file, known_by):
+        with fx_cross_rate_memo(), fx_run_memo(fx, known_by=_session_close(last)):
+            for index, session, outcome in _score_sessions(config, as_traded, todo, fx, registry_signature, excluded, workers, membership, completed_at, reference_order_value, run_prices):
                 say(f"[{index}/{len(sessions)}] scored as of {session}")
                 if isinstance(outcome, str):  # fail closed per session: never store a partial or guessed run
                     unavailable[session.isoformat()] = outcome
@@ -419,11 +414,6 @@ def backfill_score_history(
                     persist()
     finally:
         result = persist()  # also preserve completed sessions when a process pool dies
-        if frame_file is not None:
-            try:
-                frame_file.unlink(missing_ok=True)
-            except OSError:  # still mapped by a worker that has not exited (Windows)
-                pass
     return result
 
 
@@ -446,9 +436,6 @@ class _RunPrices:
         dates = _as_dates(prices["date"])
         codes, ids = pd.factorize(prices["etf_id"].astype(str))
         return cls(prices, membership, dates, pd.to_datetime(dates).to_numpy(dtype="datetime64[D]"), codes, pd.Index(ids))
-
-
-_RUN_FRAME_RELATIVE = Path("data") / "derived" / "cache" / "score_backfill_frame"  # one file per pool run, deleted at its end
 
 
 def _write_run_frame(path: Path, run: _RunPrices) -> None:
@@ -483,7 +470,6 @@ def _write_run_frame(path: Path, run: _RunPrices) -> None:
         "pickled": pickle.dumps(pickled, protocol=pickle.HIGHEST_PROTOCOL),
     }
     table = pa.Table.from_arrays(list(arrays.values()), names=list(arrays), metadata=metadata)
-    path.parent.mkdir(parents=True, exist_ok=True)
     with pa.OSFile(str(path), "wb") as sink, pa.ipc.new_file(sink, table.schema) as writer:
         writer.write_table(table)
 
@@ -553,39 +539,59 @@ def _worker_score(session: date):
     return _score_one(state["config"], run_prices.prices, session, state["fx"], state["registry"], state["excluded"], state["membership"], None, state["reference"], run_prices)
 
 
-def _score_sessions(config, frame, todo, fx, registry_signature, excluded, workers, membership, completed_at=None, reference_order_value_eur=None, run_prices=None, frame_file=None, known_by=None):
-    """Yield ``(index, session, outcome)`` in session order; outcome is ``(run, eligibility)`` or an error string."""
+def _session_close(day: date) -> datetime:
+    return datetime(day.year, day.month, day.day, 23, 59, 59, tzinfo=timezone.utc)
+
+
+def _score_sessions(config, frame, todo, fx, registry_signature, excluded, workers, membership, completed_at=None, reference_order_value_eur=None, run_prices=None):
+    """Yield ``(index, session, outcome)`` in session order; outcome is ``(run, eligibility)`` or an error string.
+
+    Pool workers (BF4) map one prepared Arrow file of this run (deleted at the end) instead of a pickled frame each.
+    """
 
     if workers <= 1 or len(todo) <= 1:  # a forward run has one session, so it always takes this branch
         for index, session in todo:
             yield index, session, _score_one(config, frame, session, fx, registry_signature, excluded, membership, completed_at, reference_order_value_eur, run_prices)
         return
     import multiprocessing
+    import tempfile
     from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 
+    if run_prices is None or run_prices.prices is not frame:  # a caller without the run parse: score_as_of's own parse
+        run_prices = _RunPrices.parse(frame, membership.with_observed_trading(frame, _historical_config(config, membership)))
+    handle, name = tempfile.mkstemp(prefix="score_backfill_frame-", suffix=".arrow")
+    os.close(handle)
+    frame_file = Path(name)
     try:
-        pool = ProcessPoolExecutor(
-            max_workers=min(workers, len(todo)),
-            mp_context=multiprocessing.get_context("spawn"),
-            initializer=_worker_init,
-            initargs=(config, frame_file, fx, registry_signature, excluded, membership, reference_order_value_eur, known_by),
-        )
-    except PermissionError:
-        # Some Windows sandboxes deny multiprocessing's named pipes. No tasks
-        # have been submitted yet; independent sessions can still run in threads.
-        import warnings
+        _write_run_frame(frame_file, run_prices)
+        try:
+            pool = ProcessPoolExecutor(
+                max_workers=min(workers, len(todo)),
+                mp_context=multiprocessing.get_context("spawn"),
+                initializer=_worker_init,
+                initargs=(config, frame_file, fx, registry_signature, excluded, run_prices.membership, reference_order_value_eur, _session_close(max(session for _index, session in todo))),
+            )
+        except PermissionError:
+            # Some Windows sandboxes deny multiprocessing's named pipes. No tasks
+            # have been submitted yet; independent sessions can still run in threads.
+            import warnings
 
-        warnings.warn("Process pool unavailable; scoring sessions with parallel threads.", RuntimeWarning, stacklevel=2)
-        with ThreadPoolExecutor(max_workers=min(workers, len(todo))) as threads:
-            futures = [(index, session, threads.submit(_score_one, config, frame, session, fx, registry_signature, excluded, membership, None, reference_order_value_eur, run_prices))
-                       for index, session in todo]
+            warnings.warn("Process pool unavailable; scoring sessions with parallel threads.", RuntimeWarning, stacklevel=2)
+            with ThreadPoolExecutor(max_workers=min(workers, len(todo))) as threads:
+                futures = [(index, session, threads.submit(_score_one, config, frame, session, fx, registry_signature, excluded, membership, None, reference_order_value_eur, run_prices))
+                           for index, session in todo]
+                for index, session, future in futures:
+                    yield index, session, future.result()
+            return
+        with pool:
+            futures = [(index, session, pool.submit(_worker_score, session)) for index, session in todo]
             for index, session, future in futures:
                 yield index, session, future.result()
-        return
-    with pool:
-        futures = [(index, session, pool.submit(_worker_score, session)) for index, session in todo]
-        for index, session, future in futures:
-            yield index, session, future.result()
+    finally:
+        try:
+            frame_file.unlink(missing_ok=True)
+        except OSError:  # still mapped by a worker that has not exited (Windows)
+            pass
 
 
 @policy_snapshot()  # one read of each score policy per session run (SP-4)

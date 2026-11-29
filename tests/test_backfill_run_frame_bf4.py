@@ -52,7 +52,13 @@ def test_prepared_frame_round_trips_exactly(tmp_path) -> None:
     assert back.membership is run.membership
 
 
-def test_pool_run_maps_one_run_file_and_removes_it(tmp_path) -> None:
+def test_pool_run_maps_one_run_file_and_removes_it(monkeypatch, tmp_path) -> None:
+    import tempfile
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    written = []
+    original = score_backfill._write_run_frame
+    monkeypatch.setattr(score_backfill, "_write_run_frame", lambda path, run: (written.append(path), original(path, run))[1])
     config = _config()
     prices = _prices(config)
     window = (date(2022, 6, 29), AS_OF)
@@ -61,7 +67,7 @@ def test_pool_run_maps_one_run_file_and_removes_it(tmp_path) -> None:
         tmp_path / "pool", *window, every=1, config=config, prices=prices, fx_rates=pd.DataFrame(), workers=2,
     )
     assert serial.runs_written == pooled.runs_written == 2
-    assert not list((tmp_path / "pool" / score_backfill._RUN_FRAME_RELATIVE).glob("*"))
+    assert len(written) == 1 and written[0].parent == tmp_path and not written[0].exists()  # one file for the pool, removed
     pd.testing.assert_frame_equal(
         store.load_backfill_score_history(tmp_path / "serial").reset_index(drop=True), store.load_backfill_score_history(tmp_path / "pool").reset_index(drop=True)
     )
