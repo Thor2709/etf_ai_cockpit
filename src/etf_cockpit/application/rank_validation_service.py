@@ -111,7 +111,9 @@ def _vwce_comparator_prices(root: Path, prices: pd.DataFrame) -> tuple[pd.DataFr
     sessions = set(pd.to_datetime(prices["date"].unique(), errors="coerce").normalize())
     is_proxy = series["benchmark_basis"].eq("proxy")
     series = series.loc[~is_proxy | pd.to_datetime(series["date"].where(is_proxy)).dt.normalize().isin(sessions)]
-    return pd.concat([prices.loc[~is_vwce], series.assign(instrument_id=_VWCE_ID)], ignore_index=True), None
+    # the comparator reads only the other instruments' session dates: one row per date, not a second full price frame
+    others = prices.loc[~is_vwce, ["instrument_id", "date"]].drop_duplicates("date")
+    return pd.concat([others, series.assign(instrument_id=_VWCE_ID)], ignore_index=True), None
 
 
 def _code_version() -> str:
@@ -151,7 +153,9 @@ def _shadow_rows(root: Path, prices: pd.DataFrame, *, reconstructed: bool = Fals
         dates = pd.to_datetime(prices["date"], errors="coerce")
         if getattr(dates.dt, "tz", None) is not None:
             dates = dates.dt.tz_localize(None)  # session dates are calendar days; market_inputs compares them tz-naive
-        traded = prices.assign(date=dates.dt.normalize()).dropna(subset=["date"])
+        traded = prices.copy(deep=False)  # read only: date and _known are new arrays, no second copy of every column
+        traded["date"] = dates.dt.normalize()
+        traded = traded.dropna(subset=["date"]) if traded["date"].isna().any() else traded
         # a bar is usable once known: its stored stamp, else the end of its session day (the rule market_inputs applies)
         traded["_known"] = (
             pd.to_datetime(traded["known_at"], errors="coerce", utc=True) if "known_at" in traded
@@ -278,7 +282,7 @@ def build_rank_validation_report(
             if pd.isna(pd.to_datetime(item, errors="coerce", utc=True))
         )
     )
-    parsed_dates = pd.to_datetime(prices["date"], errors="coerce")
+    parsed_dates = pd.Series(pd.to_datetime(prices["date"].unique(), errors="coerce"))  # each session once, not per row
     if parsed_dates.isna().all():
         report.update(status="unavailable", reason="stored adjusted-close dates are unavailable")
         return report
