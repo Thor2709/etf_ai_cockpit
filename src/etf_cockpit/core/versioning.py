@@ -13,6 +13,8 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
+import time
 from typing import Any, Iterable, Mapping
 
 from etf_cockpit.core.atomic_io import atomic_write_json
@@ -465,21 +467,51 @@ def _build_records(root: Path) -> tuple[VersionRecord, ...]:
     return tuple(records)
 
 
+# Per-process memo: resolved source path -> (stat listing, digest). A source whose
+# files were all stat-unchanged since the last hash is not read again.
+_HASH_MEMO: dict[Path, tuple[tuple[tuple[str, int, int], ...], str]] = {}
+_RACY_NS = 2_000_000_000
+
+
 def _hash_path(path: Path) -> str:
+    is_file = path.is_file()
+    if is_file:
+        files = [(path, path.stat())]
+    else:
+        files = []
+        for item in path.rglob("*"):
+            if "__pycache__" in item.parts or item.suffix == ".pyc":
+                continue
+            try:
+                item_stat = item.stat()
+            except OSError:
+                continue
+            if stat.S_ISREG(item_stat.st_mode):
+                files.append((item, item_stat))
+        files.sort()
+    listing = tuple(
+        (item.relative_to(path).as_posix(), item_stat.st_size, item_stat.st_mtime_ns) for item, item_stat in files
+    )
+    key = path.resolve()
+    cached = _HASH_MEMO.get(key)
+    if cached is not None and cached[0] == listing:
+        return cached[1]
     digest = hashlib.sha256()
-    if path.is_file():
+    if is_file:
         digest.update(_hash_bytes(path))
-        return digest.hexdigest()
-    for child in sorted(
-        item
-        for item in path.rglob("*")
-        if item.is_file() and "__pycache__" not in item.parts and item.suffix != ".pyc"
-    ):
-        digest.update(child.relative_to(path).as_posix().encode("utf-8"))
-        digest.update(b"\0")
-        digest.update(_hash_bytes(child))
-        digest.update(b"\0")
-    return digest.hexdigest()
+    else:
+        for item, _ in files:
+            digest.update(item.relative_to(path).as_posix().encode("utf-8"))
+            digest.update(b"\0")
+            digest.update(_hash_bytes(item))
+            digest.update(b"\0")
+    content_hash = digest.hexdigest()
+    hashed_ns = time.time_ns()
+    if all(abs(hashed_ns - mtime_ns) >= _RACY_NS for _, _, mtime_ns in listing):
+        _HASH_MEMO[key] = (listing, content_hash)
+    else:
+        _HASH_MEMO.pop(key, None)
+    return content_hash
 
 
 _TEXT_HASH_SUFFIXES = {".csv", ".json", ".md", ".py", ".txt", ".yaml", ".yml"}

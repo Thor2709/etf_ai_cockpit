@@ -11,7 +11,7 @@ income.
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
@@ -773,12 +773,16 @@ def read_instrument_context(
     effective_at: str | datetime | None = None,
     decision_time: str | datetime | None = None,
     min_leaf_confidence: float = DEFAULT_LEAF_CONFIDENCE,
+    store: ClassificationStore | None = None,
 ) -> InstrumentContextV2:
-    """Read one context without creating storage when no evidence exists."""
+    """Read one context without creating storage when no evidence exists.
+
+    A loop passes one open ``store`` at ``root`` to open the store and check its schema once, not per instrument.
+    """
 
     canonical_id = _required(instrument_id, "instrument_id")
     canonical_root = Path(root).resolve()
-    if not classification_store_exists(canonical_root):
+    if store is None and not classification_store_exists(canonical_root):
         return resolve_instrument_context(
             (),
             instrument_id=canonical_id,
@@ -786,8 +790,10 @@ def read_instrument_context(
             decision_time=decision_time,
             min_leaf_confidence=min_leaf_confidence,
         )
-    with ClassificationStore(canonical_root) as store:
-        return store.classify(
+    if store is not None and store.root != canonical_root:
+        raise ValueError("store must be the classification store at root")
+    with nullcontext(store) if store is not None else ClassificationStore(canonical_root) as reader:
+        return reader.classify(
             canonical_id,
             effective_at=effective_at,
             decision_time=decision_time,

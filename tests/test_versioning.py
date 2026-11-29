@@ -2,10 +2,12 @@ from __future__ import annotations
 
 from copy import deepcopy
 import json
+import os
 from pathlib import Path
 
 import pytest
 
+from etf_cockpit.core import versioning
 from etf_cockpit.core.versioning import (
     VersionRegistryError,
     build_run_manifest,
@@ -110,3 +112,46 @@ def test_migrations_are_forward_only() -> None:
     assert migration_plan("1.1.0", "1.1.0")["status"] == "current"
     with pytest.raises(VersionRegistryError, match="backward"):
         migration_plan("2.0.0", "1.0.0")
+
+
+def _age_files(root: Path, seconds: int = 60) -> None:
+    for path in root.rglob("*"):
+        if path.is_file():
+            stamp = path.stat().st_mtime_ns - seconds * 1_000_000_000
+            os.utime(path, ns=(stamp, stamp))
+
+
+def test_registry_memo_skips_unchanged_reads_and_sees_edits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _fixture_root(tmp_path)
+    _age_files(root)
+    reads: list[Path] = []
+    original = versioning._hash_bytes
+    monkeypatch.setattr(versioning, "_hash_bytes", lambda path: reads.append(path) or original(path))
+
+    first = build_version_registry(root, code_revision="fixture")
+    reads.clear()
+    second = build_version_registry(root, code_revision="fixture")
+    assert reads == []
+    assert second == first
+
+    source = root / "src/etf_cockpit/example.py"
+    stamp = source.stat().st_mtime_ns + 1_000_000_000
+    source.write_text("VALUE = 2\n", encoding="utf-8", newline="\n")
+    os.utime(source, ns=(stamp, stamp))
+    edited = build_version_registry(root, code_revision="fixture")
+    versioning._HASH_MEMO.clear()
+    assert edited == build_version_registry(root, code_revision="fixture")
+    assert edited["registry_signature"] != first["registry_signature"]
+
+
+def test_registry_memo_never_keeps_recent_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _fixture_root(tmp_path)
+    reads: list[Path] = []
+    original = versioning._hash_bytes
+    monkeypatch.setattr(versioning, "_hash_bytes", lambda path: reads.append(path) or original(path))
+
+    build_version_registry(root, code_revision="fixture")
+    first_reads = len(reads)
+    reads.clear()
+    build_version_registry(root, code_revision="fixture")
+    assert len(reads) == first_reads > 0

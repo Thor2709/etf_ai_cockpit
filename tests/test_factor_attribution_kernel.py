@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import replace
 
 import numpy as np
@@ -255,3 +256,24 @@ def test_factor_attribution_matches_the_oracle(monkeypatch) -> None:
             new["coverage"].pop("price_observations"), old["coverage"].pop("price_observations")
             _assert_same(new, old)
     assert statuses == ["available", "unavailable"]
+
+
+def test_missing_size_values_default_to_one_without_a_future_warning(monkeypatch) -> None:
+    prices = _prices(names=4)
+    rows = _rows(prices, names=4).astype({"size_value": object})
+    first, second = sorted(rows["decision_time"].unique())[1:3]
+    rows.loc[rows["decision_time"].eq(first), "size_value"] = None  # all missing: object dtype after map
+    rows.loc[rows["decision_time"].eq(second), "size_value"] = [2.5, None, float("nan"), float("inf")]
+    values: list[list[float]] = []
+
+    def capture(_prices: object, allocation: pd.DataFrame, **_kwargs: object) -> dict[str, object]:
+        values.append(allocation["market_value_eur"].tolist())
+        raise ValueError("captured")
+
+    monkeypatch.setattr(rv, "build_factor_risk_report", capture)
+    policy = replace(rv.load_rank_validation_policy(), top_n=4)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", FutureWarning)
+        rv._factor_attribution(rows, "r", rv.ReplayInputs(pd.DataFrame(), prices, pd.DataFrame()), policy)
+    assert [1.0, 1.0, 1.0, 1.0] in values
+    assert sorted(next(item for item in values if 2.5 in item)) == [1.0, 1.0, 1.0, 2.5]
