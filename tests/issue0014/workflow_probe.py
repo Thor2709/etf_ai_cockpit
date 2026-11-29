@@ -143,7 +143,10 @@ def _main_workflow_probe() -> dict[str, object]:
     import etf_cockpit.data.yfinance_provider as yfinance_provider
     import etf_cockpit.data.trade_candidate_analysis as trade_candidate_analysis
     import etf_cockpit.application.data_service as data_service
+    import etf_cockpit.data.holdings_registry as holdings_registry
 
+    # Offline holdings requests fail at once; skip only the 1 s per-host rate-limit wait before each one.
+    holdings_registry.time = SimpleNamespace(monotonic=holdings_registry.time.monotonic, sleep=lambda _seconds: None)
     data_service.date = _FixedDate
     trade_candidate_analysis.date = _FixedDate
     yfinance_provider.date = _FixedDate

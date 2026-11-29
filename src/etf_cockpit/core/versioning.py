@@ -17,7 +17,7 @@ import stat
 import time
 from typing import Any, Iterable, Mapping
 
-from etf_cockpit.core.atomic_io import atomic_write_json
+from etf_cockpit.core.atomic_io import atomic_write_json, json_payload, unchanged_on_disk
 from etf_cockpit.core.paths import DERIVED_DIR, ROOT
 
 
@@ -109,7 +109,8 @@ def write_version_registry(
     root = Path(root) if root is not None else ROOT
     destination = root / "data" / "derived" / "version_registry.json"
     payload = build_version_registry(root, code_revision=code_revision)
-    atomic_write_json(destination, payload)
+    if not unchanged_on_disk({destination: json_payload(payload)}):
+        atomic_write_json(destination, payload)
     return destination
 
 
