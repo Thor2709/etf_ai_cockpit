@@ -27,7 +27,7 @@ from typing import Sequence
 
 import numpy as np
 import pandas as pd
-import pyarrow
+import pyarrow.parquet
 
 from etf_cockpit.analysis.decision.rank_validation import (
     RankerSpec,
@@ -68,12 +68,24 @@ _SHADOW_METRICS = (
 )
 _SHADOW_COMPONENTS = tuple(column for _, column, _ in _SHADOW_METRICS) + ("asset_growth_neg",)
 _SHADOW_COLUMNS = ["instrument_id", "effective_at", "known_at", *_SHADOW_COMPONENTS]
+# every price column a reader of the report reads (replay, comparators, shadow market inputs, VWCE splice); the rest stay unread
+_PRICE_COLUMNS = frozenset({
+    "instrument_id", "etf_id", "date", "known_at", "adjusted_close", "delisted", "delisting_return",
+    "close", "currency", "dividends", "stock_splits", "actions_evidenced", "as_traded_split_factor",
+})
+# the columns the window replays read; the shadow and splice inputs are not kept through the replays
+_WINDOW_COLUMNS = ("instrument_id", "date", "known_at", "adjusted_close", "delisted", "delisting_return")
 
 
-def _read_table(path: Path | None) -> pd.DataFrame:
+def _read_table(path: Path | None, columns: frozenset[str] | None = None) -> pd.DataFrame:
+    """The table at ``path`` (empty when absent); with ``columns``, only those of its columns, in file order."""
+
     if path is None or not path.is_file():
         return pd.DataFrame()
-    return pd.read_parquet(path) if path.suffix.lower() == ".parquet" else pd.read_csv(path)
+    if path.suffix.lower() != ".parquet":
+        return pd.read_csv(path, usecols=None if columns is None else columns.__contains__)
+    names = None if columns is None else [name for name in pyarrow.parquet.read_schema(path).names if name in columns]
+    return pd.read_parquet(path, columns=names)
 
 
 def _load_membership(
@@ -111,7 +123,9 @@ def _vwce_comparator_prices(root: Path, prices: pd.DataFrame) -> tuple[pd.DataFr
     sessions = set(pd.to_datetime(prices["date"].unique(), errors="coerce").normalize())
     is_proxy = series["benchmark_basis"].eq("proxy")
     series = series.loc[~is_proxy | pd.to_datetime(series["date"].where(is_proxy)).dt.normalize().isin(sessions)]
-    return pd.concat([prices.loc[~is_vwce], series.assign(instrument_id=_VWCE_ID)], ignore_index=True), None
+    # the comparator reads only the other instruments' session dates: one row per date, not a second full price frame
+    others = prices.loc[~is_vwce, ["instrument_id", "date"]].drop_duplicates("date")
+    return pd.concat([others, series.assign(instrument_id=_VWCE_ID)], ignore_index=True), None
 
 
 def _code_version() -> str:
@@ -151,7 +165,9 @@ def _shadow_rows(root: Path, prices: pd.DataFrame, *, reconstructed: bool = Fals
         dates = pd.to_datetime(prices["date"], errors="coerce")
         if getattr(dates.dt, "tz", None) is not None:
             dates = dates.dt.tz_localize(None)  # session dates are calendar days; market_inputs compares them tz-naive
-        traded = prices.assign(date=dates.dt.normalize()).dropna(subset=["date"])
+        traded = prices.copy(deep=False)  # read only: date and _known are new arrays, no second copy of every column
+        traded["date"] = dates.dt.normalize()
+        traded = traded.dropna(subset=["date"]) if traded["date"].isna().any() else traded
         # a bar is usable once known: its stored stamp, else the end of its session day (the rule market_inputs applies)
         traded["_known"] = (
             pd.to_datetime(traded["known_at"], errors="coerce", utc=True) if "known_at" in traded
@@ -239,7 +255,7 @@ def build_rank_validation_report(
     if not selected_years or any(value <= 0 for value in selected_years):
         raise ValueError("years must contain positive integers")
     prices_file = Path(prices_path) if prices_path is not None else resolved_root / _PRICE_RELATIVE
-    prices = _read_table(prices_file)
+    prices = _read_table(prices_file, _PRICE_COLUMNS)
     if "instrument_id" not in prices and "etf_id" in prices:  # the stored price file names its id column etf_id
         prices = prices.rename(columns={"etf_id": "instrument_id"})
     costs = _read_table(Path(costs_path) if costs_path is not None else None)
@@ -278,7 +294,7 @@ def build_rank_validation_report(
             if pd.isna(pd.to_datetime(item, errors="coerce", utc=True))
         )
     )
-    parsed_dates = pd.to_datetime(prices["date"], errors="coerce")
+    parsed_dates = pd.Series(pd.to_datetime(prices["date"].unique(), errors="coerce"))  # each session once, not per row
     if parsed_dates.isna().all():
         report.update(status="unavailable", reason="stored adjusted-close dates are unavailable")
         return report
@@ -296,6 +312,7 @@ def build_rank_validation_report(
             "status": "unavailable" if spliced is None else "used", "reason": proxy_reason,
             "proxy_source_id": VWCE_PROXY_SYMBOL,
         }
+    prices = prices[[name for name in prices.columns if name in _WINDOW_COLUMNS]]
 
     def run_window(window_years: int) -> dict[str, object]:
         coverage = window_coverage(prices, window_years)

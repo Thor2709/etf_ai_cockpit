@@ -102,13 +102,13 @@ def stamp_price_availability(stored: pd.DataFrame | None, incoming: pd.DataFrame
 def reconstructed_price_availability(prices: pd.DataFrame) -> pd.DataFrame:
     """The one reconstructed PIT rule for historical replay (owner decision OD-1 = b; ADR-0003).
 
-    Read time only: returns a copy and never writes back, so the stored fetch stamps stay. Every fetched bar counts as
-    known and available at its session close (23:59:59 UTC) with its values as fetched (adjusted), also when its stamp
-    is empty or has no timezone; an earlier stored stamp (a live fetch) stays. Every row gets
-    ``pit_basis = "reconstructed"``. Replay readers only; live readers keep the stored stamps.
+    Read time only: returns a shallow copy whose stamp columns are replaced, never written in place, so the stored fetch
+    stamps stay. Every fetched bar counts as known and available at its session close (23:59:59 UTC) with its values as
+    fetched (adjusted), also when its stamp is empty or has no timezone; an earlier stored stamp (a live fetch) stays.
+    Every row gets ``pit_basis = "reconstructed"``. Replay readers only; live readers keep the stored stamps.
     """
 
-    out = prices.copy()
+    out = prices.copy(deep=False)  # no second copy of every column: the replaced columns are new arrays
     close = _session_close(pd.to_datetime(out["date"], errors="coerce").dt.normalize())
     for column in ("known_at", "available_at"):
         if column in out:
