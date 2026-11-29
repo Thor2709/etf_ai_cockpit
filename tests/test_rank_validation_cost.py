@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import date
+import threading
 
 import pandas as pd
 
@@ -108,3 +109,46 @@ def test_report_counts_unverifiable_known_at_stamps_with_one_parse_per_distinct_
     )
     assert report["inputs"]["price_rows_without_verifiable_known_at"] == 3
     assert len(parsed) == prices["known_at"].nunique()  # 40 stamps + 1 invalid, not one parse per price row
+
+
+def test_window_threads_share_one_parse_of_the_price_stamps(tmp_path, monkeypatch) -> None:
+    from etf_cockpit.portfolio.costs import COST_MODEL_ID
+
+    days = [day.date().isoformat() for day in pd.bdate_range(end="2024-06-28", periods=3 * 262 + 200)]
+    prices = pd.DataFrame(
+        [{"instrument_id": f"I{i}", "date": day, "adjusted_close": 100.0 + i + 0.1 * t * (1 + i % 3) + (t % (5 + i)),
+          "known_at": f"{day}T23:59:59Z"} for i in range(22) for t, day in enumerate(days)]
+    )  # I21 is priced but never a member: the price frame is longer than the membership
+    paths = {name: tmp_path / f"{name}.csv" for name in ("prices", "membership", "costs")}
+    prices.to_csv(paths["prices"], index=False)
+    pd.DataFrame(
+        [{"instrument_id": f"I{i}", "valid_from": "2010-01-01", "valid_to": None, "known_at": f"{day}T00:00:00Z",
+          "snapshot_date": day, "snapshot_complete": True} for day in days for i in range(21)]
+    ).to_csv(paths["membership"], index=False)
+    pd.DataFrame(
+        [{"instrument_id": f"I{i}", "known_at": "2010-01-01T00:00:00Z", "round_trip_cost_bps": 10.0,
+          "cost_model_id": COST_MODEL_ID} for i in range(22)]
+    ).to_csv(paths["costs"], index=False)
+
+    def report(years: tuple[int, ...]) -> dict[str, object]:
+        return build_rank_validation_report(
+            root=tmp_path, years=years, prices_path=paths["prices"], membership_path=paths["membership"],
+            costs_path=paths["costs"],
+        )
+
+    serial = [report((years,))["windows"][0] for years in (1, 3)]
+    assert [item["status"] for item in serial] == ["evaluated", "evaluated"]
+    parses, barrier, original = [0], threading.Barrier(2, timeout=5), rv._map_repeated
+
+    def counting(values: pd.Series, parse: object) -> pd.Series:
+        if parse is rv._aware_timestamp and values.name == "known_at" and len(values) == len(prices):
+            parses[0] += 1
+            try:  # hold the first parse until the other window thread arrives, so a missing lock always shows
+                barrier.wait()
+            except threading.BrokenBarrierError:
+                pass
+        return original(values, parse)
+
+    monkeypatch.setattr(rv, "_map_repeated", counting)
+    assert report((1, 3))["windows"] == serial
+    assert parses[0] == 1  # one parse of the price stamps for both window threads
