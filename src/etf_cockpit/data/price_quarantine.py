@@ -11,7 +11,10 @@ from etf_cockpit.data.validation import invalid_ohlc_mask
 
 
 def quarantine_invalid_adjusted_close(result: ProviderResult):
-    """Reject whole instruments with an invalid freshly fetched adjustment basis."""
+    """Reject whole instruments with an invalid freshly fetched adjustment basis.
+
+    The metadata keeps the fetched frame's checksum: no caller reads it, and the refresh re-hashes before its commit.
+    """
     frame = result.data
     if frame is None or frame.empty or "etf_id" not in frame.columns:
         return result, None
@@ -25,8 +28,7 @@ def quarantine_invalid_adjusted_close(result: ProviderResult):
     quarantined = frame.loc[rejected].copy()
     quarantined["quarantine_reason"] = "invalid_adjusted_close"
     clean = frame.loc[~rejected].reset_index(drop=True)
-    metadata = dataclasses.replace(result.metadata, checksum=sha256_dataframe(clean)) if result.metadata else None
-    return dataclasses.replace(result, data=clean, metadata=metadata), quarantined
+    return dataclasses.replace(result, data=clean), quarantined
 
 
 def quarantine_invalid_ohlc(result: ProviderResult):
