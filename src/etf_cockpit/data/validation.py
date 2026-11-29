@@ -62,24 +62,21 @@ def _business_days_between(start: date, end: date) -> int:
     return len(pd.bdate_range(pd.Timestamp(start) + pd.offsets.BDay(1), pd.Timestamp(end)))
 
 
-@lru_cache(maxsize=512)
-def _weekdays(start: pd.Timestamp, end: pd.Timestamp, zone: object) -> pd.DatetimeIndex:
-    """Weekdays from start to end. Instruments share date spans, so one validation asks for few distinct ranges.
-
-    ``zone`` is only a cache key: equal instants in different time zones are equal timestamps with other weekdays.
-    """
-    return pd.bdate_range(start, end)
-
-
 def _missing_price_days(
     group: pd.DataFrame,
     as_of_date: date,
     calendar: MarketCalendarService | None,
-    calendar_resolver: Callable[[str], str | None] | None = None,
+    calendar_resolver: Callable[[str], str | None] | None,
+    weekdays: pd.DatetimeIndex,
+    span: tuple[date, date],
 ) -> tuple[int, str]:
-    """Use explicit identity evidence, or the configured listing exchange if absent."""
+    """Use explicit identity evidence, or the configured listing exchange if absent.
+
+    ``weekdays`` covers ``span``, the first and last date of the whole validation; each instrument takes its slice.
+    """
     dates = pd.DatetimeIndex(pd.to_datetime(group["date"]))
-    missing = _weekdays(dates.min(), dates.max(), dates.tz).difference(dates)
+    days = weekdays[weekdays.searchsorted(dates.min()):weekdays.searchsorted(dates.max(), side="right")]
+    missing = days.difference(dates)
     fallback = (len(missing), "Exchange calendar unknown or uncertified; weekday fallback.")
     if calendar is None:
         return fallback
@@ -89,7 +86,11 @@ def _missing_price_days(
             calendar_id = calendar_resolver(str(group["etf_id"].iloc[0])) if calendar_resolver else None
             if calendar_id is None:
                 return fallback
-            exchange = calendar._raw_calendar(calendar_id, dates.max().date(), earliest=dates.min().date())
+            # One calendar per exchange: its window holds every instrument's own window (start >= first year - 3),
+            # so it is built whenever theirs is, with the same sessions. Else the instrument's own window, as before.
+            exchange = calendar._raw_calendar(calendar_id, span[1], earliest=date(span[0].year - 3, 1, 1))
+            if exchange is None:
+                exchange = calendar._raw_calendar(calendar_id, dates.max().date(), earliest=dates.min().date())
             if exchange is None:
                 return fallback
             count = sum(
@@ -247,6 +248,8 @@ def validate_prices(
 
     # Each instrument's rows by position, in stable date order: (etf_id, date) is unique here. No sorted full copy.
     known_dates = known["date"].to_numpy()
+    span = (known_dates.min(), known_dates.max())
+    weekdays = pd.bdate_range(*span)  # one range for all instruments, sliced per instrument
     positions = known.groupby("etf_id", sort=False).indices
     for etf_id in known_ids:
         rows = positions.get(etf_id)
@@ -306,7 +309,9 @@ def validate_prices(
         if group["currency"].isna().any() or (group["currency"].astype(str).str.len() == 0).any():
             issues.append(DataQualityIssue(etf_id, "block", "missing_currency", "Currency metadata is missing."))
 
-        missing_days, calendar_message = _missing_price_days(group, effective_as_of, calendar, calendar_resolver)
+        missing_days, calendar_message = _missing_price_days(
+            group, effective_as_of, calendar, calendar_resolver, weekdays, span
+        )
         if missing_days > 5:
             issues.append(
                 DataQualityIssue(etf_id, "warning", "missing_trading_days", f"{missing_days} expected days missing. {calendar_message}")
