@@ -1328,6 +1328,8 @@ def _cleanup_schema3_transaction(payload: dict[str, object], journal_path: Path)
     for value in staged:
         if not isinstance(value, str):
             raise QuarantineError("schema3 staged path is invalid")
+        if not os.path.lexists(value):
+            continue  # renamed at commit (flushed there) or never staged: no entry change to flush
         _retry_unlink(Path(value))
         _fsync_directory(Path(value).parent)
     marker_values = payload.get("marker_paths", [])
