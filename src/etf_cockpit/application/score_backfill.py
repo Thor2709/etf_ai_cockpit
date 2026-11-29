@@ -16,8 +16,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import pickle
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import ExitStack
 from dataclasses import asdict, dataclass, field, fields
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -25,6 +28,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
 
 from etf_cockpit.application.feature_service import FeatureService
 from etf_cockpit.analysis.stock_universe import with_as_traded_factors
@@ -385,12 +389,12 @@ def backfill_score_history(
                 raise
             unavailable.update({session.isoformat(): f"{type(exc).__name__}: {str(exc)[:200]}" for _index, session in todo})
             as_traded, todo = frame, []
-        # FX quote days validated once per run (S6, OD-14): the memo is keyed by a day's quote rows, so a session reuses
-        # only a result for rows its own book holds. The run FX memo (B2, B5) reads the FX frame once for all sessions.
-        # Serial sessions only; pool workers keep their per-session books.
         run_prices = _RunPrices.parse(as_traded, membership) if todo else None
+        # FX quote days validated once per run (S6, OD-14): the memo is keyed by a day's quote rows, so a session reuses
+        # only a result for rows its own book holds. The run FX memo (B2, B5) reads the FX frame once for all sessions;
+        # each pool worker opens the same memo for its own sessions.
         last = max((session for _index, session in todo), default=start)
-        with fx_cross_rate_memo(), fx_run_memo(fx, known_by=datetime(last.year, last.month, last.day, 23, 59, 59, tzinfo=timezone.utc)):
+        with fx_cross_rate_memo(), fx_run_memo(fx, known_by=_session_close(last)):
             for index, session, outcome in _score_sessions(config, as_traded, todo, fx, registry_signature, excluded, workers, membership, completed_at, reference_order_value, run_prices):
                 say(f"[{index}/{len(sessions)}] scored as of {session}")
                 if isinstance(outcome, str):  # fail closed per session: never store a partial or guessed run
@@ -434,14 +438,81 @@ class _RunPrices:
         return cls(prices, membership, dates, pd.to_datetime(dates).to_numpy(dtype="datetime64[D]"), codes, pd.Index(ids))
 
 
+def _write_run_frame(path: Path, run: _RunPrices) -> None:
+    """One Arrow IPC file of ``run``. Text columns go as codes + a dictionary; any column whose values or
+    missing markers Arrow would not return exactly (e.g. NaN in a text column, ``None`` in a bool column) goes pickled."""
+
+    prices = run.prices
+    arrays: dict[str, pa.Array] = {"__index": pa.array(prices.index.to_numpy()) if prices.index.dtype.kind == "i" else pa.nulls(len(prices))}
+    kinds: dict[str, str] = {}
+    pickled: dict[str, object] = {} if prices.index.dtype.kind == "i" else {"__index": prices.index}
+    for name in prices.columns:
+        column = prices[name]
+        values = column.to_numpy()
+        if name == "date":
+            kinds[name] = "date"  # equals run.dates; rebuilt from the day ordinals
+            continue
+        if isinstance(column.dtype, np.dtype) and column.dtype.kind in "biufmM":
+            arrays[name], kinds[name] = pa.array(values), "numpy"  # no null mapping: NaN/NaT stay values (zero-copy read)
+            continue
+        if isinstance(column.dtype, pd.DatetimeTZDtype):
+            arrays[name], kinds[name] = pa.Array.from_pandas(column), "arrow"
+            continue
+        missing = column.isna().to_numpy()
+        if column.dtype == object and pd.api.types.infer_dtype(values, skipna=True) in {"string", "empty"} and all(value is None for value in values[missing]):
+            arrays[name], kinds[name] = pa.array(values, type=pa.string(), from_pandas=True).dictionary_encode(), "dict"
+            continue
+        pickled[name], kinds[name] = values, "pickle"
+    arrays["__days"] = pa.array(run.days.view("int64"))
+    arrays["__codes"] = pa.array(np.asarray(run.codes, dtype="int64"))
+    metadata = {
+        "columns": json.dumps(kinds), "ids": json.dumps([str(value) for value in run.ids]),
+        "pickled": pickle.dumps(pickled, protocol=pickle.HIGHEST_PROTOCOL),
+    }
+    table = pa.Table.from_arrays(list(arrays.values()), names=list(arrays), metadata=metadata)
+    with pa.OSFile(str(path), "wb") as sink, pa.ipc.new_file(sink, table.schema) as writer:
+        writer.write_table(table)
+
+
+def _read_run_frame(path: Path, membership: ListingHistory) -> _RunPrices:
+    """The run frame of ``path``, memory-mapped (numeric columns without a copy)."""
+
+    table = pa.ipc.open_file(pa.memory_map(str(path))).read_all()
+    metadata = table.schema.metadata
+    kinds = json.loads(metadata[b"columns"])
+    pickled = pickle.loads(metadata[b"pickled"])
+    ids = pd.Index(json.loads(metadata[b"ids"]), dtype=object)
+
+    def numpy(name: str) -> np.ndarray:
+        return table.column(name).combine_chunks().to_numpy(zero_copy_only=False)
+
+    index = pickled["__index"] if "__index" in pickled else pd.Index(numpy("__index"))
+    days = numpy("__days").view("datetime64[D]")
+    dates = _as_dates(pd.Series(days, index=index))
+    columns: dict[str, object] = {}
+    for name, kind in kinds.items():
+        if kind == "date":
+            columns[name] = dates
+        elif kind == "numpy":
+            columns[name] = numpy(name)
+        elif kind == "arrow":
+            columns[name] = table.column(name).to_pandas().set_axis(index)
+        elif kind == "dict":
+            array = table.column(name).combine_chunks()
+            codes = array.indices.fill_null(-1).to_numpy(zero_copy_only=False)
+            columns[name] = np.append(array.dictionary.to_numpy(zero_copy_only=False).astype(object), None)[codes]
+        else:
+            columns[name] = pickled[name]
+    prices = pd.DataFrame(columns, index=index, copy=False)
+    return _RunPrices(prices, membership, prices["date"], days, numpy("__codes"), ids)
+
+
 _WORKER_STATE: dict[str, Any] = {}
 
 
-def _worker_init(config: AppConfig, prices: pd.DataFrame, fx_rates: pd.DataFrame | None, registry_signature: str, excluded: Mapping[str, str] | None, membership: ListingHistory, reference_order_value_eur: float | None = None) -> None:
-    import os
-
+def _worker_init(config: AppConfig, frame_file: Path, fx_rates: pd.DataFrame | None, registry_signature: str, excluded: Mapping[str, str] | None, membership: ListingHistory, reference_order_value_eur: float | None = None, known_by: datetime | None = None) -> None:
     os.environ["CUDA_VISIBLE_DEVICES"] = "-1"  # an empty value deletes the variable on Windows: the GPU stays visible
-    _WORKER_STATE.update(config=config, prices=prices, fx=fx_rates, registry=registry_signature, excluded=excluded, membership=membership, reference=reference_order_value_eur)
+    _WORKER_STATE.update(config=config, frame_file=frame_file, fx=fx_rates, registry=registry_signature, excluded=excluded, membership=membership, reference=reference_order_value_eur, known_by=known_by)
 
 
 def _score_one(config: AppConfig, prices: pd.DataFrame, session: date, fx_rates: pd.DataFrame | None, registry_signature: str, excluded: Mapping[str, str] | None, membership: ListingHistory, completed_at: datetime | None = None, reference_order_value_eur: float | None = None, run_prices: _RunPrices | None = None):
@@ -458,42 +529,69 @@ def _score_one(config: AppConfig, prices: pd.DataFrame, session: date, fx_rates:
 
 def _worker_score(session: date):
     state = _WORKER_STATE
-    return _score_one(state["config"], state["prices"], session, state["fx"], state["registry"], state["excluded"], state["membership"], None, state["reference"])
+    if "run_prices" not in state:  # once per worker: map the run frame and open the run FX memo for all its sessions
+        run_prices = _read_run_frame(state["frame_file"], state["membership"])
+        scopes = ExitStack()
+        scopes.enter_context(fx_cross_rate_memo())
+        scopes.enter_context(fx_run_memo(state["fx"], known_by=state["known_by"]))
+        state.update(run_prices=run_prices, scopes=scopes)
+    run_prices = state["run_prices"]
+    return _score_one(state["config"], run_prices.prices, session, state["fx"], state["registry"], state["excluded"], state["membership"], None, state["reference"], run_prices)
+
+
+def _session_close(day: date) -> datetime:
+    return datetime(day.year, day.month, day.day, 23, 59, 59, tzinfo=timezone.utc)
 
 
 def _score_sessions(config, frame, todo, fx, registry_signature, excluded, workers, membership, completed_at=None, reference_order_value_eur=None, run_prices=None):
-    """Yield ``(index, session, outcome)`` in session order; outcome is ``(run, eligibility)`` or an error string."""
+    """Yield ``(index, session, outcome)`` in session order; outcome is ``(run, eligibility)`` or an error string.
+
+    Pool workers (BF4) map one prepared Arrow file of this run (deleted at the end) instead of a pickled frame each.
+    """
 
     if workers <= 1 or len(todo) <= 1:  # a forward run has one session, so it always takes this branch
         for index, session in todo:
             yield index, session, _score_one(config, frame, session, fx, registry_signature, excluded, membership, completed_at, reference_order_value_eur, run_prices)
         return
     import multiprocessing
+    import tempfile
     from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 
+    if run_prices is None or run_prices.prices is not frame:  # a caller without the run parse: score_as_of's own parse
+        run_prices = _RunPrices.parse(frame, membership.with_observed_trading(frame, _historical_config(config, membership)))
+    handle, name = tempfile.mkstemp(prefix="score_backfill_frame-", suffix=".arrow")
+    os.close(handle)
+    frame_file = Path(name)
     try:
-        pool = ProcessPoolExecutor(
-            max_workers=min(workers, len(todo)),
-            mp_context=multiprocessing.get_context("spawn"),
-            initializer=_worker_init,
-            initargs=(config, frame, fx, registry_signature, excluded, membership, reference_order_value_eur),
-        )
-    except PermissionError:
-        # Some Windows sandboxes deny multiprocessing's named pipes. No tasks
-        # have been submitted yet; independent sessions can still run in threads.
-        import warnings
+        _write_run_frame(frame_file, run_prices)
+        try:
+            pool = ProcessPoolExecutor(
+                max_workers=min(workers, len(todo)),
+                mp_context=multiprocessing.get_context("spawn"),
+                initializer=_worker_init,
+                initargs=(config, frame_file, fx, registry_signature, excluded, run_prices.membership, reference_order_value_eur, _session_close(max(session for _index, session in todo))),
+            )
+        except PermissionError:
+            # Some Windows sandboxes deny multiprocessing's named pipes. No tasks
+            # have been submitted yet; independent sessions can still run in threads.
+            import warnings
 
-        warnings.warn("Process pool unavailable; scoring sessions with parallel threads.", RuntimeWarning, stacklevel=2)
-        with ThreadPoolExecutor(max_workers=min(workers, len(todo))) as threads:
-            futures = [(index, session, threads.submit(_score_one, config, frame, session, fx, registry_signature, excluded, membership, None, reference_order_value_eur, run_prices))
-                       for index, session in todo]
+            warnings.warn("Process pool unavailable; scoring sessions with parallel threads.", RuntimeWarning, stacklevel=2)
+            with ThreadPoolExecutor(max_workers=min(workers, len(todo))) as threads:
+                futures = [(index, session, threads.submit(_score_one, config, frame, session, fx, registry_signature, excluded, membership, None, reference_order_value_eur, run_prices))
+                           for index, session in todo]
+                for index, session, future in futures:
+                    yield index, session, future.result()
+            return
+        with pool:
+            futures = [(index, session, pool.submit(_worker_score, session)) for index, session in todo]
             for index, session, future in futures:
                 yield index, session, future.result()
-        return
-    with pool:
-        futures = [(index, session, pool.submit(_worker_score, session)) for index, session in todo]
-        for index, session, future in futures:
-            yield index, session, future.result()
+    finally:
+        try:
+            frame_file.unlink(missing_ok=True)
+        except OSError:  # still mapped by a worker that has not exited (Windows)
+            pass
 
 
 @policy_snapshot()  # one read of each score policy per session run (SP-4)
