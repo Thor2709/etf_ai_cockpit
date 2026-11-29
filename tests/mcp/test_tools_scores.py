@@ -530,7 +530,7 @@ def test_rank_validation_parallelises_independent_windows_and_replays_in_request
     state = {"active": 0, "peak": 0}
     completed = []
 
-    def replay(evidence, _memberships, _prices, _costs, _benchmark, _cash, times, *, policy):
+    def replay(evidence, _memberships, _prices, _costs, _benchmark, _cash, times, *, policy, inputs=None):
         years = int(evidence["window"].iloc[0])
         assert times == [years]
         with lock:

@@ -31,6 +31,7 @@ import pyarrow.parquet
 
 from etf_cockpit.analysis.decision.rank_validation import (
     RankerSpec,
+    ReplayInputs,
     attach_fundamental_evidence,
     forward_comparator_frame,
     load_rank_validation_policy,
@@ -313,6 +314,8 @@ def build_rank_validation_report(
             "proxy_source_id": VWCE_PROXY_SYMBOL,
         }
     prices = prices[[name for name in prices.columns if name in _WINDOW_COLUMNS]]
+    # one parse of memberships, prices and costs for every replay of every window; the windows only read it
+    inputs = ReplayInputs(memberships, prices, costs)
 
     def run_window(window_years: int) -> dict[str, object]:
         coverage = window_coverage(prices, window_years)
@@ -350,7 +353,7 @@ def build_rank_validation_report(
 
         def replay_section(label: str, policy, run_evidence: pd.DataFrame) -> dict[str, object]:
             replay, validation = run_stored_rank_validation(
-                run_evidence, memberships, prices, costs, benchmark, cash, times, policy=policy
+                run_evidence, memberships, prices, costs, benchmark, cash, times, policy=policy, inputs=inputs
             )
             section = rank_validation_report_dict(
                 replay, validation, label=label,

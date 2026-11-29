@@ -20,6 +20,7 @@ import json
 import math
 from pathlib import Path
 from statistics import NormalDist, fmean, stdev
+import threading
 from typing import Any
 
 import etf_kernels
@@ -258,7 +259,7 @@ class _FactorPrices:
 
 
 class ReplayInputs:
-    """Membership, price and cost frames shared by the replays and factor fits of one window.
+    """Membership, price and cost frames shared by the replays and factor fits of one report (its window threads too).
 
     Each part is parsed on first use and then kept, with the forward return of each (instrument, cut-off, target
     session) once computed.  The frames are read only and must not change while the object is in use.
@@ -272,74 +273,82 @@ class ReplayInputs:
         self._positions: dict[object, np.ndarray] | None = None
         self._forward: dict[tuple[str, str, date | None], tuple[float | None, str]] = {}
         self._factor_prices: _FactorPrices | None = None
+        self._lock = threading.RLock()  # window threads share the object: each part is parsed once
 
     def membership_snapshots(self) -> tuple[pd.DataFrame, dict[object, np.ndarray]]:
         """Parsed membership copy and its row positions per snapshot date."""
-        if self._snapshots is None:
-            frame = self.memberships.copy(deep=False)  # parsed columns are added; nothing is written in place
-            frame["_known_at"] = _map_repeated(frame["known_at"], _aware_timestamp)
-            frame["_valid_from"] = _map_repeated(frame["valid_from"], _date_value)
-            frame["_valid_to"] = _map_repeated(frame["valid_to"], _optional_date_value)
-            frame["_snapshot_date"] = _map_repeated(frame["snapshot_date"], _date_value)
-            self._snapshots = frame, frame.groupby("_snapshot_date", sort=False).indices
-        return self._snapshots
+        with self._lock:
+            if self._snapshots is None:
+                frame = self.memberships.copy(deep=False)  # parsed columns are added; nothing is written in place
+                frame["_known_at"] = _map_repeated(frame["known_at"], _aware_timestamp)
+                frame["_valid_from"] = _map_repeated(frame["valid_from"], _date_value)
+                frame["_valid_to"] = _map_repeated(frame["valid_to"], _optional_date_value)
+                frame["_snapshot_date"] = _map_repeated(frame["snapshot_date"], _date_value)
+                self._snapshots = frame, frame.groupby("_snapshot_date", sort=False).indices
+            return self._snapshots
 
     def identifiers_complete(self) -> bool:
         return not any(frame["instrument_id"].isna().any() for frame in (self.memberships, self.prices, self.costs))
 
     def _stamps(self) -> tuple[pd.Series, pd.Series]:
-        if self._price_stamps is None:
-            self._price_stamps = (_map_repeated(self.prices["known_at"], _aware_timestamp),
-                                  _map_repeated(self.prices["date"], _date_value))
-        return self._price_stamps
+        with self._lock:
+            if self._price_stamps is None:
+                self._price_stamps = (_map_repeated(self.prices["known_at"], _aware_timestamp),
+                                      _map_repeated(self.prices["date"], _date_value))
+            return self._price_stamps
 
     def sessions(self) -> list[date]:
         """Sorted distinct price session dates of all instruments."""
-        if self._sessions is None:
-            self._sessions = sorted(self._stamps()[1].dropna().unique())
-        return self._sessions
+        with self._lock:
+            if self._sessions is None:
+                self._sessions = sorted(self._stamps()[1].dropna().unique())
+            return self._sessions
 
     def factor_prices(self) -> _FactorPrices:
         """Price rows usable for factor returns, sorted by (date, input order), as kernel arrays."""
-        if self._factor_prices is None:
-            known, dates = self._stamps()
-            key = pd.to_datetime(self.prices["date"], errors="coerce")
-            close = pd.to_numeric(self.prices["adjusted_close"], errors="coerce")
-            ids = self.prices["instrument_id"]
-            usable = np.flatnonzero((known.notna() & dates.notna() & key.notna() & close.gt(0) & ids.notna()).to_numpy())
-            order = usable[np.argsort(pd.DatetimeIndex(key.iloc[usable]).asi8, kind="stable")]
-            codes, names = pd.factorize(ids.iloc[order], sort=True)
-            self._factor_prices = _FactorPrices(
-                pd.DatetimeIndex(key.iloc[order]),
-                _map_repeated(dates.iloc[order], date.toordinal).to_numpy(np.int64),
-                codes.astype(np.int64),
-                _map_repeated(known.iloc[order], lambda stamp: stamp.value).to_numpy(np.int64),
-                close.iloc[order].to_numpy(np.float64),
-                names,
-            )
-        return self._factor_prices
+        with self._lock:
+            if self._factor_prices is None:
+                known, dates = self._stamps()
+                key = pd.to_datetime(self.prices["date"], errors="coerce")
+                close = pd.to_numeric(self.prices["adjusted_close"], errors="coerce")
+                ids = self.prices["instrument_id"]
+                usable = np.flatnonzero((known.notna() & dates.notna() & key.notna() & close.gt(0) & ids.notna()).to_numpy())
+                order = usable[np.argsort(pd.DatetimeIndex(key.iloc[usable]).asi8, kind="stable")]
+                codes, names = pd.factorize(ids.iloc[order], sort=True)
+                self._factor_prices = _FactorPrices(
+                    pd.DatetimeIndex(key.iloc[order]),
+                    _map_repeated(dates.iloc[order], date.toordinal).to_numpy(np.int64),
+                    codes.astype(np.int64),
+                    _map_repeated(known.iloc[order], lambda stamp: stamp.value).to_numpy(np.int64),
+                    close.iloc[order].to_numpy(np.float64),
+                    names,
+                )
+            return self._factor_prices
 
     def forward_returns(
         self, queries: Sequence[tuple[str, str, pd.Timestamp, date | None]],
     ) -> dict[tuple[str, str, date | None], tuple[float | None, str]]:
         """Forward return per (instrument, cut-off text, cut-off, target session); missing ones in one call per instrument."""
-        if self._positions is None:
-            # row positions only: one instrument's rows are taken when needed, not a copy of every group at once
-            self._positions = self.prices.groupby(self.prices["instrument_id"].astype(str), sort=False).indices
-        missing: dict[str, dict[tuple[str, date | None], pd.Timestamp]] = {}
-        for instrument, text, cutoff, target in queries:
-            if (instrument, text, target) not in self._forward:
-                missing.setdefault(instrument, {})[(text, target)] = cutoff
-        known, dates = self._stamps()
-        for instrument, wanted in missing.items():
-            keys = sorted(wanted, key=lambda item: item[0])
-            positions = self._positions.get(instrument, np.empty(0, dtype=np.int64))
-            rows = self.prices.iloc[positions].assign(
-                _known_at=known.iloc[positions].to_numpy(), _date=dates.iloc[positions].to_numpy()
-            )
-            results = _forward_returns(rows, [wanted[key] for key in keys], [target for _, target in keys])
-            self._forward.update(((instrument, text, target), result) for (text, target), result in zip(keys, results))
-        return self._forward
+        with self._lock:
+            if self._positions is None:
+                # row positions only: one instrument's rows are taken when needed, not a copy of every group at once
+                self._positions = self.prices.groupby(self.prices["instrument_id"].astype(str), sort=False).indices
+            missing: dict[str, dict[tuple[str, date | None], pd.Timestamp]] = {}
+            for instrument, text, cutoff, target in queries:
+                if (instrument, text, target) not in self._forward:
+                    missing.setdefault(instrument, {})[(text, target)] = cutoff
+            known, dates = self._stamps()
+            for instrument, wanted in missing.items():
+                keys = sorted(wanted, key=lambda item: item[0])
+                positions = self._positions.get(instrument, np.empty(0, dtype=np.int64))
+                rows = self.prices.iloc[positions].assign(
+                    _known_at=known.iloc[positions].to_numpy(), _date=dates.iloc[positions].to_numpy()
+                )
+                results = _forward_returns(rows, [wanted[key] for key in keys], [target for _, target in keys])
+                self._forward.update(((instrument, text, target), result) for (text, target), result in zip(keys, results))
+            # only the requested keys: other window threads add to the shared cache meanwhile
+            return {(instrument, text, target): self._forward[(instrument, text, target)]
+                    for instrument, text, _, target in queries}
 
 
 def replay_rank_panel(
@@ -1265,6 +1274,10 @@ def _factor_attribution(
                 "momentum_120d": valid["momentum_score"],
             }
         )
+        # ``factor_risk._specific_risk`` covers every return column, but residuals exist only for allocation ids: a
+        # return column outside the selection gives no specific risk, so the report would be unavailable (no contributions)
+        if not set(map(str, returns.columns)) <= set(allocation["etf_id"].str.strip()):
+            continue
         try:
             report = build_factor_risk_report(
                 None,
