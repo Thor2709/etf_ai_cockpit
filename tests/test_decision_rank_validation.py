@@ -3,12 +3,19 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 import json
+import math
+import os
+from pathlib import Path
+import subprocess
+import sys
 
+import numpy as np
 import pandas as pd
 
 from etf_cockpit.analysis.decision.rank_validation import (
     RankReplayReport,
     RankValidationReport,
+    _spearman,
     evaluate_rank_validation,
     load_rank_validation_policy,
     promotion_decision,
@@ -306,6 +313,50 @@ def test_sector_and_size_neutral_spreads_match_group_weights() -> None:
 
     assert abs(metrics["sector_neutral"]["top_minus_bottom_mean"]) < 1e-12
     assert abs(metrics["size_neutral"]["top_minus_bottom_mean"]) < 1e-12
+
+
+def test_spearman_equals_pandas_on_ties_nan_constant_and_short_series() -> None:
+    rng = np.random.default_rng(7)
+    cases = [
+        ([3.0, 1.0, 2.0, 2.0, 5.0, 1.0], [0.1, 0.4, -0.2, 0.3, 0.3, 0.0]),  # ties on both sides
+        ([1.0, None, 3.0, 4.0, 2.0, 6.0], [2.0, 1.0, None, 8.0, 3.0, 1.0]),  # NaN: pairwise-complete rows only
+        ([2.0, 2.0, 2.0, 2.0], [1.0, 3.0, 2.0, 4.0]),  # constant side
+        ([1.0, 2.0, 3.0], [None, 5.0, None]),  # one complete row
+        ([], []),
+        *((rng.integers(0, 9, 300).astype(float), rng.normal(size=300)) for _ in range(3)),
+    ]
+    for left, right in cases:
+        left, right = pd.Series(left, dtype=float), pd.Series(right, dtype=float)
+        expected = left.corr(right, method="spearman")
+        result = _spearman(left, right)
+        assert (math.isnan(result) and math.isnan(expected)) or abs(result - expected) <= 1e-12, (left, right)
+
+
+def test_rank_ic_does_not_load_scipy_stats_in_a_fresh_interpreter() -> None:
+    # pandas' Series.corr(method="spearman") imports scipy.stats: seconds per rank-validation process.
+    code = (
+        "import sys\n"
+        "import pandas as pd\n"
+        "import etf_cockpit.application.rank_validation_service\n"
+        "from etf_cockpit.analysis.decision.rank_validation import rank_validation_metrics\n"
+        "rows = pd.DataFrame([{'decision_time': f'2024-01-0{day}T23:59:59Z', 'instrument_id': f'E{item:02d}',\n"
+        "    'ranker': 'R', 'score': float(item), 'net_return': (item % 7 - day) / 100.0, 'sector': f's{item % 4}',\n"
+        "    'size_bucket': f'z{item % 4}'} for day in (1, 2) for item in range(20)])\n"
+        "metrics = rank_validation_metrics(rows, 'R')\n"
+        "assert metrics['decision_count'] == 2 and metrics['sector_neutral']['status'] == 'available', metrics\n"
+        "print('scipy.stats' in sys.modules)\n"
+    )
+    repo_root = Path(__file__).resolve().parents[1]
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=repo_root,
+        env=os.environ | {"PYTHONPATH": str(repo_root / "src")},
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "False"
 
 
 def test_promotion_rejects_challenger_below_t_haircut() -> None:
