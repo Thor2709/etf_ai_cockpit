@@ -50,25 +50,15 @@ def test_release_gate_steps_after_profile_are_unchanged() -> None:
     assert names[names.index("Configure isolated user profile") + 1 :] == STEPS_AFTER_PROFILE
 
 
-def test_defender_trial_is_first_windows_only_nonfatal_pwsh_step() -> None:
-    first = _jobs()["release-gate"]["steps"][0]
-    assert first["name"] == "Exclude CI work folders from Defender scanning (Windows trial)"
-    assert first["if"] == "runner.os == 'Windows'"
-    assert first["continue-on-error"] is True
-    assert first["shell"] == "pwsh"
+def test_release_gate_has_no_defender_trial_step() -> None:
+    # Real-time protection was off in 18 of 18 Windows jobs of two runs, so the trial never excluded anything.
+    assert not [name for name in _names(_jobs()["release-gate"]) if "Defender" in name]
 
 
-def test_defender_trial_script_excludes_exactly_the_four_folders() -> None:
-    script = _jobs()["release-gate"]["steps"][0]["run"]
-    assert "Get-MpComputerStatus" in script
-    assert "Add-MpPreference -ExclusionPath" in script
-    for expr in (
-        "$env:GITHUB_WORKSPACE",
-        "$env:RUNNER_TEMP",
-        "$env:RUNNER_TOOL_CACHE",
-        r'"$env:LOCALAPPDATA\pip\cache"',
-    ):
-        assert expr in script
+def test_workflow_never_adds_defender_exclusions() -> None:
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert "Get-MpComputerStatus" not in text
+    assert "Add-MpPreference" not in text
 
 
 def test_workflow_never_disables_defender_monitoring() -> None:
