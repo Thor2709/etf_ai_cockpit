@@ -1661,8 +1661,14 @@ def _map_repeated(values: pd.Series, parse: Any) -> pd.Series:
     """``values.map(parse)`` with each distinct value parsed once: stored stamps and dates repeat for every instrument.
 
     The key keeps the type and time zone, so equal instants in different zones are parsed apart.
+    A typed (non-object) column has one type and zone: its distinct values are found by codes, without a Python
+    object per row; the results are the same values with the same inferred dtype.
     """
 
+    if values.dtype != object and not isinstance(values.dtype, pd.CategoricalDtype):
+        codes, uniques = pd.factorize(values, use_na_sentinel=False)
+        parsed = pd.Series(uniques).map(parse)  # the same map, over the distinct values
+        return pd.Series(parsed.array.take(codes), index=values.index, name=values.name)
     cache: dict[object, object] = {}
 
     def once(value: object) -> object:

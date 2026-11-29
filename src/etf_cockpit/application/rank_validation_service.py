@@ -73,6 +73,8 @@ _PRICE_COLUMNS = frozenset({
     "instrument_id", "etf_id", "date", "known_at", "adjusted_close", "delisted", "delisting_return",
     "close", "currency", "dividends", "stock_splits", "actions_evidenced", "as_traded_split_factor",
 })
+# the columns the window replays read; the shadow and splice inputs are not kept through the replays
+_WINDOW_COLUMNS = ("instrument_id", "date", "known_at", "adjusted_close", "delisted", "delisting_return")
 
 
 def _read_table(path: Path | None, columns: frozenset[str] | None = None) -> pd.DataFrame:
@@ -310,6 +312,7 @@ def build_rank_validation_report(
             "status": "unavailable" if spliced is None else "used", "reason": proxy_reason,
             "proxy_source_id": VWCE_PROXY_SYMBOL,
         }
+    prices = prices[[name for name in prices.columns if name in _WINDOW_COLUMNS]]
 
     def run_window(window_years: int) -> dict[str, object]:
         coverage = window_coverage(prices, window_years)
