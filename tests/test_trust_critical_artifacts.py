@@ -4,6 +4,7 @@ import hashlib
 import json
 import zipfile
 from datetime import datetime, timezone
+from pathlib import Path
 from types import SimpleNamespace
 
 import pandas as pd
@@ -876,3 +877,44 @@ def test_score_history_csv_fallback_emits_unavailable_marker_when_schema_cannot_
 
     assert not (evidence_root / "score_history.csv").exists()
     assert (evidence_root / "score_history_export_failed.txt").exists()
+
+
+def test_static_trust_refresh_skips_unchanged_artifacts_and_rewrites_changed_ones(monkeypatch) -> None:
+    import etf_cockpit.core.versioning as versioning
+    import etf_cockpit.data.fund_documents as fund_documents
+
+    written: list[Path] = []
+    real_group, real_bytes, real_json = trust.atomic_write_group, trust.atomic_write_bytes, versioning.atomic_write_json
+
+    def group(requests, **kwargs):
+        requests = tuple(requests)
+        written.extend(Path(request.destination) for request in requests)
+        return real_group(requests, **kwargs)
+
+    def single(real):
+        return lambda destination, *args: (written.append(Path(destination)), real(destination, *args))[1]
+
+    monkeypatch.setattr(trust, "atomic_write_group", group)
+    monkeypatch.setattr(trust, "atomic_write_bytes", single(real_bytes))
+    monkeypatch.setattr(versioning, "atomic_write_json", single(real_json))
+    # Pin the clocks: an unchanged root means unchanged inputs.
+    monkeypatch.setattr(trust, "_utc_now", lambda: "2026-08-10T00:00:00+00:00")
+    monkeypatch.setattr(fund_documents, "_ingested_at_now", lambda: "2026-08-10T00:00:00+00:00")
+    config = load_config()
+
+    # The first call creates the empty score files after the version registry hashed them; the second settles it.
+    trust.refresh_static_trust_artifacts(config)
+    trust.refresh_static_trust_artifacts(config)
+    first = {path: path.read_bytes() for path in written}
+    assert first
+    written.clear()
+    trust.refresh_static_trust_artifacts(config)
+    assert written == []
+
+    changed = trust.SCORE_FORMULA_REGISTRY_PATH
+    deleted = trust.IDENTITY_PATH.with_suffix(".csv")
+    changed.write_bytes(b"{}")
+    deleted.unlink()
+    trust.refresh_static_trust_artifacts(config)
+    assert {changed, deleted} <= set(written)
+    assert {path: path.read_bytes() for path in first} == first

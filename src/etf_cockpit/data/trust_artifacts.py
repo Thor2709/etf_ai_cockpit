@@ -18,6 +18,7 @@ from etf_cockpit.core.atomic_io import (
     AtomicWriteRequest,
     atomic_write_bytes,
     atomic_write_group,
+    unchanged_on_disk,
     wait_for_atomic_group,
 )
 from etf_cockpit.core.config import AppConfig
@@ -523,11 +524,9 @@ def write_score_formula_registry() -> Path:
         "signature_algorithm": "sha256-content-address",
         "registry_signature": signature,
     }
-    atomic_write_bytes(
-        SCORE_FORMULA_REGISTRY_PATH,
-        (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8"),
-        lambda path: json.loads(path.read_text(encoding="utf-8")),
-    )
+    encoded = (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    if not unchanged_on_disk({SCORE_FORMULA_REGISTRY_PATH: encoded}):
+        atomic_write_bytes(SCORE_FORMULA_REGISTRY_PATH, encoded, lambda path: json.loads(path.read_text(encoding="utf-8")))
     return SCORE_FORMULA_REGISTRY_PATH
 
 
@@ -1857,6 +1856,8 @@ def _write_dual(frame: pd.DataFrame, path: Path) -> Path:
         path: parquet_output.getvalue(),
         csv_path: frame.to_csv(index=False).encode("utf-8"),
     }
+    if unchanged_on_disk(payloads):
+        return path
     atomic_write_group(
         AtomicWriteRequest(
             destination,

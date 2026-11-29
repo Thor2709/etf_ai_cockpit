@@ -2241,8 +2241,20 @@ def atomic_write_group(
         if release_error is not None:
             raise release_error
 
+def json_payload(payload: object) -> bytes:
+    return (json.dumps(payload, indent=2, default=str) + "\n").encode("utf-8")
+
+
+def unchanged_on_disk(payloads: dict[Path, bytes]) -> bool:
+    """Return True only when every destination already holds exactly its payload bytes."""
+    try:
+        return all(Path(path).read_bytes() == payload for path, payload in payloads.items())
+    except OSError:
+        return False
+
+
 def atomic_write_json(destination: Path, payload: object) -> AtomicWriteResult:
-    encoded = (json.dumps(payload, indent=2, default=str) + "\n").encode("utf-8")
+    encoded = json_payload(payload)
 
     def validate(path: Path) -> None:
         json.loads(path.read_text(encoding="utf-8"))
