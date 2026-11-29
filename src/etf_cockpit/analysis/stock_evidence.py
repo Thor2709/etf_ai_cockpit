@@ -378,9 +378,15 @@ class _Builder:
 
     def shares(self) -> tuple[float | None, str | None, str | None]:
         market = self.market
-        provider_ok = bool(market.shares_fallback and market.shares_fallback_known_at and market.shares_fallback_known_at <= self.decision_time)
+        snapshot_known = bool(market.shares_fallback_known_at and market.shares_fallback_known_at <= self.decision_time)
+        provider_ok = bool(market.shares_fallback and snapshot_known)
         balance = sm.latest_reported_shares(self.all_periods, self.decision_time)
         if balance is not None:
+            if snapshot_known and not market.shares_fallback and market.market_cap_provider is None:
+                # fail closed: an unchecked count (split, share class, ADR) can inflate every yield built on market cap
+                self.share_count_reason = "no provider share count or market cap is known, so the filed shares cannot be cross-checked"
+                self.notes.append(self.share_count_reason + "; market capitalization is unavailable.")
+                return None, None, None
             filed = balance.values["shares_outstanding"]
             tolerance = float(self.valuation.get("share_count_tolerance", 0.25))
             if provider_ok and market.shares_fallback and not (1 / (1 + tolerance) <= filed / market.shares_fallback <= 1 + tolerance):
