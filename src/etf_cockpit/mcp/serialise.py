@@ -136,11 +136,11 @@ def tool_result_dict(result: Any) -> dict[str, Any]:
     """Build both protocol representations without the optional SDK's pretty JSON."""
     envelope = result if isinstance(result, Envelope) else build_envelope(result)
     structured = envelope_dict(envelope)
-    return {
-        "content": [{"type": "text", "text": to_json(structured)}],
-        "structuredContent": structured,
-        "isError": False,
-    }
+    return _wire(structured, to_json(structured))
+
+
+def _wire(structured: dict[str, Any], text: str) -> dict[str, Any]:
+    return {"content": [{"type": "text", "text": text}], "structuredContent": structured, "isError": False}
 
 
 def enforce_response_budget(result: Any, *, root: Path) -> Any:
@@ -152,17 +152,17 @@ def enforce_response_budget(result: Any, *, root: Path) -> Any:
     """
     limit = response_char_limit()
 
-    def fits(value: Any) -> bool:
+    def fits(value: Any, wire: dict[str, Any] | None = None) -> bool:
         # Plain values are enveloped again by the transport. Allow for the
         # fractional timestamp growing by seven characters in each copy.
         timestamp_margin = 0 if isinstance(value, Envelope) else 14
-        encoded_result = json.dumps(tool_result_dict(value), ensure_ascii=True, separators=(",", ":"), allow_nan=False)
+        encoded_result = json.dumps(wire or tool_result_dict(value), ensure_ascii=True, separators=(",", ":"), allow_nan=False)
         return len(encoded_result) + timestamp_margin <= limit
 
     envelope = result if isinstance(result, Envelope) else build_envelope(result)
     full = envelope_dict(envelope)
     encoded = to_json(full)
-    if fits(result):
+    if fits(result, _wire(full, encoded)):  # tool_result_dict(result), from the envelope built once
         return result
 
     from etf_cockpit.mcp.resources import write_overflow
