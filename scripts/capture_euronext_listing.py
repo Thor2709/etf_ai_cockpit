@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 from pathlib import Path
 import sys
 
@@ -13,6 +14,7 @@ from etf_cockpit.data.euronext_listing import capture_euronext_oslo_listing  # n
 
 
 def main() -> int:
+    argparse.ArgumentParser(description=__doc__).parse_args()  # --help exits here, before any download or write
     status = capture_euronext_oslo_listing(root=PROJECT_ROOT)
     print(f"Euronext Oslo listing capture: {status.status}")
     if status.as_of_date:
