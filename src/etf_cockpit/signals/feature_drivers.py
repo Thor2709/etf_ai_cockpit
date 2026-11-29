@@ -745,6 +745,7 @@ def _parse_canonical_time(value: object, *, end_of_day: bool = False) -> pd.Time
     if isinstance(value, bool) or not isinstance(value, (str, date, datetime, pd.Timestamp)):
         return None
     date_only = isinstance(value, date) and not isinstance(value, (datetime, pd.Timestamp))
+    text_format: str | None = None
     if isinstance(value, str):
         text = value.strip()
         if not text:
@@ -755,15 +756,19 @@ def _parse_canonical_time(value: object, *, end_of_day: bool = False) -> pd.Time
                 date.fromisoformat(text)
             except ValueError:
                 return None
+            text_format = "%Y-%m-%d"
         elif not _AWARE_TIMESTAMP_RE.fullmatch(text):
             return None
+        else:
+            text_format = "ISO8601"
         value = text
     elif isinstance(value, datetime) and value.tzinfo is None:
         return None
     elif isinstance(value, pd.Timestamp) and value.tzinfo is None:
         return None
     try:
-        timestamp = pd.to_datetime(value, errors="coerce", utc=True)
+        # A string matched its pattern above, so pandas need not guess the format per value.
+        timestamp = pd.to_datetime(value, errors="coerce", utc=True, format=text_format)
     except (TypeError, ValueError, OverflowError):
         return None
     if not isinstance(timestamp, pd.Timestamp) or pd.isna(timestamp):
