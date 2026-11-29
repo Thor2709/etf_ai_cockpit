@@ -2246,8 +2246,14 @@ def json_payload(payload: object) -> bytes:
 
 
 def unchanged_on_disk(payloads: dict[Path, bytes]) -> bool:
-    """Return True only when every destination already holds exactly its payload bytes."""
+    """Return True only when every destination already holds exactly its payload bytes.
+
+    A group marker in a destination directory (live or crashed group) returns False, so the
+    caller takes the atomic write path and its recovery runs as before.
+    """
     try:
+        if any((Path(path).parent / ".atomic-write-group.lock").exists() for path in payloads):
+            return False
         return all(Path(path).read_bytes() == payload for path, payload in payloads.items())
     except OSError:
         return False

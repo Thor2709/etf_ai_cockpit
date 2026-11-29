@@ -918,3 +918,17 @@ def test_static_trust_refresh_skips_unchanged_artifacts_and_rewrites_changed_one
     trust.refresh_static_trust_artifacts(config)
     assert {changed, deleted} <= set(written)
     assert {path: path.read_bytes() for path in first} == first
+
+
+def test_equal_bytes_still_take_the_atomic_path_when_a_group_marker_is_present(tmp_path, monkeypatch) -> None:
+    path = tmp_path / "artifact.parquet"
+    frame = pd.DataFrame({"value": [1]})
+    trust._write_dual(frame, path)
+    groups: list[tuple] = []
+    monkeypatch.setattr(trust, "atomic_write_group", lambda requests, **_kwargs: groups.append(tuple(requests)))
+
+    trust._write_dual(frame, path)
+    assert groups == []
+    (tmp_path / ".atomic-write-group.lock").write_text("{}", encoding="utf-8")
+    trust._write_dual(frame, path)
+    assert [{Path(request.destination) for request in group} for group in groups] == [{path, path.with_suffix(".csv")}]
