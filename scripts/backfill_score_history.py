@@ -1,7 +1,7 @@
 """Backfill the canonical score as of past sessions into the separate historical-backfill score store.
 
 Usage: python scripts/backfill_score_history.py --start 2022-10-17 --end 2026-10-09 [--every 5] [--root PATH] [--force] [--workers N]
-       [--exclusions-csv FILE] [--no-frame-cache]
+       [--exclusions-csv FILE]
 
 Each selected session (default every 5th benchmark session, i.e. weekly; ``--every 1`` is daily) is scored with the real score
 engine using only data known at that session. Output (never the live score history): data/derived/score_history_backfill.parquet,
@@ -33,10 +33,6 @@ def main() -> int:
         "--survivorship-mode", choices=("strict", "unverified-delistings"), default="strict",
         help="strict (default) or unverified-delistings: also treat an instrument as listed from its first price date (delisting stays unverified, labelled)",
     )
-    parser.add_argument(
-        "--no-frame-cache", action="store_true",
-        help="neither read nor keep the prepared run frame under data/derived/cache/score_backfill_frame (rebuilt each run)",
-    )
     args = parser.parse_args()
     if args.root:
         os.environ["ETF_COCKPIT_ROOT"] = str(Path(args.root).resolve())
@@ -59,7 +55,7 @@ def main() -> int:
         excluded = {str(row["id"]): str(row["reason"]) or "excluded" for _, row in table.iterrows()}
     result = backfill_score_history(
         ROOT, args.start, args.end, every=args.every, force=args.force, excluded=excluded, progress=print, workers=args.workers,
-        survivorship_mode=args.survivorship_mode, frame_cache=not args.no_frame_cache,
+        survivorship_mode=args.survivorship_mode,
     )
     print(f"status: {result.status}; sessions requested: {result.sessions_requested}; written: {result.runs_written}; kept: {result.runs_kept}")
     if result.reason:

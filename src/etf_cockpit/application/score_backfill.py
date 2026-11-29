@@ -45,7 +45,6 @@ from etf_cockpit.core.config import AppConfig, load_config
 from etf_cockpit.core.values import finite_float_or_none
 from etf_cockpit.core.versioning import build_version_registry
 from etf_cockpit.data.duckdb_store import load_prices
-from etf_cockpit.data.provenance import sha256_dataframe
 from etf_cockpit.data.fx_data import fx_cross_rate_memo, fx_rates_for_prices, fx_run_memo
 from etf_cockpit.data.reference_data import load_reference_dataset
 from etf_cockpit.data.score_history_backfill import (
@@ -243,7 +242,6 @@ def backfill_score_history(
     workers: int = 1,
     survivorship_mode: str = STRICT_MODE,
     completed_at: datetime | None = None,
-    frame_cache: bool = True,
 ) -> BackfillResult:
     """Compute and store the canonical score for each selected historical session; resumable.
 
@@ -265,9 +263,6 @@ def backfill_score_history(
     ``completed_at`` (t_S) makes this the forward nightly run of the one session ``start == end`` (SDD C4): rows get the
     ``forward_nightly`` provenance and ``run_completed_at`` = t_S, stored forward rows of that session are reused, and a
     scoring error raises. Historical runs never rewrite a session that has forward rows.
-
-    ``frame_cache`` keeps the prepared run frame under ``data/derived/cache/score_backfill_frame`` keyed by the price rows,
-    the FX rows and the code; a later run with the same inputs (e.g. the nightly forward run) maps it. False bypasses it.
     """
 
     root = Path(root)
@@ -385,30 +380,20 @@ def backfill_score_history(
             eligibility=existing_eligibility,
             survivorship_unverified=unverified_instruments(existing_eligibility),
         )
-    pool = workers > 1 and len(todo) > 1
     frame_file: Path | None = None
     try:
-        # The prepared run frame (BF4): as-traded factors (S6) and the run parse (B3), kept between runs under the key of
-        # its inputs (prices, FX, code). Pool workers map the same file instead of receiving and re-parsing the frame.
-        key = _frame_key(frame, fx) if todo and frame_cache else ""
-        if key:
-            frame_file = root / _FRAME_CACHE_RELATIVE / f"{key}.arrow"
-        run_prices = _read_run_frame(frame_file, key, membership) if frame_file is not None else None
-        as_traded = run_prices.prices if run_prices is not None else frame
-        if run_prices is None and todo:
-            try:
-                as_traded = with_as_traded_factors(frame)  # score_as_of reuses them (with_as_traded_factors is idempotent)
-            except Exception as exc:  # fail closed per session, as score_as_of does; a forward run fails loudly (SDD C4)
-                if completed_at is not None:
-                    raise
-                unavailable.update({session.isoformat(): f"{type(exc).__name__}: {str(exc)[:200]}" for _index, session in todo})
-                todo = []
-        if run_prices is None and todo:
-            run_prices = _RunPrices.parse(as_traded, membership)
-            if frame_file is None and pool:  # bypassed cache: a file for this run's workers only
-                frame_file = root / _FRAME_CACHE_RELATIVE / f"pool-{os.getpid()}.arrow"
-            if frame_file is not None:
-                _write_run_frame(frame_file, run_prices, key)
+        # As-traded factors once per run (S6); score_as_of reuses them (with_as_traded_factors is idempotent).
+        try:
+            as_traded = with_as_traded_factors(frame)
+        except Exception as exc:  # fail closed per session, as score_as_of does; a forward run fails loudly (SDD C4)
+            if completed_at is not None:
+                raise
+            unavailable.update({session.isoformat(): f"{type(exc).__name__}: {str(exc)[:200]}" for _index, session in todo})
+            as_traded, todo = frame, []
+        run_prices = _RunPrices.parse(as_traded, membership) if todo else None
+        if workers > 1 and len(todo) > 1:  # BF4: pool workers map one prepared file of this run, not a pickled frame each
+            frame_file = root / _RUN_FRAME_RELATIVE / f"run-{os.getpid()}.arrow"
+            _write_run_frame(frame_file, run_prices)
         # FX quote days validated once per run (S6, OD-14): the memo is keyed by a day's quote rows, so a session reuses
         # only a result for rows its own book holds. The run FX memo (B2, B5) reads the FX frame once for all sessions;
         # each pool worker opens the same memo for its own sessions.
@@ -434,7 +419,7 @@ def backfill_score_history(
                     persist()
     finally:
         result = persist()  # also preserve completed sessions when a process pool dies
-        if frame_file is not None and not key:
+        if frame_file is not None:
             try:
                 frame_file.unlink(missing_ok=True)
             except OSError:  # still mapped by a worker that has not exited (Windows)
@@ -463,25 +448,11 @@ class _RunPrices:
         return cls(prices, membership, dates, pd.to_datetime(dates).to_numpy(dtype="datetime64[D]"), codes, pd.Index(ids))
 
 
-_FRAME_CACHE_RELATIVE = Path("data") / "derived" / "cache" / "score_backfill_frame"
-_FRAME_FORMAT = "score_backfill_frame.v1"
+_RUN_FRAME_RELATIVE = Path("data") / "derived" / "cache" / "score_backfill_frame"  # one file per pool run, deleted at its end
 
 
-def _frame_key(prices: pd.DataFrame, fx: pd.DataFrame | None) -> str:
-    """Identity of a prepared run frame's inputs: the price rows (values, dtypes, index), the FX rows and the code."""
-
-    parts: list[object] = [_FRAME_FORMAT, _score_engine_hash()]
-    for frame in (prices, fx):
-        if frame is None:
-            parts.append(None)
-            continue
-        index = hashlib.sha256(pd.util.hash_pandas_object(frame.index, index=False).to_numpy().tobytes()).hexdigest()
-        parts.append([sha256_dataframe(frame), index, [[str(name), str(dtype)] for name, dtype in frame.dtypes.items()]])
-    return hashlib.sha256(json.dumps(parts).encode("utf-8")).hexdigest()
-
-
-def _write_run_frame(path: Path, run: _RunPrices, key: str) -> None:
-    """One Arrow IPC file of ``run`` (atomic). Text columns go as codes + a dictionary; any column whose values or
+def _write_run_frame(path: Path, run: _RunPrices) -> None:
+    """One Arrow IPC file of ``run``. Text columns go as codes + a dictionary; any column whose values or
     missing markers Arrow would not return exactly (e.g. NaN in a text column, ``None`` in a bool column) goes pickled."""
 
     prices = run.prices
@@ -508,41 +479,23 @@ def _write_run_frame(path: Path, run: _RunPrices, key: str) -> None:
     arrays["__days"] = pa.array(run.days.view("int64"))
     arrays["__codes"] = pa.array(np.asarray(run.codes, dtype="int64"))
     metadata = {
-        "format": _FRAME_FORMAT, "key": key, "columns": json.dumps(kinds), "ids": json.dumps([str(value) for value in run.ids]),
+        "columns": json.dumps(kinds), "ids": json.dumps([str(value) for value in run.ids]),
         "pickled": pickle.dumps(pickled, protocol=pickle.HIGHEST_PROTOCOL),
     }
     table = pa.Table.from_arrays(list(arrays.values()), names=list(arrays), metadata=metadata)
     path.parent.mkdir(parents=True, exist_ok=True)
-    partial = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    try:
-        with pa.OSFile(str(partial), "wb") as sink, pa.ipc.new_file(sink, table.schema) as writer:
-            writer.write_table(table)
-        os.replace(partial, path)  # a reader sees the whole file or none
-    finally:
-        partial.unlink(missing_ok=True)
-    if key:  # one kept frame per root: older keys are stale
-        for old in path.parent.glob("*.arrow"):
-            if old != path and len(old.stem) == len(key):
-                try:
-                    old.unlink()
-                except OSError:  # mapped by another process
-                    pass
+    with pa.OSFile(str(path), "wb") as sink, pa.ipc.new_file(sink, table.schema) as writer:
+        writer.write_table(table)
 
 
-def _read_run_frame(path: Path, key: str | None, membership: ListingHistory) -> _RunPrices | None:
-    """The run frame of ``path`` memory-mapped, or None when the file is missing, partial, corrupt or of another ``key``
-    (None: any key)."""
+def _read_run_frame(path: Path, membership: ListingHistory) -> _RunPrices:
+    """The run frame of ``path``, memory-mapped (numeric columns without a copy)."""
 
-    try:
-        table = pa.ipc.open_file(pa.memory_map(str(path))).read_all()
-        metadata = table.schema.metadata or {}
-        if metadata.get(b"format") != _FRAME_FORMAT.encode() or (key is not None and metadata.get(b"key") != key.encode()):
-            return None
-        kinds = json.loads(metadata[b"columns"])
-        pickled = pickle.loads(metadata[b"pickled"])
-        ids = pd.Index(json.loads(metadata[b"ids"]), dtype=object)
-    except (OSError, ValueError, KeyError, EOFError, pickle.UnpicklingError, pa.ArrowException):
-        return None
+    table = pa.ipc.open_file(pa.memory_map(str(path))).read_all()
+    metadata = table.schema.metadata
+    kinds = json.loads(metadata[b"columns"])
+    pickled = pickle.loads(metadata[b"pickled"])
+    ids = pd.Index(json.loads(metadata[b"ids"]), dtype=object)
 
     def numpy(name: str) -> np.ndarray:
         return table.column(name).combine_chunks().to_numpy(zero_copy_only=False)
@@ -591,9 +544,7 @@ def _score_one(config: AppConfig, prices: pd.DataFrame, session: date, fx_rates:
 def _worker_score(session: date):
     state = _WORKER_STATE
     if "run_prices" not in state:  # once per worker: map the run frame and open the run FX memo for all its sessions
-        run_prices = _read_run_frame(state["frame_file"], None, state["membership"])  # the parent's file of this run
-        if run_prices is None:
-            raise RuntimeError(f"prepared run frame unreadable: {state['frame_file']}")
+        run_prices = _read_run_frame(state["frame_file"], state["membership"])
         scopes = ExitStack()
         scopes.enter_context(fx_cross_rate_memo())
         scopes.enter_context(fx_run_memo(state["fx"], known_by=state["known_by"]))

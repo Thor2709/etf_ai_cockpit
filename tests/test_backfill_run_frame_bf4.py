@@ -1,4 +1,4 @@
-"""BF4: the prepared run frame (one Arrow file for pool workers and later runs) round-trips exactly and is keyed by its inputs."""
+"""BF4: the prepared run frame (one Arrow file per pool run) round-trips exactly and is removed at the run end."""
 
 from __future__ import annotations
 
@@ -6,7 +6,6 @@ from datetime import date
 
 import numpy as np
 import pandas as pd
-import pytest
 
 from etf_cockpit.analysis.stock_universe import with_as_traded_factors
 from etf_cockpit.application import score_backfill
@@ -43,74 +42,26 @@ def test_prepared_frame_round_trips_exactly(tmp_path) -> None:
     frame = _tricky()
     run = score_backfill._RunPrices.parse(with_as_traded_factors(frame), ListingHistory())
     path = tmp_path / "frame.arrow"
-    score_backfill._write_run_frame(path, run, "k")
-    back = score_backfill._read_run_frame(path, "k", run.membership)
+    score_backfill._write_run_frame(path, run)
+    back = score_backfill._read_run_frame(path, run.membership)
     pd.testing.assert_frame_equal(back.prices, run.prices, check_exact=True)
     for name in run.prices.columns:
         assert [type(value) for value in back.prices[name]] == [type(value) for value in run.prices[name]], name
     pd.testing.assert_series_equal(back.dates, run.dates, check_exact=True)
     assert np.array_equal(back.days.view("int64"), run.days.view("int64")) and np.array_equal(back.codes, run.codes) and back.ids.equals(run.ids)
     assert back.membership is run.membership
-    assert score_backfill._read_run_frame(path, "other key", run.membership) is None  # a file of other inputs is not read
 
 
-def _fx() -> pd.DataFrame:
-    return pd.DataFrame({"pair": ["USD/EUR"], "as_of_date": ["2024-01-02"], "rate": [0.9]})
-
-
-@pytest.mark.parametrize("change", ["prices", "fx", "code"])
-def test_a_change_of_any_input_class_misses(monkeypatch, change) -> None:
-    frame, fx = _tricky(), _fx()
-    before = score_backfill._frame_key(frame, fx)
-    assert score_backfill._frame_key(_tricky(), _fx()) == before
-    if change == "prices":
-        frame.loc[3, "close"] = 0.5
-    elif change == "fx":
-        fx.loc[0, "rate"] = 0.91
-    else:
-        monkeypatch.setattr(score_backfill, "_score_engine_hash", lambda: "c" * 64)
-    assert score_backfill._frame_key(frame, fx) != before
-
-
-def test_kept_frame_is_reused_bypassed_and_never_read_when_corrupt(monkeypatch, tmp_path) -> None:
-    config = _config()
-    prices = _prices(config)
-    parses = []
-    original = score_backfill._RunPrices.parse
-    monkeypatch.setattr(score_backfill._RunPrices, "parse", classmethod(lambda cls, p, m: (parses.append(1), original(p, m))[1]))
-
-    def run(root, **kwargs):
-        result = score_backfill.backfill_score_history(root, AS_OF, AS_OF, config=config, prices=prices, fx_rates=pd.DataFrame(), force=True, **kwargs)
-        assert result.status == "available"
-        return store.load_backfill_score_history(root), store.load_backfill_eligibility(root)
-
-    root = tmp_path / "kept"
-    first = run(root)
-    kept = list((root / score_backfill._FRAME_CACHE_RELATIVE).glob("*.arrow"))
-    assert len(kept) == 1 and parses == [1]
-    second = run(root)  # hit: nothing parsed again
-    assert parses == [1]
-    kept[0].write_bytes(kept[0].read_bytes()[:-100])  # a partial file
-    third = run(root)  # miss: rebuilt and kept again
-    assert parses == [1, 1] and score_backfill._read_run_frame(kept[0], kept[0].stem, ListingHistory()) is not None
-    bypass_root = tmp_path / "bypass"
-    fourth = run(bypass_root, frame_cache=False)
-    assert not (bypass_root / score_backfill._FRAME_CACHE_RELATIVE).exists() and parses == [1, 1, 1]
-    for other in (second, third, fourth):
-        for left, right in zip(first, other):
-            pd.testing.assert_frame_equal(left.reset_index(drop=True), right.reset_index(drop=True))
-
-
-def test_bypassed_pool_run_maps_a_run_file_and_removes_it(tmp_path) -> None:
+def test_pool_run_maps_one_run_file_and_removes_it(tmp_path) -> None:
     config = _config()
     prices = _prices(config)
     window = (date(2022, 6, 29), AS_OF)
-    serial = score_backfill.backfill_score_history(tmp_path / "serial", *window, every=1, config=config, prices=prices, fx_rates=pd.DataFrame(), frame_cache=False)
+    serial = score_backfill.backfill_score_history(tmp_path / "serial", *window, every=1, config=config, prices=prices, fx_rates=pd.DataFrame())
     pooled = score_backfill.backfill_score_history(
-        tmp_path / "pool", *window, every=1, config=config, prices=prices, fx_rates=pd.DataFrame(), frame_cache=False, workers=2,
+        tmp_path / "pool", *window, every=1, config=config, prices=prices, fx_rates=pd.DataFrame(), workers=2,
     )
     assert serial.runs_written == pooled.runs_written == 2
-    assert not list((tmp_path / "pool" / score_backfill._FRAME_CACHE_RELATIVE).glob("*"))
+    assert not list((tmp_path / "pool" / score_backfill._RUN_FRAME_RELATIVE).glob("*"))
     pd.testing.assert_frame_equal(
         store.load_backfill_score_history(tmp_path / "serial").reset_index(drop=True), store.load_backfill_score_history(tmp_path / "pool").reset_index(drop=True)
     )
