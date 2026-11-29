@@ -16,6 +16,8 @@ The shadow rows are cached per data revision under ``data/derived/cache`` (``sha
 
 from __future__ import annotations
 
+import ast
+import functools
 import hashlib
 import json
 import os
@@ -129,15 +131,59 @@ def _vwce_comparator_prices(root: Path, prices: pd.DataFrame) -> tuple[pd.DataFr
     return pd.concat([others, series.assign(instrument_id=_VWCE_ID)], ignore_index=True), None
 
 
+@functools.cache
 def _code_version() -> str:
-    """sha256 of every etf_cockpit source file and the compiled kernels: any code change gives new cache keys."""
-
     import etf_cockpit
+
+    return _code_digest(Path(etf_cockpit.__file__).parent)
+
+
+def _code_digest(package: Path) -> str:
+    """sha256 of the compiled kernels and the static import closure of this module (the shadow-rows code).
+
+    Every ``import`` inside etf_cockpit counts (module and function level, relative ones too), transitively, with the
+    parent packages. A dynamic import or an unresolved module falls back to every source file of the package.
+    """
+
     import etf_kernels.etf_kernels as compiled
 
-    package = Path(etf_cockpit.__file__).parent
+    def inside(name: str | None) -> bool:
+        return name is not None and (name == "etf_cockpit" or name.startswith("etf_cockpit."))
+
+    def module_file(name: str) -> Path | None:
+        base = package.joinpath(*name.split(".")[1:])
+        return next((path for path in (base.with_suffix(".py"), base / "__init__.py") if path.is_file()), None)
+
+    files: set[Path] | None = set()
+    todo = [__name__]
+    while todo and files is not None:
+        name = todo.pop()
+        path = module_file(name)
+        if path is None:
+            files = None
+            break
+        if path in files:
+            continue
+        files.add(path)
+        parts = name.split(".")
+        todo += [".".join(parts[:end]) for end in range(1, len(parts))]  # parent packages run first
+        package_parts = parts if path.name == "__init__.py" else parts[:-1]
+        for node in ast.walk(ast.parse(path.read_bytes())):
+            if isinstance(node, ast.Import):
+                todo += [alias.name for alias in node.names if inside(alias.name)]
+            elif isinstance(node, ast.ImportFrom):
+                base = node.module
+                if node.level:
+                    base = ".".join(package_parts[: len(package_parts) - node.level + 1] + ([base] if base else []))
+                if inside(base):
+                    todo += [base] + [f"{base}.{alias.name}" for alias in node.names if module_file(f"{base}.{alias.name}")]
+            elif isinstance(node, ast.Call) and getattr(node.func, "id", getattr(node.func, "attr", None)) in {"import_module", "__import__"}:
+                target = node.args[0] if node.args else None
+                if not (isinstance(target, ast.Constant) and isinstance(target.value, str) and not target.value.startswith(".") and not inside(target.value)):
+                    files = None
+                    break
     digest = hashlib.sha256(Path(compiled.__file__).read_bytes())
-    for path in sorted(package.rglob("*.py")):
+    for path in sorted(files if files is not None else package.rglob("*.py")):
         digest.update(path.relative_to(package).as_posix().encode("utf-8") + b"\0" + path.read_bytes())
     return digest.hexdigest()
 

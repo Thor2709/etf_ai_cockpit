@@ -221,3 +221,32 @@ def test_a_change_of_any_shadow_cache_input_misses(tmp_path, monkeypatch, change
         monkeypatch.setattr(service, "_code_version", lambda: "another build")
     service._shadow_rows(root, prices, reconstructed=reconstructed)
     assert len(_cached(root)) == 2
+
+
+def test_the_code_key_follows_the_import_closure_of_the_shadow_rows(tmp_path) -> None:
+    import shutil
+    from pathlib import Path
+
+    import etf_cockpit
+    import etf_cockpit.application.rank_validation_service as service
+
+    package = tmp_path / "etf_cockpit"  # a copy: the real files stay unchanged
+    shutil.copytree(Path(etf_cockpit.__file__).parent, package, ignore=lambda folder, names: [
+        name for name in names if not name.endswith(".py") and not (Path(folder) / name).is_dir()])
+
+    def edit(relative: str, text: str = "\n# probe\n") -> str:
+        with (package / relative).open("a", encoding="utf-8") as handle:
+            handle.write(text)
+        return service._code_digest(package)
+
+    key = service._code_digest(package)
+    assert edit("app/router.py") == key  # outside the closure
+    for relative in ("data/provenance.py", "analysis/stock_text.py"):  # direct, then transitive (via stock_evidence)
+        assert edit(relative) != key
+        key = service._code_digest(package)
+    (package / "zz_probe.py").write_text("VALUE = 1\n", encoding="utf-8")
+    assert edit("app/router.py") == key  # a new module outside the closure
+    key = edit("analysis/stock_text.py", "\ndef _probe():\n    from .. import zz_probe\n")  # function level, relative
+    assert edit("zz_probe.py") != key
+    key = edit("analysis/stock_text.py", "\ndef _load(name):\n    import importlib\n    return importlib.import_module(name)\n")
+    assert edit("app/router.py") != key  # a dynamic import falls back to every source file
