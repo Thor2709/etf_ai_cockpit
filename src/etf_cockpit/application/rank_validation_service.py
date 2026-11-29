@@ -407,7 +407,8 @@ def build_rank_validation_report(
     store = Path(membership_root).resolve() if membership_root is not None else resolved_root
     memberships = _load_membership(Path(membership_path) if membership_path is not None else None, store, scope, as_known_at, reconstructed_pit)
     report["inputs"]["membership_rows"] = int(len(memberships))  # type: ignore[index]
-    if reconstructed_pit and membership_path is None:  # the decision days of every sufficient window
+    licensed_intervals = reconstructed_pit and membership_path is None  # a file's labels never relax the snapshot rule
+    if licensed_intervals:  # the decision days of every sufficient window
         cutoffs = [
             text for window_years in selected_years if window_coverage(prices, window_years)["sufficient"]
             for text in window_decision_times(
@@ -470,7 +471,8 @@ def build_rank_validation_report(
 
         def replay_section(label: str, policy, run_evidence: pd.DataFrame) -> dict[str, object]:
             replay, validation = run_stored_rank_validation(
-                run_evidence, memberships, prices, costs, benchmark, cash, times, policy=policy, inputs=inputs
+                run_evidence, memberships, prices, costs, benchmark, cash, times, policy=policy, inputs=inputs,
+                licensed_intervals=licensed_intervals,
             )
             section = rank_validation_report_dict(
                 replay, validation, label=label,

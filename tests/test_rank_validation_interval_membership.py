@@ -106,3 +106,23 @@ def test_interval_membership_keeps_pit_and_a_complete_snapshot_wins(tmp_path) ->
     assert frame.loc[frame["snapshot_date"].eq("2024-06-28"), "snapshot_complete"].all()
     assert not frame.loc[frame["snapshot_date"].isin(used), "snapshot_complete"].any()  # labelled, never called complete
     assert (frame.loc[frame["snapshot_date"].isin(used), "membership_basis"] == service.LICENSED_INTERVALS).all()
+
+
+def test_strict_mode_rejects_rows_labelled_licensed_intervals(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(service, "load_rank_validation_policy", lambda: replace(_policy(), holding_period_sessions=20))
+    store = tmp_path / "store"
+    (store / COVERAGE_RELATIVE_PATH).parent.mkdir(parents=True)
+    _store(store)
+    times, files = _inputs(tmp_path)
+    stored = membership_frame(SCOPE, "2026-11-29T00:00:00Z", root=store, reconstructed=True)
+    labelled, used = service._interval_membership(stored, store, SCOPE, times)
+    assert len(used) == len(times)
+    labelled.to_parquet(tmp_path / "labelled.parquet")  # a file can carry any label
+
+    report = service.build_rank_validation_report(
+        root=store, years=(1,), scope=SCOPE, benchmark_id="I0", shadow_cache=False,
+        membership_path=tmp_path / "labelled.parquet", **files,
+    )
+    section = report["windows"][0]["sections"]["price_factors"]
+    assert section["covered_decisions"] == 0
+    assert {section["insufficient_windows"][text] for text in times} == {"dated_membership_snapshot_missing_or_incomplete"}
