@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import hashlib
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import asdict
 from io import BytesIO
 import json
@@ -10,7 +12,7 @@ from numbers import Integral
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Iterator
 
 import pandas as pd
 
@@ -561,26 +563,27 @@ def write_trust_artifacts_for_scores(
     )
     refresh_static_trust_artifacts(config)
     run_manifest = build_run_manifest(run_id, manifest_dependencies)
-    paths = TrustArtifactPaths({
-        "evidence_ledger": write_evidence_ledger(scores, run_id=run_id, created_at=now),
-        "score_components": write_score_components(scores, run_id=run_id, created_at=now),
-        "score_history": append_score_history(
-            scores,
-            run_id=run_id,
-            created_at=now,
-            version_registry_signature=str(run_manifest["registry_signature"]),
-            dependency_graph_hash=str(run_manifest["dependency_graph_hash"]),
-        ),
-        "score_metric_history": append_score_metric_history(scores, run_id=run_id, created_at=now),
-        "feature_drivers": write_feature_drivers(scores),
-        "correlation_clusters": write_correlation_clusters(
-            prices,
-            _configured_metadata(config),
-            ranked_instruments=ranked_instruments,
-            weights={instrument_id: 1.0 for instrument_id in ranked_instruments},
-        ),
-        "benchmark_attribution": write_benchmark_attribution(scoreboard),
-    })
+    with _one_atomic_group():
+        paths = TrustArtifactPaths({
+            "evidence_ledger": write_evidence_ledger(scores, run_id=run_id, created_at=now),
+            "score_components": write_score_components(scores, run_id=run_id, created_at=now),
+            "score_history": append_score_history(
+                scores,
+                run_id=run_id,
+                created_at=now,
+                version_registry_signature=str(run_manifest["registry_signature"]),
+                dependency_graph_hash=str(run_manifest["dependency_graph_hash"]),
+            ),
+            "score_metric_history": append_score_metric_history(scores, run_id=run_id, created_at=now),
+            "feature_drivers": write_feature_drivers(scores),
+            "correlation_clusters": write_correlation_clusters(
+                prices,
+                _configured_metadata(config),
+                ranked_instruments=ranked_instruments,
+                weights={instrument_id: 1.0 for instrument_id in ranked_instruments},
+            ),
+            "benchmark_attribution": write_benchmark_attribution(scoreboard),
+        })
     paths.run_id = run_id
     paths["version_registry"] = write_version_registry()
     paths["run_manifest"] = ensure_run_manifest(
@@ -1858,6 +1861,32 @@ def _write_dual(frame: pd.DataFrame, path: Path) -> Path:
     }
     if unchanged_on_disk(payloads):
         return path
+    collected = _GROUP_PAYLOADS.get()
+    if collected is not None:
+        collected.update(payloads)
+    else:
+        _write_group(payloads)
+    return path
+
+
+# Set inside `_one_atomic_group`: `_write_dual` then collects its pair here instead of writing it.
+_GROUP_PAYLOADS: ContextVar[dict[Path, bytes] | None] = ContextVar("_GROUP_PAYLOADS", default=None)
+
+
+@contextmanager
+def _one_atomic_group() -> Iterator[None]:
+    """Publish every `_write_dual` pair of the block in one atomic group at its end; write none if the block raises."""
+
+    payloads: dict[Path, bytes] = {}
+    token = _GROUP_PAYLOADS.set(payloads)
+    try:
+        yield
+    finally:
+        _GROUP_PAYLOADS.reset(token)
+    _write_group(payloads)
+
+
+def _write_group(payloads: dict[Path, bytes]) -> None:
     atomic_write_group(
         AtomicWriteRequest(
             destination,
@@ -1866,7 +1895,6 @@ def _write_dual(frame: pd.DataFrame, path: Path) -> Path:
         )
         for destination, payload in payloads.items()
     )
-    return path
 
 
 def _parquet_validation(path: Path) -> None:
