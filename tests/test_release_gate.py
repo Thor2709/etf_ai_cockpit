@@ -589,11 +589,12 @@ def test_preflight_installs_locked_parser_requirements_like_release_jobs() -> No
     root = Path(__file__).resolve().parents[1]
     workflow = (root / ".github" / "workflows" / "release-gate.yml").read_text(encoding="utf-8")
     preflight = workflow[workflow.index("  preflight:") : workflow.index("  supply-chain:")]
-    install = "python -m pip install --requirement requirements-release-parsers.txt"
-    release_install = "python -m pip install --requirement requirements-release.txt"
+    installs = [line for line in preflight.splitlines() if "pip install" in line and "--requirement" in line]
 
-    assert preflight.count(install) == 1
-    assert preflight.index(release_install) < preflight.index(install)
+    assert len(installs) == 1
+    install = installs[0]
+    release = install.index("--requirement requirements-release.txt")
+    assert release < install.index("--requirement requirements-release-parsers.txt")
     assert preflight.index(install) < preflight.index("Product and protected preflight")
     assert "            requirements-release-parsers.txt" in preflight
 
