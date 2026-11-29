@@ -229,6 +229,7 @@ def test_the_code_key_follows_the_import_closure_of_the_shadow_rows(tmp_path) ->
 
     import etf_cockpit
     import etf_cockpit.application.rank_validation_service as service
+    from etf_cockpit.core.code_digest import code_digest
 
     package = tmp_path / "etf_cockpit"  # a copy: the real files stay unchanged
     shutil.copytree(Path(etf_cockpit.__file__).parent, package, ignore=lambda folder, names: [
@@ -237,13 +238,13 @@ def test_the_code_key_follows_the_import_closure_of_the_shadow_rows(tmp_path) ->
     def edit(relative: str, text: str = "\n# probe\n") -> str:
         with (package / relative).open("a", encoding="utf-8") as handle:
             handle.write(text)
-        return service._code_digest(package)
+        return code_digest(package, service.__name__)
 
-    key = service._code_digest(package)
+    key = code_digest(package, service.__name__)
     assert edit("app/router.py") == key  # outside the closure
     for relative in ("data/provenance.py", "analysis/stock_text.py"):  # direct, then transitive (via stock_evidence)
         assert edit(relative) != key
-        key = service._code_digest(package)
+        key = code_digest(package, service.__name__)
     (package / "zz_probe.py").write_text("VALUE = 1\n", encoding="utf-8")
     assert edit("app/router.py") == key  # a new module outside the closure
     key = edit("analysis/stock_text.py", "\ndef _probe():\n    from .. import zz_probe\n")  # function level, relative

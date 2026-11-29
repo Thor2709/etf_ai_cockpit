@@ -220,13 +220,21 @@ def _opt_in_synthetic_sample_data(root: Path) -> bool:
 def _seed_key() -> str:
     import hashlib
 
+    from etf_cockpit.core.code_digest import code_digest
+
     digest = hashlib.sha256(sys.version.encode("utf-8"))
     digest.update(b"seed-built-with-synthetic-sample-opt-in")  # the seed is the explicit demo dataset
+    # The seed is build_snapshot() output: only its import closure of src/ code counts (an edit elsewhere keeps the seed).
+    digest.update(code_digest(ROOT / "src" / "etf_cockpit", "etf_cockpit.application.snapshot_builder").encode("ascii"))
     tracked_data = _tracked_files(("data",)) or []
     sources = sorted(
         [
             # Every packaged resource under src/ (yaml, json, csv, ...) can change the generated dataset.
-            *(path for path in (ROOT / "src").rglob("*") if path.is_file() and "__pycache__" not in path.parts),
+            *(
+                path
+                for path in (ROOT / "src").rglob("*")
+                if path.is_file() and path.suffix != ".py" and "__pycache__" not in path.parts
+            ),
             *(path for path in (ROOT / "configs").rglob("*") if path.is_file()),
         ]
         + [ROOT / relative for relative in tracked_data]
