@@ -3,7 +3,9 @@
 The replay consumes dated universe membership and evidence supplied by the
 caller.  Membership uses half-open ``[valid_from, valid_to)`` intervals and a
 complete snapshot marker; there is deliberately no fallback to today's
-universe.  Daily close prices are usable at a decision time only when their
+universe.  Under reconstructed PIT (OD-1 b) a day may instead carry rows whose
+``membership_basis`` is ``LICENSED_INTERVALS``: the licensed intervals known by
+its cutoff, labelled and never marked complete.  Daily close prices are usable at a decision time only when their
 explicit ``known_at`` is no later than that cutoff.
 """
 
@@ -62,6 +64,7 @@ _MEMBERSHIP_COLUMNS = {
     "snapshot_date",
     "snapshot_complete",
 }
+LICENSED_INTERVALS = "licensed_intervals"  # membership_basis of a day read from licensed intervals (OD-1 b)
 _EVIDENCE_COLUMNS = {
     "instrument_id",
     "effective_at",
@@ -263,10 +266,15 @@ class ReplayInputs:
 
     Each part is parsed on first use and then kept, with the forward return of each (instrument, cut-off, target
     session) once computed.  The frames are read only and must not change while the object is in use.
+    Only with ``licensed_intervals`` (set by reconstructed PIT callers) may a day's rows labelled
+    ``LICENSED_INTERVALS`` stand in for a complete snapshot; otherwise the label is ignored.
     """
 
-    def __init__(self, memberships: pd.DataFrame, prices: pd.DataFrame, costs: pd.DataFrame) -> None:
+    def __init__(
+        self, memberships: pd.DataFrame, prices: pd.DataFrame, costs: pd.DataFrame, *, licensed_intervals: bool = False
+    ) -> None:
         self.memberships, self.prices, self.costs = memberships, prices, costs
+        self.licensed_intervals = licensed_intervals
         self._snapshots: tuple[pd.DataFrame, dict[object, np.ndarray]] | None = None
         self._price_stamps: tuple[pd.Series, pd.Series] | None = None
         self._sessions: list[date] | None = None
@@ -415,7 +423,8 @@ def replay_rank_panel(
         cutoff_text = cutoff.isoformat().replace("+00:00", "Z")
         decision_day = cutoff.date()
         snapshot = membership_frame.iloc[snapshot_rows.get(decision_day, [])].copy()
-        if snapshot.empty or not snapshot["snapshot_complete"].map(_true_flag).all():
+        intervals = shared.licensed_intervals and "membership_basis" in snapshot and snapshot["membership_basis"].eq(LICENSED_INTERVALS).all()
+        if snapshot.empty or not (intervals or snapshot["snapshot_complete"].map(_true_flag).all()):
             insufficient[cutoff_text] = "dated_membership_snapshot_missing_or_incomplete"
             continue
         if snapshot["_known_at"].isna().any() or snapshot["_known_at"].gt(cutoff).any():

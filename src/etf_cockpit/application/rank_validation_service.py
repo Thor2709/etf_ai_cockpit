@@ -11,6 +11,8 @@ comparator (OD-2 b) when the stored proxy file matches its manifest hash; all
 other dates, and every date without a valid proxy, use the stored VWCE rows.
 With ``reconstructed_pit`` (OD-1 b, opt-in), prices and membership are read on the
 reconstructed basis: a fetched bar counts as known at its session close, labelled.
+Then a decision day without a complete dated snapshot reads the stored licensed intervals of ``scope`` known by
+its cut-off (from ``membership_root``, default ``root``), labelled; unbound index members are a reported gap.
 The shadow rows are cached per data revision under ``data/derived/cache`` (``shadow_cache=False`` bypasses it).
 """
 
@@ -32,6 +34,7 @@ import pandas as pd
 import pyarrow.parquet
 
 from etf_cockpit.analysis.decision.rank_validation import (
+    LICENSED_INTERVALS,
     RankerSpec,
     ReplayInputs,
     attach_fundamental_evidence,
@@ -99,6 +102,59 @@ def _load_membership(
     from etf_cockpit.data.universe_membership import membership_frame
 
     return membership_frame(scope, as_known_at, root=root, reconstructed=reconstructed)
+
+
+def _interval_membership(
+    memberships: pd.DataFrame, root: Path, scope: str, cutoffs: Sequence[str]
+) -> tuple[pd.DataFrame, list[str]]:
+    """OD-1 b: each cut-off day without a complete dated snapshot takes the ``scope`` intervals that cover it and are
+    known by the cut-off (``ListingHistory``, reconstructed rule), labelled ``LICENSED_INTERVALS``; also returns
+    those days. A complete dated snapshot wins for its day; a day without such intervals keeps its rows. Self
+    captures enter only as complete dated snapshots; their closures still end older licensed intervals."""
+
+    from etf_cockpit.data.replay_membership import RECONSTRUCTED_PIT, ListingHistory
+
+    history = ListingHistory._listing_records(root, reconstructed=True)
+    history = replace(history, revisions=tuple(row for row in history.revisions if row["scope"] == scope),
+                      captures=tuple(row for row in history.captures if row["scope"] == scope))
+    if not any(row["source_kind"] == "licensed" for row in history.revisions):  # no licensed intervals: frame as loaded
+        return memberships, []
+    complete =memberships["snapshot_complete"].map(bool).groupby(memberships["snapshot_date"].astype(str)).all()
+    rows: list[dict[str, object]] = []
+    used: list[str] = []
+    for text in sorted(set(cutoffs)):
+        day, cutoff = text[:10], pd.Timestamp(text).to_pydatetime()
+        if complete.get(day, False):
+            continue
+        eligible = set(history.snapshot(cutoff, history.instrument_ids).eligible_ids)
+        covering: dict[str, dict[str, object]] = {}
+        for row in history.intervals_as_of(cutoff):
+            key = str(row["instrument_id"])
+            if row["source_kind"] == "licensed" and key in eligible and str(row["valid_from"]) <= day and (row["valid_to"] is None or day < str(row["valid_to"])):
+                covering[key] = max(covering.get(key, row), row, key=lambda item: str(item["valid_from"]))
+        if covering:
+            used.append(day)
+            rows += [{
+                "instrument_id": key, "valid_from": row["valid_from"], "valid_to": row["valid_to"],
+                "known_at": row["known_at"], "snapshot_date": day, "snapshot_complete": False,
+                "pit_basis": RECONSTRUCTED_PIT, "membership_basis": LICENSED_INTERVALS,
+            } for key, row in sorted(covering.items())]
+    if not used:
+        return memberships, used
+    kept = memberships.loc[~memberships["snapshot_date"].astype(str).isin(used)]
+    return pd.concat([kept, pd.DataFrame(rows)], ignore_index=True), used
+
+
+def _unbound_index_members(root: Path, scope: str) -> dict[str, object]:
+    """Index members of ``scope`` without an instrument binding (census sidecar): a coverage gap, never filled."""
+
+    from etf_cockpit.data.sp500_capture import COVERAGE_RELATIVE_PATH
+
+    census = _read_table(root / COVERAGE_RELATIVE_PATH)
+    if not {"scope", "binding_status", "reason"} <= set(census.columns):
+        return {"status": "unavailable", "reason": "index coverage census is missing"}
+    unbound = census.loc[census["scope"].eq(scope) & census["binding_status"].ne("bound")]
+    return {"intervals": int(len(unbound)), "by_reason": {str(key): int(value) for key, value in unbound["reason"].value_counts().items()}}
 
 
 def _vwce_comparator_prices(root: Path, prices: pd.DataFrame) -> tuple[pd.DataFrame | None, str | None]:
@@ -289,6 +345,7 @@ def build_rank_validation_report(
     benchmark_id: str | None = None,
     prices_path: Path | None = None,
     membership_path: Path | None = None,
+    membership_root: Path | None = None,
     costs_path: Path | None = None,
     cash_path: Path | None = None,
     fundamentals_path: Path | None = None,
@@ -348,8 +405,24 @@ def build_rank_validation_report(
     last_session = max(item for item in parsed_dates.dt.date if item is not None)
     first_session = min(item for item in parsed_dates.dt.date if item is not None)
     as_known_at = datetime(last_session.year, last_session.month, last_session.day, 23, 59, 59, tzinfo=timezone.utc)
-    memberships = _load_membership(Path(membership_path) if membership_path is not None else None, resolved_root, scope, as_known_at, reconstructed_pit)
+    store = Path(membership_root).resolve() if membership_root is not None else resolved_root
+    memberships = _load_membership(Path(membership_path) if membership_path is not None else None, store, scope, as_known_at, reconstructed_pit)
     report["inputs"]["membership_rows"] = int(len(memberships))  # type: ignore[index]
+    licensed_intervals = reconstructed_pit and membership_path is None  # a file's labels never relax the snapshot rule
+    if licensed_intervals:  # the decision days of every sufficient window
+        cutoffs = [
+            text for window_years in selected_years if window_coverage(prices, window_years)["sufficient"]
+            for text in window_decision_times(
+                prices, window_years, step_sessions=base_policy.holding_period_sessions,
+                holding_period_sessions=base_policy.holding_period_sessions,
+            )[0]
+        ]
+        memberships, interval_days = _interval_membership(memberships, store, scope, cutoffs)
+        if interval_days:
+            report["membership_intervals"] = {
+                "pit_basis": "reconstructed", "scope": scope, "decision_days": len(interval_days),
+                "unbound_index_members": _unbound_index_members(store, scope),
+            }
     shadow_rows = _shadow_rows(resolved_root, prices, reconstructed=reconstructed_pit, cache=shadow_cache)
     shadow_components = [name for name in _SHADOW_COMPONENTS if shadow_rows[name].notna().any()]
     spliced = None
@@ -361,7 +434,7 @@ def build_rank_validation_report(
         }
     prices = prices[[name for name in prices.columns if name in _WINDOW_COLUMNS]]
     # one parse of memberships, prices and costs for every replay of every window; the windows only read it
-    inputs = ReplayInputs(memberships, prices, costs)
+    inputs = ReplayInputs(memberships, prices, costs, licensed_intervals=licensed_intervals)
 
     def run_window(window_years: int) -> dict[str, object]:
         coverage = window_coverage(prices, window_years)
