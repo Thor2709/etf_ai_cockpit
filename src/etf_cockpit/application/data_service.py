@@ -594,7 +594,7 @@ def _merge_incremental_price_result(
         summary += " Full refetch unavailable for: " + ", ".join(sorted(failed_full_ids)) + "."
     stored_ids = set(stored_data["etf_id"].astype(str)) if "etf_id" in stored_data.columns else set()
     missing_after_full = tuple(sorted(set(partial_missing) | (failed_full_ids - stored_ids)))
-    metadata = dataclasses.replace(carried.metadata, checksum=sha256_dataframe(merged)) if carried.metadata else None
+    metadata = carried.metadata  # the one caller hashes the frame it commits, just before the commit
     message = f"{carried.message} {summary}"
     if missing_after_full:
         result = PartialProviderResult(
@@ -779,6 +779,8 @@ class DataService:
             if adjusted_quarantined is None and incremental_window_start is None:
                 fresh_result = None  # read only to restore rejected ids (none here): hold no second copy of the batch
             full_quarantined = None
+            # Set where the frame changes without a new checksum: then it is hashed once, just before the commit.
+            stale_checksum = incremental_window_start is not None  # the merge keeps the window checksum
             if incremental_window_start is not None:
                 result, partial_missing, full_quarantined = _merge_incremental_price_result(
                     provider,
@@ -808,6 +810,7 @@ class DataService:
                     result, data=result.data.loc[~result.data["etf_id"].astype(str).isin(rejected_ids)]
                 )
             result, quarantined = _quarantine_invalid_ohlc(result)
+            stale_checksum = stale_checksum and quarantined is None  # a quarantine hashes its clean frame
             if rejected_ids:
                 # Restore from the locked store, including history outside the incremental span.
                 stored = _read_clean_price_store()
@@ -816,8 +819,8 @@ class DataService:
                 restore_ids = rejected_ids if result.ok else stored_ids
                 kept = stored.loc[stored["etf_id"].astype(str).isin(restore_ids)] if stored_ids else stored
                 data = pd.concat([data, kept], ignore_index=True)
-                metadata = dataclasses.replace(result.metadata, checksum=sha256_dataframe(data)) if result.metadata else None
-                result = dataclasses.replace(result, status="ok", data=data, metadata=metadata)
+                result = dataclasses.replace(result, status="ok", data=data)
+                stale_checksum = True
                 wanted = set(expected_ids) if expected_ids is not None else set(_FAILED_SYMBOL.findall(str(fresh_result.message)))
                 partial_missing = tuple(sorted(
                     set(partial_missing) | ((wanted | rejected_ids) - stored_ids - set(data["etf_id"].astype(str)))
@@ -858,9 +861,8 @@ class DataService:
             if new_stale:
                 data = result.data.take(np.flatnonzero(~result.data["etf_id"].astype(str).isin(new_stale).to_numpy()))
                 data.index = pd.RangeIndex(len(data))  # as reset_index(drop=True), without a second copy
-                result = dataclasses.replace(result, data=data)  # free the old frame before the checksum
-                metadata = dataclasses.replace(result.metadata, checksum=sha256_dataframe(data)) if result.metadata else None
-                result = dataclasses.replace(result, metadata=metadata)
+                result = dataclasses.replace(result, data=data)  # free the old frame
+                stale_checksum = True
                 partial_missing = tuple(sorted(set(partial_missing) | set(new_stale)))
                 messages.append("New instrument with only stale bars, not committed: " + ", ".join(new_stale) + ".")
                 if result.data.empty:
@@ -873,8 +875,8 @@ class DataService:
                 data = result.data.loc[~tolerated]
                 result = dataclasses.replace(result, data=None)  # free the full frame before the concat copy
                 data = pd.concat([data, kept], ignore_index=True)
-                metadata = dataclasses.replace(result.metadata, checksum=sha256_dataframe(data)) if result.metadata else None
-                result = dataclasses.replace(result, data=data, metadata=metadata)
+                result = dataclasses.replace(result, data=data)
+                stale_checksum = True
             stored_now = None  # the commit reads the store itself: hold no second copy of it
             if block_issues and not from_staging and not result.data.empty:
                 # A blocked batch is kept: the next refresh for the same end date validates it again without fetching.
@@ -897,6 +899,10 @@ class DataService:
                     messages.insert(0, "PARTIAL refresh, not ok: no price data for " + ", ".join(sorted(partial_missing)) + ".")
                 messages.insert(0, "Yahoo Finance prices fetched but not committed because validation blocked them: " + "; ".join(block_issues))
                 return "\n".join(messages)
+            if stale_checksum and result.metadata:
+                result = dataclasses.replace(
+                    result, metadata=dataclasses.replace(result.metadata, checksum=sha256_dataframe(result.data))
+                )
             with publication_scope(publish_guard):
                 commit_result = commit_price_import(result)
             try:
