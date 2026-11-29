@@ -517,7 +517,7 @@ def test_rank_validation_parallelises_independent_windows_and_replays_in_request
         "adjusted_close": [10.0, 12.0], "known_at": ["2020-01-01T00:00:00Z", "2026-01-01T00:00:00Z"],
     })
     original = prices.copy(deep=True)
-    monkeypatch.setattr(service, "_read_table", lambda path: prices if path and path.name == "prices_daily.parquet" else pd.DataFrame())
+    monkeypatch.setattr(service, "_read_table", lambda path, *_args: prices if path and path.name == "prices_daily.parquet" else pd.DataFrame())
     monkeypatch.setattr(service, "_load_membership", lambda *_args: pd.DataFrame())
     monkeypatch.setattr(service, "load_rank_validation_policy", lambda: SimpleNamespace(version="test", holding_period_sessions=20))
     monkeypatch.setattr(service, "window_coverage", lambda _prices, _years: {"sufficient": True})
