@@ -336,8 +336,12 @@ class YahooTicker:
     def __getattr__(self, name: str) -> pd.DataFrame:
         if name not in _YAHOO_STATEMENTS:
             raise AttributeError(name)
+        from yfinance.exceptions import YFRateLimitError
+
         try:
             return self._statement(*_YAHOO_STATEMENTS[name])
+        except YFRateLimitError:  # a failed fetch, not an empty table: the refresh counts it and retries
+            raise
         except Exception:  # yfinance: a failed statement table is an empty table
             return pd.DataFrame()
 

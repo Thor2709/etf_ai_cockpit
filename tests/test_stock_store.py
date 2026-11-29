@@ -243,6 +243,16 @@ def test_a_heavily_failed_refresh_is_not_a_success(tmp_path, monkeypatch) -> Non
     assert not run(missing).heavy_failure  # a delisted symbol is an answer, not a failed fetch
     report = run(throttled)  # 1 of 5 fetches failed
     assert "yfinance: 1 of 5" in report.heavy_failure
+    from yfinance.exceptions import YFRateLimitError
+
+    def throttled_statements(url, _params):  # the real YahooTicker: profile answers, the statements request is rate limited
+        if "timeseries" in url:
+            raise YFRateLimitError()
+        return {"quoteResponse": {"result": [{"quoteType": "EQUITY", "longName": "A", "currency": "USD", "financialCurrency": "USD"}]}}
+
+    monkeypatch.setattr(src, "_yahoo_json", throttled_statements)
+    assert src.fetch_yfinance("A", CONFIG, now=datetime(2026, 11, 28, tzinfo=UTC)).status == "error"
+
     def no_ticker_file(_symbol, _agent):
         raise OSError("429")
 
