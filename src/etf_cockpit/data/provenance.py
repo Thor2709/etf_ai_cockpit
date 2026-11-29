@@ -5,6 +5,7 @@ import os
 from datetime import date, datetime, timezone
 from typing import Literal
 
+import etf_kernels
 import numpy as np
 import pandas as pd
 
@@ -21,9 +22,11 @@ _CSV_SPECIAL = (",", '"', "\n", "\r")
 def sha256_dataframe(frame: pd.DataFrame) -> str:
     """SHA-256 of ``astype(str)`` per column as CSV (columns sorted, no index): the digest of every stored checksum.
 
-    The same bytes, made in row chunks. Datetime-like and integer columns run ``str`` once per distinct value over
-    the whole column (a datetime's text depends on all its values, e.g. dates only). Rows are joined directly unless
-    a value is empty or needs CSV quoting; then that chunk is written by ``to_csv``.
+    The same bytes, made in row chunks by the ``etf_kernels.csv_rows`` kernel. float64 and int64 cells are formatted
+    there (``repr``/``str``). Datetime-like, other integer, bool and all-str or all-date object columns run ``str``
+    once per distinct value over the whole column (a datetime's text depends on all its values, e.g. dates only);
+    other columns run ``astype(str)`` per chunk. A chunk with an empty value or one that needs CSV quoting is
+    written by ``to_csv``.
     """
     if frame.empty:
         return hashlib.sha256(b"empty").hexdigest()
@@ -34,28 +37,47 @@ def sha256_dataframe(frame: pd.DataFrame) -> str:
         return hashlib.sha256(stable.sort_index(axis=1).to_csv(index=False).encode("utf-8")).hexdigest()
     columns = sorted(frame.columns)
     digest = hashlib.sha256(frame.iloc[0:0][columns].to_csv(index=False).encode("utf-8"))
-    whole = {name: _distinct_text(frame[name]) for name in columns if frame[name].dtype.kind in "iubMm"}
+    whole = {name: _distinct_text(frame[name]) for name in columns if _whole_column(frame[name])}
     for start in range(0, len(frame), _DIGEST_CHUNK_ROWS):
         stop = start + _DIGEST_CHUNK_ROWS
-        texts = [
-            whole[name][1][whole[name][0][start:stop]] if name in whole
-            else frame[name].iloc[start:stop].astype(str).to_numpy(object)
-            for name in columns
-        ]
-        if any(text == "" or any(char in text for char in _CSV_SPECIAL) for values in texts for text in pd.unique(values)):
-            chunk = pd.DataFrame(dict(zip(columns, texts))).to_csv(index=False, header=False)
+        specs = [_chunk_spec(frame[name], whole.get(name), start, stop) for name in columns]
+        if any(spec[0] == "c" and spec[3][spec[1]].any() for spec in specs):  # a value is empty or needs quoting
+            texts = [
+                whole[name][1][whole[name][0][start:stop]] if name in whole
+                else frame[name].iloc[start:stop].astype(str).to_numpy(object)
+                for name in columns
+            ]
+            digest.update(pd.DataFrame(dict(zip(columns, texts))).to_csv(index=False, header=False).encode("utf-8"))
         else:
-            chunk = os.linesep.join(map(",".join, zip(*texts))) + os.linesep
-        digest.update(chunk.encode("utf-8"))
+            digest.update(etf_kernels.csv_rows([spec[:3] for spec in specs], os.linesep))
     return digest.hexdigest()
 
 
-def _distinct_text(values: pd.Series) -> tuple[np.ndarray, np.ndarray]:
-    """Codes per row and ``astype(str)`` of the distinct values, run on the original typed values."""
+def _whole_column(values: pd.Series) -> bool:
+    if values.dtype in (np.float64, np.int64):
+        return False  # the kernel formats these cells itself
+    if values.dtype.kind in "iubMm":
+        return True
+    # equal values with a different str(), e.g. 1, 1.0 and True, would share one code: only one exact kind
+    return values.dtype == object and pd.api.types.infer_dtype(values, skipna=False) in ("string", "date")
+
+
+def _distinct_text(values: pd.Series) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Codes per row, ``astype(str)`` of the distinct values (run on the original typed values), and unsafe flags."""
     codes, uniques = pd.factorize(values, use_na_sentinel=False)
     first = np.empty(len(uniques), dtype=np.intp)
     first[codes[::-1]] = np.arange(len(codes) - 1, -1, -1)  # the first row of each distinct value
-    return codes, values.iloc[first].astype(str).to_numpy(object)
+    texts = values.iloc[first].astype(str).to_numpy(object)
+    unsafe = np.fromiter((text == "" or any(char in text for char in _CSV_SPECIAL) for text in texts), bool, len(texts))
+    return codes.astype(np.int64, copy=False), texts, unsafe
+
+
+def _chunk_spec(values: pd.Series, whole: tuple | None, start: int, stop: int) -> tuple:
+    """The kernel's column spec of rows ``start:stop``, with the unsafe flags of a text column."""
+    if values.dtype in (np.float64, np.int64):
+        return ("f" if values.dtype == np.float64 else "i"), np.ascontiguousarray(values.to_numpy()[start:stop])
+    codes, texts, unsafe = whole or _distinct_text(values.iloc[start:stop].astype(str))
+    return "c", codes[start:stop] if whole else codes, texts.tolist(), unsafe
 
 
 def price_staleness_status(age_trading_days: int) -> StalenessStatus:
