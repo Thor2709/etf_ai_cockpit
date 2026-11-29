@@ -65,12 +65,14 @@ def run_benchmark(
         omitted_stages: set[str] = set()
         model_omissions: set[str] = set()
 
+        stage_json: dict[object, str] = {}
+
         def stage_runner(instrument_id: str, analysis_input: object, stage, _resource_plan) -> object:
-            payload = json.dumps(
-                [instrument_id, analysis_input, stage.to_dict()],
-                sort_keys=True,
-                separators=(",", ":"),
-            )
+            # the bytes of json.dumps([instrument_id, analysis_input, stage.to_dict()]); equal stages share one text
+            if stage not in stage_json:
+                stage_json[stage] = json.dumps(stage.to_dict(), sort_keys=True, separators=(",", ":"))
+            item = json.dumps(analysis_input, sort_keys=True, separators=(",", ":"))
+            payload = f"[{json.dumps(instrument_id)},{item},{stage_json[stage]}]"
             return {"fixture_digest": hashlib.sha256(payload.encode("utf-8")).hexdigest()}
 
         for first in range(0, instruments_per_profile, plan.shard_size):
