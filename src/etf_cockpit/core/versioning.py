@@ -474,7 +474,8 @@ _RACY_NS = 2_000_000_000
 
 
 def _hash_path(path: Path) -> str:
-    if path.is_file():
+    is_file = path.is_file()
+    if is_file:
         files = [(path, path.stat())]
     else:
         files = []
@@ -496,7 +497,7 @@ def _hash_path(path: Path) -> str:
     if cached is not None and cached[0] == listing:
         return cached[1]
     digest = hashlib.sha256()
-    if path.is_file():
+    if is_file:
         digest.update(_hash_bytes(path))
     else:
         for item, _ in files:
