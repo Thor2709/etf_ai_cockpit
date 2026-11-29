@@ -258,7 +258,7 @@ class _FactorPrices:
 
 
 class ReplayInputs:
-    """Membership, price and cost frames shared by the replays and factor fits of one window.
+    """Membership, price and cost frames shared by the replays and factor fits of one report (its window threads too).
 
     Each part is parsed on first use and then kept, with the forward return of each (instrument, cut-off, target
     session) once computed.  The frames are read only and must not change while the object is in use.
