@@ -1875,7 +1875,10 @@ _GROUP_PAYLOADS: ContextVar[dict[Path, bytes] | None] = ContextVar("_GROUP_PAYLO
 
 @contextmanager
 def _one_atomic_group() -> Iterator[None]:
-    """Publish every `_write_dual` pair of the block in one atomic group at its end; write none if the block raises."""
+    """Publish every `_write_dual` pair of the block in one atomic group per directory at its end; none if it raises.
+
+    A group never spans directories: its lock closure would take their common root (or fail across drives).
+    """
 
     payloads: dict[Path, bytes] = {}
     token = _GROUP_PAYLOADS.set(payloads)
@@ -1883,7 +1886,11 @@ def _one_atomic_group() -> Iterator[None]:
         yield
     finally:
         _GROUP_PAYLOADS.reset(token)
-    _write_group(payloads)
+    by_directory: dict[Path, dict[Path, bytes]] = {}
+    for destination, payload in payloads.items():
+        by_directory.setdefault(destination.parent, {})[destination] = payload
+    for group in by_directory.values():
+        _write_group(group)
 
 
 def _write_group(payloads: dict[Path, bytes]) -> None:

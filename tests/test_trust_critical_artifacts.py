@@ -968,6 +968,25 @@ def test_score_run_family_commits_in_one_atomic_group(tmp_path, monkeypatch) -> 
     assert [{Path(request.destination) for request in requests} for requests in groups] == [set(files)]
 
 
+def test_score_run_family_writes_one_atomic_group_per_directory(tmp_path, monkeypatch) -> None:
+    files, scores = _score_run_family(tmp_path / "derived", monkeypatch)
+    history = tmp_path / "other" / "score_history.parquet"
+    monkeypatch.setattr(trust, "SCORE_HISTORY_PATH", history)
+    files = [path for path in files if path.stem != "score_history_path"] + [history, history.with_suffix(".csv")]
+    groups: list[tuple] = []
+    real_group = trust.atomic_write_group
+
+    def group(requests, **kwargs):
+        groups.append(tuple(requests))
+        return real_group(groups[-1], **kwargs)
+
+    monkeypatch.setattr(trust, "atomic_write_group", group)
+    trust.write_trust_artifacts_for_scores(None, scores, pd.DataFrame(), None)
+
+    assert [len({Path(request.destination).parent for request in requests}) for requests in groups] == [1, 1]
+    assert all(path.is_file() for path in files)
+
+
 @pytest.mark.parametrize("failure", ["writer", "validator"])
 def test_score_run_family_keeps_every_file_when_a_later_writer_or_validator_fails(tmp_path, monkeypatch, failure) -> None:
     from etf_cockpit.core.atomic_io import _stage_prefix
