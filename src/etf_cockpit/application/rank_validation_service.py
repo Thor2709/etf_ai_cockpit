@@ -109,14 +109,15 @@ def _interval_membership(
 ) -> tuple[pd.DataFrame, list[str]]:
     """OD-1 b: each cut-off day without a complete dated snapshot takes the ``scope`` intervals that cover it and are
     known by the cut-off (``ListingHistory``, reconstructed rule), labelled ``LICENSED_INTERVALS``; also returns
-    those days. A complete dated snapshot wins for its day; a day without such intervals keeps its rows."""
+    those days. A complete dated snapshot wins for its day; a day without such intervals keeps its rows. Self
+    captures enter only as complete dated snapshots; their closures still end older licensed intervals."""
 
     from etf_cockpit.data.replay_membership import RECONSTRUCTED_PIT, ListingHistory
 
     history = ListingHistory._listing_records(root, reconstructed=True)
     history = replace(history, revisions=tuple(row for row in history.revisions if row["scope"] == scope),
                       captures=tuple(row for row in history.captures if row["scope"] == scope))
-    if not history.revisions:  # no stored intervals for the scope: the frame stays as loaded
+    if not any(row["source_kind"] == "licensed" for row in history.revisions):  # no licensed intervals: frame as loaded
         return memberships, []
     complete =memberships["snapshot_complete"].map(bool).groupby(memberships["snapshot_date"].astype(str)).all()
     rows: list[dict[str, object]] = []
@@ -129,7 +130,7 @@ def _interval_membership(
         covering: dict[str, dict[str, object]] = {}
         for row in history.intervals_as_of(cutoff):
             key = str(row["instrument_id"])
-            if key in eligible and str(row["valid_from"]) <= day and (row["valid_to"] is None or day < str(row["valid_to"])):
+            if row["source_kind"] == "licensed" and key in eligible and str(row["valid_from"]) <= day and (row["valid_to"] is None or day < str(row["valid_to"])):
                 covering[key] = max(covering.get(key, row), row, key=lambda item: str(item["valid_from"]))
         if covering:
             used.append(day)

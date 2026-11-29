@@ -126,3 +126,19 @@ def test_strict_mode_rejects_rows_labelled_licensed_intervals(tmp_path, monkeypa
     section = report["windows"][0]["sections"]["price_factors"]
     assert section["covered_decisions"] == 0
     assert {section["insufficient_windows"][text] for text in times} == {"dated_membership_snapshot_missing_or_incomplete"}
+
+
+def test_self_interval_revisions_never_enter_as_licensed_intervals(tmp_path) -> None:
+    from datetime import datetime, timezone
+
+    from etf_cockpit.data.universe_membership import record_listing_capture
+
+    _store(tmp_path)
+    record_listing_capture([{"instrument_id": "S1"}], "fixture", SCOPE, datetime(2024, 6, 3, 23, 0, tzinfo=timezone.utc),
+                           root=tmp_path, snapshot_date="2024-06-03")  # a forward capture: complete for 2024-06-03 only
+    stored = membership_frame(SCOPE, "2026-11-29T00:00:00Z", root=tmp_path, reconstructed=True)
+    frame, used = service._interval_membership(stored, tmp_path, SCOPE, ["2024-06-10T23:59:59Z"])
+
+    assert used == ["2024-06-10"]
+    assert "S1" not in set(frame.loc[frame["snapshot_date"].eq("2024-06-10"), "instrument_id"])
+    assert set(frame.loc[frame["snapshot_date"].eq("2024-06-03"), "instrument_id"]) == {"S1"}  # the capture stays complete
