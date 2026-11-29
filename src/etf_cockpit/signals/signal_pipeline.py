@@ -13,7 +13,7 @@ from etf_cockpit.core.paths import ROOT
 from etf_cockpit.core.scheduler import current_run_id
 from etf_cockpit.core.types import DataQualityReport, SignalResult
 from etf_cockpit.core.values import finite_float_or_none as _finite_float
-from etf_cockpit.data.classification import classification_score_state
+from etf_cockpit.data.classification import classification_score_state, classification_store_scope
 from etf_cockpit.governance.gate_policy import resolve_authority
 from etf_cockpit.portfolio.allocation import allocation_frame
 from etf_cockpit.portfolio.costs import estimate_execution_cost, estimated_cost_bps
@@ -118,7 +118,10 @@ def generate_signals(
     # evaluated after it (highest score first), so several buys cannot each assume the full cash.
     cash_available = cash_weight
     signals: list[SignalResult] = []
-    for _, row in scored.sort_values("total_score", ascending=False).iterrows():
+    ordered = scored.sort_values("total_score", ascending=False)
+    with classification_store_scope(ROOT):  # one classification store open for all rows, not one per row
+        classification_states = [classification_score_state(ROOT, str(row["etf_id"])) for _, row in ordered.iterrows()]
+    for (_, row), classification_state in zip(ordered.iterrows(), classification_states):
         structure_cap = _structure_cap_for_row(structure_confidence_caps, str(row["etf_id"]))
         identity = config.universe.find(str(row["etf_id"]))
         if identity is not None and identity.instrument_type in {"stock", "equity_certificate"}:
@@ -311,7 +314,6 @@ def generate_signals(
         )
         distribution_status = _distribution_value(distribution, "status")
         distribution_reason = _distribution_value(distribution, "reason")
-        classification_state = classification_score_state(ROOT, str(row["etf_id"]))
         signal = SignalResult(
             run_id=run_id,
             signal_date=signal_date,
