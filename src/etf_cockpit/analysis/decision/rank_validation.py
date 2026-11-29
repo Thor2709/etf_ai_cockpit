@@ -266,10 +266,15 @@ class ReplayInputs:
 
     Each part is parsed on first use and then kept, with the forward return of each (instrument, cut-off, target
     session) once computed.  The frames are read only and must not change while the object is in use.
+    Only with ``licensed_intervals`` (set by reconstructed PIT callers) may a day's rows labelled
+    ``LICENSED_INTERVALS`` stand in for a complete snapshot; otherwise the label is ignored.
     """
 
-    def __init__(self, memberships: pd.DataFrame, prices: pd.DataFrame, costs: pd.DataFrame) -> None:
+    def __init__(
+        self, memberships: pd.DataFrame, prices: pd.DataFrame, costs: pd.DataFrame, *, licensed_intervals: bool = False
+    ) -> None:
         self.memberships, self.prices, self.costs = memberships, prices, costs
+        self.licensed_intervals = licensed_intervals
         self._snapshots: tuple[pd.DataFrame, dict[object, np.ndarray]] | None = None
         self._price_stamps: tuple[pd.Series, pd.Series] | None = None
         self._sessions: list[date] | None = None
@@ -368,7 +373,6 @@ def replay_rank_panel(
     domain_config_path: str | Path = _DEFAULT_DOMAIN_PATH,
     opportunity_config_path: str | Path = _DEFAULT_OPPORTUNITY_PATH,
     inputs: ReplayInputs | None = None,
-    licensed_intervals: bool = False,
 ) -> RankReplayReport:
     """Freeze ranks from PIT memberships/evidence, then attach net forward outcomes.
 
@@ -379,9 +383,7 @@ def replay_rank_panel(
     Costs must come from ISSUE-0128's ``execution-cost-v1`` estimate and be
     supplied as explicit round-trip basis points known by each cutoff.
     ``inputs`` (built from these memberships, prices and costs) shares their
-    parsing and forward returns between replays.  Only with ``licensed_intervals``
-    (reconstructed PIT callers) may a day's rows labelled ``LICENSED_INTERVALS``
-    stand in for a complete snapshot; otherwise the label is ignored.
+    parsing and forward returns between replays.
     """
 
     active_policy = policy or load_rank_validation_policy(policy_path)
@@ -421,7 +423,7 @@ def replay_rank_panel(
         cutoff_text = cutoff.isoformat().replace("+00:00", "Z")
         decision_day = cutoff.date()
         snapshot = membership_frame.iloc[snapshot_rows.get(decision_day, [])].copy()
-        intervals = licensed_intervals and "membership_basis" in snapshot and snapshot["membership_basis"].eq(LICENSED_INTERVALS).all()
+        intervals = shared.licensed_intervals and "membership_basis" in snapshot and snapshot["membership_basis"].eq(LICENSED_INTERVALS).all()
         if snapshot.empty or not (intervals or snapshot["snapshot_complete"].map(_true_flag).all()):
             insufficient[cutoff_text] = "dated_membership_snapshot_missing_or_incomplete"
             continue
@@ -2224,7 +2226,6 @@ def run_stored_rank_validation(
     policy: RankValidationPolicy,
     holdout_fraction: float = _HOLDOUT_FRACTION,
     inputs: ReplayInputs | None = None,
-    licensed_intervals: bool = False,
 ) -> tuple[RankReplayReport, RankValidationReport]:
     """Fix the holdout from requested dates, then replay and validate.
 
@@ -2240,7 +2241,7 @@ def run_stored_rank_validation(
     inputs = inputs or ReplayInputs(memberships, stamped, costs)
     replay = replay_rank_panel(
         evidence, memberships, stamped, costs, benchmark_returns, cash_returns,
-        decision_times, policy=policy, inputs=inputs, licensed_intervals=licensed_intervals,
+        decision_times, policy=policy, inputs=inputs,
     )
     if not holdout:
         return replay, _empty_validation(

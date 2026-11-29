@@ -434,7 +434,7 @@ def build_rank_validation_report(
         }
     prices = prices[[name for name in prices.columns if name in _WINDOW_COLUMNS]]
     # one parse of memberships, prices and costs for every replay of every window; the windows only read it
-    inputs = ReplayInputs(memberships, prices, costs)
+    inputs = ReplayInputs(memberships, prices, costs, licensed_intervals=licensed_intervals)
 
     def run_window(window_years: int) -> dict[str, object]:
         coverage = window_coverage(prices, window_years)
@@ -472,8 +472,7 @@ def build_rank_validation_report(
 
         def replay_section(label: str, policy, run_evidence: pd.DataFrame) -> dict[str, object]:
             replay, validation = run_stored_rank_validation(
-                run_evidence, memberships, prices, costs, benchmark, cash, times, policy=policy, inputs=inputs,
-                licensed_intervals=licensed_intervals,
+                run_evidence, memberships, prices, costs, benchmark, cash, times, policy=policy, inputs=inputs
             )
             section = rank_validation_report_dict(
                 replay, validation, label=label,
