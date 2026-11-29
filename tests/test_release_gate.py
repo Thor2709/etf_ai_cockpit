@@ -589,14 +589,15 @@ def test_preflight_installs_locked_parser_requirements_like_release_jobs() -> No
     root = Path(__file__).resolve().parents[1]
     workflow = (root / ".github" / "workflows" / "release-gate.yml").read_text(encoding="utf-8")
     preflight = workflow[workflow.index("  preflight:") : workflow.index("  supply-chain:")]
-    installs = [line for line in preflight.splitlines() if "pip install" in line and "--requirement" in line]
+    installs = [line for line in preflight.splitlines() if "uv pip install" in line and "--requirement" in line]
 
     assert len(installs) == 1
     install = installs[0]
     release = install.index("--requirement requirements-release.txt")
     assert release < install.index("--requirement requirements-release-parsers.txt")
     assert preflight.index(install) < preflight.index("Product and protected preflight")
-    assert "            requirements-release-parsers.txt" in preflight
+    # uv never reads pip's cache, so preflight restores none.
+    assert "cache: pip" not in preflight
 
 
 def test_release_workflow_is_matrixed_isolated_and_read_only() -> None:
