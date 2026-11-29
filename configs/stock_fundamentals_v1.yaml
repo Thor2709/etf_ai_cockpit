@@ -17,6 +17,9 @@ sources:
   # ETF_COCKPIT_SEC_EDGAR_USER_AGENT to "<name> <contact>"; without it EDGAR is reported unavailable.
   sec_edgar_user_agent_env: ETF_COCKPIT_SEC_EDGAR_USER_AGENT
   core_fields: [revenue, net_income_parent, equity_parent]
+  # A run in which more than this share of one source's fetches ends in an error (rate limit, network) exits 1, so the
+  # weekly job retries it. A normal SEC run has about 4% (CIKs without companyfacts).
+  max_fetch_error_share: 0.10
 
 yfinance_labels:
   # field -> ordered statement row labels (first present wins)

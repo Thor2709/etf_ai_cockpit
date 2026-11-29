@@ -203,3 +203,55 @@ def test_a_peer_must_share_the_industry_or_sector_region_and_size_only_rank() ->
     picks = auto_peers(target, [same_region_and_size, same_sector], CONFIG)
     assert [p.instrument_id for p in picks] == ["Y"]  # region + size alone (score 2) is not a peer
     assert "same sector (Technology)" in picks[0].reasons and "same region (Europe)" in picks[0].reasons
+
+
+def test_a_failed_yahoo_fetch_does_not_blank_the_known_profile() -> None:
+    old, new = "2026-11-22T00:00:00+00:00", "2026-11-28T00:00:00+00:00"
+    snaps = pd.DataFrame([
+        {"instrument_id": "X", "known_at": old, "source": "sec_edgar", "status": "ok"},
+        {"instrument_id": "X", "known_at": old, "source": "yfinance", "status": "ok", "quote_currency": "USD", "industry": "Computer Hardware", "shares_outstanding": 1000.0},
+        {"instrument_id": "X", "known_at": new, "source": "sec_edgar", "status": "ok"},
+        {"instrument_id": "X", "known_at": new, "source": "yfinance", "status": "error"},
+    ]).reindex(columns=store.SNAPSHOT_COLUMNS)
+    kept = store.latest_snapshot("X", snaps, datetime(2026, 11, 29, tzinfo=UTC))
+    assert (kept["industry"], kept["shares_outstanding"], kept["known_at"]) == ("Computer Hardware", 1000.0, old)  # dated as fetched
+    assert store.latest_snapshot("X", snaps, datetime(2026, 11, 21, tzinfo=UTC)) is None  # nothing before it was known
+    partial = pd.DataFrame([{"instrument_id": "X", "known_at": new, "source": "yfinance", "status": "ok", "quote_currency": "USD"}])
+    part = store.latest_snapshot("X", pd.concat([snaps, partial.reindex(columns=store.SNAPSHOT_COLUMNS)]), datetime(2026, 11, 29, tzinfo=UTC))
+    assert (part["industry"], part["known_at"]) == ("Computer Hardware", new)  # a profile without classification keeps the last one
+    filing_only = snaps[snaps["source"] == "sec_edgar"]
+    assert store.latest_snapshot("X", filing_only, datetime(2026, 11, 29, tzinfo=UTC))["known_at"] == new
+
+
+def test_a_heavily_failed_refresh_is_not_a_success(tmp_path, monkeypatch) -> None:
+    import sys
+
+    from etf_cockpit.application import stock_service
+    from etf_cockpit.core import config as config_module
+    from scripts import refresh_stock_fundamentals as script
+
+    (tmp_path / "data" / "clean").mkdir(parents=True)
+    throttled = src.FetchResult("yfinance", status="error", reason="Too Many Requests")
+    missing = src.FetchResult("yfinance", status="not_found", reason="delisted")
+
+    def run(outcome: src.FetchResult) -> store.RefreshReport:
+        return store.refresh_stock_fundamentals(
+            [store.StockTarget(name, name, name) for name in "ABCDE"], root=tmp_path, now=datetime(2026, 11, 28, tzinfo=UTC),
+            config=CONFIG, environ={}, yfinance_fetch=lambda symbol, _cfg, now: outcome if symbol == "A" else missing,
+        )
+
+    assert not run(missing).heavy_failure  # a delisted symbol is an answer, not a failed fetch
+    report = run(throttled)  # 1 of 5 fetches failed
+    assert "yfinance: 1 of 5" in report.heavy_failure
+    def no_ticker_file(_symbol, _agent):
+        raise OSError("429")
+
+    lookup = store.refresh_stock_fundamentals(
+        [store.StockTarget("A", "A", "A")], root=tmp_path, config=CONFIG, environ={"ETF_COCKPIT_SEC_EDGAR_USER_AGENT": "t t@example.com"},
+        cik_resolver=no_ticker_file, yfinance_fetch=lambda symbol, _cfg, now: missing,
+    )
+    assert "sec_edgar: 1 of 1" in lookup.heavy_failure
+    monkeypatch.setattr(sys, "argv", ["refresh_stock_fundamentals.py", "--ids", "A"])
+    monkeypatch.setattr(config_module, "load_config", lambda: "cfg")
+    monkeypatch.setattr(stock_service, "refresh_universe_stock_fundamentals", lambda *a, **k: report)
+    assert script.main() == 1  # scheduled_refresh.ps1 stamps the week only on exit 0
