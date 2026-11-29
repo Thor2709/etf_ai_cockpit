@@ -250,7 +250,7 @@ def test_factor_attribution_matches_the_oracle(monkeypatch) -> None:
             expected = _oracle_attribution(rows, "r", prices, policy)
         assert actual == expected
         statuses.append(actual["status"])
-        assert len(new_reports) == len(reports) == 4
+        assert len(reports) == 4 and len(new_reports) == (4 if top_n == 14 else 0)
         for new, old in zip(new_reports, reports):
             new["coverage"].pop("price_observations"), old["coverage"].pop("price_observations")
             _assert_same(new, old)

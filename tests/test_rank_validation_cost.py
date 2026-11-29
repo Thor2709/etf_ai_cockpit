@@ -70,7 +70,7 @@ def test_factor_attribution_stamps_prices_once_for_all_decisions(monkeypatch) ->
             for item in range(5)
         ]
     )
-    policy = replace(rv.load_rank_validation_policy(), top_n=3)
+    policy = replace(rv.load_rank_validation_policy(), top_n=5)
     seen: list[pd.DataFrame] = []
 
     def fake_report(*_args: object, returns: pd.DataFrame, **_kwargs: object) -> dict[str, object]:
