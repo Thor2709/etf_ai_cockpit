@@ -116,7 +116,9 @@ def _interval_membership(
     history = ListingHistory._listing_records(root, reconstructed=True)
     history = replace(history, revisions=tuple(row for row in history.revisions if row["scope"] == scope),
                       captures=tuple(row for row in history.captures if row["scope"] == scope))
-    complete = memberships["snapshot_complete"].map(bool).groupby(memberships["snapshot_date"].astype(str)).all()
+    if not history.revisions:  # no stored intervals for the scope: the frame stays as loaded
+        return memberships, []
+    complete =memberships["snapshot_complete"].map(bool).groupby(memberships["snapshot_date"].astype(str)).all()
     rows: list[dict[str, object]] = []
     used: list[str] = []
     for text in sorted(set(cutoffs)):
