@@ -9,6 +9,7 @@ use pyo3::prelude::*;
 use rayon::prelude::*;
 
 mod as_traded;
+mod digest;
 mod momentum;
 mod pit;
 mod returns;
@@ -326,5 +327,6 @@ fn etf_kernels(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(pit::pit_cost_lookup, m)?)?;
     m.add_function(wrap_pyfunction!(pit::latest_known_per_cutoff, m)?)?;
     m.add_function(wrap_pyfunction!(returns::trailing_price_ratios, m)?)?;
+    m.add_function(wrap_pyfunction!(digest::csv_rows, m)?)?;
     Ok(())
 }
