@@ -276,7 +276,7 @@ class ReplayInputs:
     def membership_snapshots(self) -> tuple[pd.DataFrame, dict[object, np.ndarray]]:
         """Parsed membership copy and its row positions per snapshot date."""
         if self._snapshots is None:
-            frame = self.memberships.copy()
+            frame = self.memberships.copy(deep=False)  # parsed columns are added; nothing is written in place
             frame["_known_at"] = _map_repeated(frame["known_at"], _aware_timestamp)
             frame["_valid_from"] = _map_repeated(frame["valid_from"], _date_value)
             frame["_valid_to"] = _map_repeated(frame["valid_to"], _optional_date_value)
