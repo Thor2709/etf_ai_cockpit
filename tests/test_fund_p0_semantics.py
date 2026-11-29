@@ -11,7 +11,7 @@ import pandas as pd
 import pytest
 
 from etf_cockpit.analysis import stock_metrics as sm
-from etf_cockpit.analysis.stock_evidence import MarketInputs, build_stock_evidence
+from etf_cockpit.analysis.stock_evidence import MarketInputs, _Builder, build_stock_evidence
 from etf_cockpit.data import stock_fundamentals as store
 from etf_cockpit.data import stock_sources as sources
 from etf_cockpit.data.capital_efficiency import capital_efficiency_analysis
@@ -338,6 +338,25 @@ def test_under_nci_parent_income_feeds_only_parent_scope_metrics() -> None:
         assert with_nci[key].status == sm.UNAVAILABLE and with_nci[key].value is None, key
     for key in PARENT_SCOPE_METRICS:
         assert with_nci[key].value == pytest.approx(without[key].value), key
+
+
+def test_under_nci_roe_keeps_its_observation_count_for_shrinkage() -> None:
+    def observations(nci: float) -> int:
+        periods = [_period(year, minority_interest=nci) for year in range(2021, 2026)]
+        return _Builder("T", periods, DECISION, MarketInputs(), None, CONFIG, None, None)._observations("roe")
+
+    assert observations(20.0) == observations(0.0) == 5
+
+
+def test_under_nci_a_parent_scope_reason_names_the_real_cause() -> None:
+    def reasons(nci: float) -> dict[str, str | None]:
+        periods = [sm.Period(date(2025, month, 28), "Q", datetime(2025, month + 1, 20, tzinfo=UTC), "EUR", "sec_edgar",
+                             {"net_income_parent": 3.0, "equity_parent": 100.0, "minority_interest": nci}) for month in (3, 6)]
+        metrics = build_stock_evidence("T", periods, DECISION, MarketInputs(price=50.0, price_currency="EUR", price_date=date(2026, 10, 11)), None, CONFIG).metrics
+        return {key: metrics[key].reason for key in ("net_income", "pe", "roe")}
+
+    assert reasons(20.0) == reasons(0.0)
+    assert "consecutive quarters" in str(reasons(20.0)["net_income"])
 
 
 def _quarter_payload(q1_concept: str) -> dict[str, object]:
