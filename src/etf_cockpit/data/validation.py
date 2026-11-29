@@ -138,7 +138,9 @@ def validate_prices(
     min_history_days: int = 252,
     config: AppConfig | None = None,
     calendar_resolver: Callable[[str], str | None] | None = None,
+    with_metadata: bool = True,
 ) -> DataQualityReport:
+    """``with_metadata=False`` returns the issues only, without the dataset metadata and its full-frame hash."""
     issues: list[DataQualityIssue] = []
     if prices.empty:
         return DataQualityReport(
@@ -325,6 +327,8 @@ def validate_prices(
         if (group["volume"].tail(PRICE_WARNING_LOOKBACK_SESSIONS).fillna(0) == 0).any():
             issues.append(DataQualityIssue(etf_id, "warning", "zero_volume", "Volume is zero or missing for at least one row."))
 
+    if not with_metadata:
+        return DataQualityReport(as_of_date=effective_as_of, issues=issues)
     source_name = "mixed"
     if "source" in frame.columns and frame["source"].notna().any():
         sources = sorted({str(value) for value in frame["source"].dropna().unique()})

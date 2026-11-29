@@ -809,8 +809,8 @@ class DataService:
                 result = dataclasses.replace(
                     result, data=result.data.loc[~result.data["etf_id"].astype(str).isin(rejected_ids)]
                 )
-            result, quarantined = _quarantine_invalid_ohlc(result)
-            stale_checksum = stale_checksum and quarantined is None  # a quarantine hashes its clean frame
+            result, quarantined = _quarantine_invalid_ohlc(result, rehash=False)
+            stale_checksum = stale_checksum or quarantined is not None
             if rejected_ids:
                 # Restore from the locked store, including history outside the incremental span.
                 stored = _read_clean_price_store()
@@ -834,7 +834,7 @@ class DataService:
                 messages.append("Adjusted close invalid from Yahoo, stored history kept: " + ", ".join(sorted(rejected_ids)) + ".")
             if not result.ok or result.data is None:
                 return redact_text(str(result.message))
-            report = validate_prices(result.data, as_of_date=end_date)
+            report = validate_prices(result.data, as_of_date=end_date, with_metadata=False)  # only its issues are read
             # Vendor OHLC glitches are quarantined row by row above, and a short history is a per-instrument
             # signal gate the snapshot re-applies; neither should block committing every other instrument.
             # The same holds for an instrument that got no new bar this run: its stored history is kept
