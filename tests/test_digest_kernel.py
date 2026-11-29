@@ -104,4 +104,3 @@ def test_kernel_digest_equals_the_python_body_over_chunk_boundaries(monkeypatch)
     for rows in (4, 7, 22, 23):
         monkeypatch.setattr(provenance, "_DIGEST_CHUNK_ROWS", rows)
         assert sha256_dataframe(frame) == _python_digest(frame, rows)
-
