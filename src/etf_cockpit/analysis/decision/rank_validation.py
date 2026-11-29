@@ -1265,6 +1265,10 @@ def _factor_attribution(
                 "momentum_120d": valid["momentum_score"],
             }
         )
+        # ``factor_risk._specific_risk`` covers every return column, but residuals exist only for allocation ids: a
+        # return column outside the selection gives no specific risk, so the report would be unavailable (no contributions)
+        if not set(map(str, returns.columns)) <= set(allocation["etf_id"].str.strip()):
+            continue
         try:
             report = build_factor_risk_report(
                 None,
