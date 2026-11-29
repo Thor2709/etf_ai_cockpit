@@ -26,8 +26,6 @@ SOURCE_ROOT = PROJECT_ROOT / "src"
 if str(SOURCE_ROOT) not in sys.path:
     sys.path.insert(0, str(SOURCE_ROOT))
 
-from etf_cockpit.app.router import PAGES  # noqa: E402
-
 APP_TITLE = "ETF AI Evidence Cockpit"
 # --timeout-s bounds the title wait only; each route may additionally use its settle time plus this
 # allowance for navigation and the screenshots (each DevTools command is separately bounded).
@@ -533,6 +531,8 @@ def _save_app_log(app_log: Any, out_dir: Path) -> None:
 
 
 async def run_harness(args: argparse.Namespace, browser_path: Path) -> int:
+    from etf_cockpit.app.router import PAGES  # here, not at module level: --help stays fast
+
     routes = args.routes if args.routes is not None else list(PAGES)
     unknown = [route for route in routes if route not in PAGES]
     if unknown:
