@@ -5,6 +5,7 @@ import copy
 import hashlib
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -315,6 +316,20 @@ def evidence_fixture(root: Path, *, stale_source: bool = False) -> tuple[str, st
     return base, reference, {"base_sha": base, "head_sha": reference}
 
 
+@pytest.fixture(scope="module")
+def evidence_template(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, tuple[str, str, dict]]:
+    root = tmp_path_factory.mktemp("evidence")
+    return root, evidence_fixture(root)
+
+
+@pytest.fixture
+def evidence_repo(evidence_template: tuple[Path, tuple[str, str, dict]], tmp_path: Path) -> tuple[str, str, dict]:
+    # Git spawns are slow on Windows: build evidence_fixture(root) once per module, copy it into tmp_path.
+    template, result = evidence_template
+    shutil.copytree(template, tmp_path, dirs_exist_ok=True)
+    return copy.deepcopy(result)
+
+
 def test_old_green_artifact_cannot_certify_a_different_source(tmp_path: Path) -> None:
     _, reference, seed = evidence_fixture(tmp_path, stale_source=True)
     reasons: list[str] = []
@@ -323,8 +338,8 @@ def test_old_green_artifact_cannot_certify_a_different_source(tmp_path: Path) ->
     assert reasons == ["certified_artifact_source_identity_changed:source_sha256"]
 
 
-def test_real_source_equivalence_still_allows_base_anchored_reuse(tmp_path: Path) -> None:
-    _, reference, seed = evidence_fixture(tmp_path)
+def test_real_source_equivalence_still_allows_base_anchored_reuse(tmp_path: Path, evidence_repo: tuple[str, str, dict]) -> None:
+    _, reference, seed = evidence_repo
     expected = classifier.derive_trusted_evidence(tmp_path, base=reference, head=reference,
         artifact_manifest=".github/issue-transitions/protected-evidence-manifest.json", reusable_evidence=seed)
     assert expected is not None
@@ -342,8 +357,10 @@ def test_real_source_equivalence_still_allows_base_anchored_reuse(tmp_path: Path
         ".agents/agents/codex-flash-editor/agent.md",
     ],
 )
-def test_intervening_test_or_harness_change_invalidates_reuse(tmp_path: Path, path: str) -> None:
-    _, reference, seed = evidence_fixture(tmp_path)
+def test_intervening_test_or_harness_change_invalidates_reuse(
+    tmp_path: Path, path: str, evidence_repo: tuple[str, str, dict],
+) -> None:
+    _, reference, seed = evidence_repo
     target = tmp_path / path
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text("changed\n")
@@ -447,8 +464,8 @@ def test_resource_whitespace_alias_fails_closed() -> None:
     assert result["parallel_waves"] == []
 
 
-def test_invalid_artifact_schema_cannot_certify_source(tmp_path: Path) -> None:
-    _, reference, seed = evidence_fixture(tmp_path)
+def test_invalid_artifact_schema_cannot_certify_source(tmp_path: Path, evidence_repo: tuple[str, str, dict]) -> None:
+    _, reference, seed = evidence_repo
     target = tmp_path / ".github/issue-transitions/protected-evidence-manifest.json"
     value = json.loads(target.read_text())
     value["schema_version"] = "unrecognised"
