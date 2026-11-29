@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pandas as pd
+import pytest
 
 from etf_cockpit.app.router import PAGES
 from etf_cockpit.app.state import AppState
@@ -932,3 +933,85 @@ def test_equal_bytes_still_take_the_atomic_path_when_a_group_marker_is_present(t
     (tmp_path / ".atomic-write-group.lock").write_text("{}", encoding="utf-8")
     trust._write_dual(frame, path)
     assert [{Path(request.destination) for request in group} for group in groups] == [{path, path.with_suffix(".csv")}]
+
+
+def _score_run_family(tmp_path, monkeypatch) -> tuple[list[Path], list[SimpleNamespace]]:
+    names = (
+        "EVIDENCE_LEDGER_PATH",
+        "SCORE_COMPONENTS_PATH",
+        "SCORE_HISTORY_PATH",
+        "SCORE_METRIC_HISTORY_PATH",
+        "FEATURE_DRIVERS_PATH",
+        "CORRELATION_CLUSTERS_PATH",
+        "BENCHMARK_ATTRIBUTION_PATH",
+    )
+    for name in names:
+        monkeypatch.setattr(trust, name, tmp_path / f"{name.lower()}.parquet")
+    monkeypatch.setattr(trust, "refresh_static_trust_artifacts", lambda config: {})
+    component = SimpleScoreComponent("momentum", "Momentum", 6.0, 0.1, "ok", "trend", "high", "rising", source_id="yfinance:prices")
+    scores = [SimpleNamespace(display_id="AAA", final_score_10=6.0, latest_date="2026-07-10", components=[component], warnings=[])]
+    return [tmp_path / f"{name.lower()}.{suffix}" for name in names for suffix in ("parquet", "csv")], scores
+
+
+def test_score_run_family_commits_in_one_atomic_group(tmp_path, monkeypatch) -> None:
+    files, scores = _score_run_family(tmp_path, monkeypatch)
+    groups: list[tuple] = []
+    real_group = trust.atomic_write_group
+
+    def group(requests, **kwargs):
+        groups.append(tuple(requests))
+        return real_group(groups[-1], **kwargs)
+
+    monkeypatch.setattr(trust, "atomic_write_group", group)
+    trust.write_trust_artifacts_for_scores(None, scores, pd.DataFrame(), None)
+
+    assert [{Path(request.destination) for request in requests} for requests in groups] == [set(files)]
+
+
+def test_score_run_family_writes_one_atomic_group_per_directory(tmp_path, monkeypatch) -> None:
+    files, scores = _score_run_family(tmp_path / "derived", monkeypatch)
+    history = tmp_path / "other" / "score_history.parquet"
+    monkeypatch.setattr(trust, "SCORE_HISTORY_PATH", history)
+    files = [path for path in files if path.stem != "score_history_path"] + [history, history.with_suffix(".csv")]
+    groups: list[tuple] = []
+    real_group = trust.atomic_write_group
+
+    def group(requests, **kwargs):
+        groups.append(tuple(requests))
+        return real_group(groups[-1], **kwargs)
+
+    monkeypatch.setattr(trust, "atomic_write_group", group)
+    trust.write_trust_artifacts_for_scores(None, scores, pd.DataFrame(), None)
+
+    assert [len({Path(request.destination).parent for request in requests}) for requests in groups] == [1, 1]
+    assert all(path.is_file() for path in files)
+
+
+@pytest.mark.parametrize("failure", ["writer", "validator"])
+def test_score_run_family_keeps_every_file_when_a_later_writer_or_validator_fails(tmp_path, monkeypatch, failure) -> None:
+    from etf_cockpit.core.atomic_io import _stage_prefix
+
+    files, scores = _score_run_family(tmp_path, monkeypatch)
+    trust.write_trust_artifacts_for_scores(None, scores, pd.DataFrame(), None)
+    before = {path: path.read_bytes() for path in files}
+    if failure == "writer":
+        def fail_writer(_scoreboard):
+            raise OSError("later family writer failed")
+
+        monkeypatch.setattr(trust, "write_benchmark_attribution", fail_writer)
+    else:
+        # The 4th pair: the ledger, components and history pairs before it change in every run.
+        rejected = _stage_prefix(trust.SCORE_METRIC_HISTORY_PATH.with_suffix(".csv"))
+        real_validation = trust._csv_validation
+
+        def validate(path):
+            if Path(path).name.startswith(rejected):
+                raise OSError("later family validator failed")
+            real_validation(path)
+
+        monkeypatch.setattr(trust, "_csv_validation", validate)
+
+    with pytest.raises(OSError, match="later family"):
+        trust.write_trust_artifacts_for_scores(None, scores, pd.DataFrame(), None)
+
+    assert {path: path.read_bytes() for path in files} == before
