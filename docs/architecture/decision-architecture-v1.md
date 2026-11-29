@@ -80,6 +80,10 @@ Every replay cutoff requires a dated membership snapshot whose
 `snapshot_complete` flag is true and whose rows include `instrument_id`,
 `valid_from`, `valid_to` and `known_at`. Membership intervals are half-open;
 missing, incomplete or not-yet-known snapshots make that date insufficient.
+Under reconstructed PIT (OD-1 b, `--reconstructed-pit`) only, a date without a
+complete dated snapshot instead uses the stored licensed intervals that cover it
+and are known by its cutoff (ADR-0003 rule), labelled `licensed_intervals` and
+counted in the report; unbound index members are a reported gap, never filled.
 Evidence, price availability and issue-0128 round-trip costs are checked at
 their knowledge times. Ranks are frozen before forward prices are read.
 Delisted members remain in the decision-time universe and use an explicit

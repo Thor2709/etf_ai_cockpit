@@ -78,7 +78,7 @@ def build_report(args: argparse.Namespace) -> dict[str, object]:
 
     return build_rank_validation_report(
         root=args.root, years=args.years, scope=args.scope, benchmark_id=args.benchmark_id,
-        prices_path=args.prices, membership_path=args.membership, costs_path=args.costs,
+        prices_path=args.prices, membership_path=args.membership, membership_root=args.membership_root, costs_path=args.costs,
         cash_path=args.cash, fundamentals_path=args.fundamentals, reconstructed_pit=args.reconstructed_pit,
     )
 
@@ -109,6 +109,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--years", type=int, nargs="+", default=[1, 3, 5], help="window lengths in years (default 1 3 5)")
     parser.add_argument("--prices", type=Path, help="override stored adjusted-close table")
     parser.add_argument("--membership", type=Path, help="override stored PIT membership frame")
+    parser.add_argument("--membership-root", type=Path, help="root holding the membership store (default --root)")
     parser.add_argument("--scope", default=_DEFAULT_SCOPE, help="stored membership capture scope")
     parser.add_argument("--costs", type=Path, help="PIT execution-cost-v1 round-trip bps table")
     parser.add_argument("--cash", type=Path, help="cash forward-return table (decision_date, net_return)")
