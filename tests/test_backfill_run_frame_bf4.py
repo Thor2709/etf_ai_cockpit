@@ -99,3 +99,18 @@ def test_kept_frame_is_reused_bypassed_and_never_read_when_corrupt(monkeypatch, 
     for other in (second, third, fourth):
         for left, right in zip(first, other):
             pd.testing.assert_frame_equal(left.reset_index(drop=True), right.reset_index(drop=True))
+
+
+def test_bypassed_pool_run_maps_a_run_file_and_removes_it(tmp_path) -> None:
+    config = _config()
+    prices = _prices(config)
+    window = (date(2022, 6, 29), AS_OF)
+    serial = score_backfill.backfill_score_history(tmp_path / "serial", *window, every=1, config=config, prices=prices, fx_rates=pd.DataFrame(), frame_cache=False)
+    pooled = score_backfill.backfill_score_history(
+        tmp_path / "pool", *window, every=1, config=config, prices=prices, fx_rates=pd.DataFrame(), frame_cache=False, workers=2,
+    )
+    assert serial.runs_written == pooled.runs_written == 2
+    assert not list((tmp_path / "pool" / score_backfill._FRAME_CACHE_RELATIVE).glob("*"))
+    pd.testing.assert_frame_equal(
+        store.load_backfill_score_history(tmp_path / "serial").reset_index(drop=True), store.load_backfill_score_history(tmp_path / "pool").reset_index(drop=True)
+    )

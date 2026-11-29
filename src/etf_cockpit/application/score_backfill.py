@@ -435,7 +435,10 @@ def backfill_score_history(
     finally:
         result = persist()  # also preserve completed sessions when a process pool dies
         if frame_file is not None and not key:
-            frame_file.unlink(missing_ok=True)
+            try:
+                frame_file.unlink(missing_ok=True)
+            except OSError:  # still mapped by a worker that has not exited (Windows)
+                pass
     return result
 
 
