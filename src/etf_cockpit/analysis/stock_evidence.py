@@ -238,6 +238,14 @@ def _from(key: str, base: Metric, **context: object) -> Metric:
     return sm.with_context(base, key=key, label=label, unit=unit, **context)
 
 
+def _without_nci_income(period: Period) -> Period:
+    if (period.values.get("minority_interest") or 0.0) == 0.0 or "net_income_parent" not in period.values:
+        return period
+    dropped = ("net_income_parent", "__currency_net_income_parent", "__known_at_net_income_parent")
+    return replace(period, values={k: v for k, v in period.values.items() if k not in dropped},
+                   value_status={k: v for k, v in period.value_status.items() if k != "net_income_parent"})
+
+
 class _Builder:
     """One evidence build; helpers close over the known periods and the decision time."""
 
@@ -268,7 +276,10 @@ class _Builder:
         self.peer_values = peer_values or {}
         self.cohort_values = cohort_values  # level -> metric -> {peer id: value}, narrowest level first; None = legacy ladder
         self.no_data_reason = no_data_reason
-        self.known = sm.known_periods(self.all_periods, decision_time)
+        # B105-N001: under nonzero NCI, parent-only income is never combined with consolidated figures. Every metric
+        # reads ``known``, without that income; only net income, P/E, ROE and net-income growth read the full list.
+        self.known_with_parent_income = sm.known_periods(self.all_periods, decision_time)
+        self.known = [_without_nci_income(period) for period in self.known_with_parent_income]
         reporting = config.get("reporting", {}) if isinstance(config.get("reporting"), Mapping) else {}
         self.minor = reporting.get("minor_currency_units", {}) or {}  # type: ignore[union-attr]
         self.span = tuple(reporting.get("ttm_span_days", (240, 300)))  # type: ignore[union-attr]
@@ -286,8 +297,8 @@ class _Builder:
 
     # ----- windows ---------------------------------------------------------------------
 
-    def window(self, *fields: str) -> sm.Window | None:
-        window = sm.flow_window(self.known, fields, span_days=self.span)  # type: ignore[arg-type]
+    def window(self, *fields: str, parent: bool = False) -> sm.Window | None:
+        window = sm.flow_window(self.known_with_parent_income if parent else self.known, fields, span_days=self.span)  # type: ignore[arg-type]
         if window is None:
             return None
         currencies = {
@@ -407,7 +418,7 @@ class _Builder:
             components = self.components()
             return self._finish(components, reason)
         # flow and balance metrics depend only on the known versions and the config: one build per version set
-        key = tuple(map(id, self.known))
+        key = tuple(map(id, self.known_with_parent_income))
         blocks = None if self.blocks is None else self.blocks.get(key)
         if blocks is None:
             self.flow_metrics()
@@ -457,7 +468,7 @@ class _Builder:
             ("ebit", "ebit", "EBIT"),
             ("net_income", "net_income_parent", "net income to parent"),
         ):
-            window = self.window(item)
+            window = self.window(item, parent=True)
             if window is None:
                 self.metrics[key] = _missing(key, self._no_window(label, (item,)))
                 continue
@@ -475,7 +486,7 @@ class _Builder:
         return _metric("fcf", value=value, status=sm.OK, formula=f"cash from operations - capex (PP&E and intangibles); {sm.FCF_PROXY_LABEL}, a screening proxy not owner earnings", **self._ctx(window)), window
 
     def roe_roic(self) -> None:
-        window = self.window("net_income_parent")
+        window = self.window("net_income_parent", parent=True)
         if window is None:
             self.metrics["roe"] = _missing("roe", self._no_window("net income to parent", ("net_income_parent",)))
         else:
@@ -663,7 +674,7 @@ class _Builder:
 
     def growth(self) -> None:
         years = int((self.config.get("growth", {}) or {}).get("years", 3))  # type: ignore[union-attr]
-        annual = sorted((p for p in self.known if p.period_type == "FY"), key=lambda item: item.period_end)
+        annual = sorted((p for p in self.known_with_parent_income if p.period_type == "FY"), key=lambda item: item.period_end)
         for key, name in (("revenue_cagr", "revenue"), ("net_income_cagr", "net_income_parent")):
             label = METRIC_LABELS[key][0]
             series = [p for p in annual if p.has(name)]
@@ -855,7 +866,7 @@ class _Builder:
             self.metrics["ev"] = _missing("ev", ev_reason, "market cap + net debt + minority interest")
         else:
             self.metrics["ev"] = _metric("ev", value=ev, status=sm.OK, currency=self.reporting_currency, formula="market cap + net debt + minority interest", basis="spot", as_of=net.as_of, source=f"market cap + {net.source}")
-        ni_window = self.window("net_income_parent")
+        ni_window = self.window("net_income_parent", parent=True)
         ebit_window = self.window("ebit")
         revenue_window = self.window("revenue")
         self.multiple("pe", mcap, ni_window, "net_income_parent", "market cap / net income to parent", "net income to parent")
@@ -936,9 +947,6 @@ class _Builder:
         formula = "free cash flow / net income to parent"
         if window is None:
             self.metrics["fcf_conversion"] = _missing("fcf_conversion", self._no_window("cash flow and net income", ("cfo", "capex", "net_income_parent")), formula)
-            return
-        if any((period.values.get("minority_interest") or 0.0) != 0.0 for period in window.periods):
-            self.metrics["fcf_conversion"] = _missing("fcf_conversion", "ownership scope mismatch: consolidated free cash flow and parent-only net income with non-controlling interests", formula)
             return
         net_income = sm.window_sum(window, "net_income_parent")
         fcf = sm.free_cash_flow(sm.window_sum(window, "cfo"), sm.window_sum(window, "capex"))

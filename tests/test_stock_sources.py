@@ -168,12 +168,12 @@ def test_edgar_debt_adds_disjoint_borrowings_and_normalizes_lease_inclusive_tota
 LEASE_DEBT_TAGS = ["LongTermDebtAndCapitalLeaseObligations", "LongTermDebtAndCapitalLeaseObligationsCurrent", "DebtCurrent"]
 
 
-def _debt_row(facts: dict[str, float], config: dict = CONFIG) -> dict:
+def _debt_row(facts: dict[str, float], config: dict = CONFIG, euro: tuple[str, ...] = ()) -> dict:
     payload = _companyfacts()
     gaap = payload["facts"]["us-gaap"]
     del gaap["LongTermDebtNoncurrent"], gaap["LongTermDebtCurrent"]
     for name, value in facts.items():
-        gaap[name] = {"units": {"USD": [_fact(None, "2025-12-31", value, "2026-02-10")]}}
+        gaap[name] = {"units": {"EUR" if name in euro else "USD": [_fact(None, "2025-12-31", value, "2026-02-10")]}}
     row = next(row for row in src.parse_edgar_companyfacts(payload, config, source_ref="test") if row["period_type"] == "FY")
     return {**row, "_status": json.loads(row.get("value_status") or "{}").get("ib_debt")}
 
@@ -197,6 +197,20 @@ def test_edgar_debt_current_replaces_the_current_parts_it_already_holds() -> Non
     assert lease_parts["ib_debt"] == 1080.0  # LongTermDebtNoncurrent is inside the lease-inclusive tag: never added twice
     missing_leg = _debt_row({"DebtCurrent": 85.0}, config)
     assert (missing_leg["ib_debt"], missing_leg["_status"]) == (85.0, "partial")  # no non-current leg: never zero-filled
+    unused_leg = _debt_row({"LongTermDebtNoncurrent": 900.0, "ShortTermBorrowings": 30.0, "CommercialPaper": 30.0, "DebtCurrent": 50.0}, config)
+    assert (unused_leg["ib_debt"], unused_leg["_status"]) == (960.0, "partial")  # the current leg is only in the DebtCurrent that is not used
+    lease_above_part = _debt_row({"LongTermDebtAndCapitalLeaseObligations": 1000.0, "FinanceLeaseLiabilityNoncurrent": 20.0,
+                                  "LongTermDebtAndCapitalLeaseObligationsCurrent": 3.0, "FinanceLeaseLiabilityCurrent": 5.0}, config)
+    assert lease_above_part["ib_debt"] == 983.0  # a lease above the part that should hold it is not inside it: never subtracted
+    mixed = _debt_row({"LongTermDebtNoncurrent": 900.0, "LongTermDebtCurrent": 50.0, "DebtCurrent": 85.0}, config, euro=("LongTermDebtCurrent",))
+    assert "ib_debt" not in mixed and mixed["ib_debt_currency"] == "currency_mismatch"  # no numeric comparison across currencies
+
+
+def test_edgar_new_debt_tags_never_move_a_filings_end() -> None:
+    payload = _companyfacts()  # GE 2015: a 10-Q tags current debt at a date after the balance sheet
+    payload["facts"]["us-gaap"]["LongTermDebtAndCapitalLeaseObligationsCurrent"] = {"units": {"USD": [_fact(None, "2025-10-09", 5.0, "2025-11-01")]}}
+    rows = src.parse_edgar_companyfacts(payload, CONFIG, source_ref="test")
+    assert next(r for r in rows if (r["period_end"], r["period_type"]) == ("2025-09-30", "Q"))["revenue"] == 123.0
 
 
 def test_edgar_debt_totals_never_add_a_part_they_already_hold() -> None:
@@ -207,6 +221,9 @@ def test_edgar_debt_totals_never_add_a_part_they_already_hold() -> None:
              "ShortTermBorrowings": 40.0, "DebtCurrent": 145.0, "FinanceLeaseLiabilityNoncurrent": 20.0, "FinanceLeaseLiabilityCurrent": 5.0}
     row = _debt_row({**facts, "LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities": 1100.0}, including)
     assert (row["ib_debt"], row["_status"]) == (1115.0, "derived")  # 1100 - 25 finance leases + 40 short-term borrowings
+    small = _debt_row({"LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities": 10.0, "FinanceLeaseLiabilityNoncurrent": 20.0,
+                       "FinanceLeaseLiabilityCurrent": 5.0}, including)
+    assert small["ib_debt"] == 10.0  # leases above the total are not inside it: debt never goes negative
     long_term = {**CONFIG, "sec_edgar_concepts": {**CONFIG["sec_edgar_concepts"], "debt_parts": parts, "debt_total": ["LongTermDebt"]}}
     row = _debt_row({**facts, "LongTermDebt": 1050.0}, long_term)
     assert row["ib_debt"] == 1090.0  # LongTermDebt excludes leases; only the short-term borrowings are added

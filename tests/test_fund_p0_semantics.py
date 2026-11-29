@@ -319,6 +319,27 @@ def test_parent_income_from_net_income_loss_survives_nci_but_consolidated_ratios
         assert "non-controlling interests" in str(evidence.metrics[metric].reason)
 
 
+MIXED_SCOPE_METRICS = ("net_margin", "accruals", "piotroski_f", "beneish_m", "ffo", "ffo_yield", "rote", "fcf_conversion")
+PARENT_SCOPE_METRICS = ("net_income", "pe", "earnings_yield", "roe", "net_income_cagr")
+
+
+def test_under_nci_parent_income_feeds_only_parent_scope_metrics() -> None:
+    lines = {"total_liabilities": 150.0, "current_assets": 120.0, "current_liabilities": 60.0, "receivables": 30.0,
+             "ppe_net": 90.0, "sga": 10.0, "share_issuance": 0.0, "goodwill": 20.0, "intangibles_ex_goodwill": 5.0,
+             "gain_on_property_sales": 1.0, "real_estate_impairment": 0.5}
+
+    def evidence(nci: float):
+        periods = [_period(year, minority_interest=nci, total_assets=150.0 + 100.0 + year + nci, **lines) for year in range(2021, 2026)]
+        return build_stock_evidence("T", periods, DECISION, MarketInputs(price=50.0, price_currency="EUR", price_date=date(2026, 10, 11)), None, CONFIG).metrics
+
+    without, with_nci = evidence(0.0), evidence(20.0)
+    assert all(without[key].status != sm.UNAVAILABLE for key in MIXED_SCOPE_METRICS), {k: without[k].reason for k in MIXED_SCOPE_METRICS}
+    for key in MIXED_SCOPE_METRICS:
+        assert with_nci[key].status == sm.UNAVAILABLE and with_nci[key].value is None, key
+    for key in PARENT_SCOPE_METRICS:
+        assert with_nci[key].value == pytest.approx(without[key].value), key
+
+
 def _quarter_payload(q1_concept: str) -> dict[str, object]:
     return _sec_payload(facts={
         q1_concept: {"units": {"USD": [_fact("2025-01-01", "2025-03-31", 10.0, "2025-05-01")]}},

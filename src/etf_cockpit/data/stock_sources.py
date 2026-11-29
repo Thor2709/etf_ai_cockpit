@@ -477,6 +477,7 @@ _DEBT_PART_FINANCE_LEASE = {
     "LongTermDebtAndCapitalLeaseObligationsCurrent": "FinanceLeaseLiabilityCurrent",
     "DebtCurrent": "FinanceLeaseLiabilityCurrent",
 }
+_LEASE_DEBT_TAGS = {*_DEBT_PART_COVERS, "LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities"}
 _REQUIRED_DEBT_LEGS = (
     {"LongTermDebtNoncurrent", "LongTermDebtAndCapitalLeaseObligations"},
     {"LongTermDebtCurrent", "LongTermDebtAndCapitalLeaseObligationsCurrent", "DebtCurrent"},
@@ -533,8 +534,8 @@ def parse_edgar_companyfacts(payload: Mapping[str, Any], config: Mapping[str, An
     # original value on a row because the storage contract has one known_at.
     max_lag = int((config.get("sec_edgar_rules", {}) or {}).get("max_original_filing_lag_days", 120))
     filing_ends: dict[tuple[str, str], str] = {}
-    # A filing's end comes from the existing concepts only, so a line-item tag never moves it.
-    for concept_name in {name for key, names in concepts.items() if key not in LINE_ITEM_FIELDS for name in names}:
+    # A filing's end comes from the existing concepts only, so a line-item or lease-inclusive debt tag never moves it.
+    for concept_name in {name for key, names in concepts.items() if key not in LINE_ITEM_FIELDS for name in names} - _LEASE_DEBT_TAGS:
         for unit, facts in (gaap.get(concept_name, {}).get("units", {}) or {}).items():
             if unit == "shares" or "/" in unit:
                 continue
@@ -847,8 +848,9 @@ def parse_edgar_companyfacts(payload: Mapping[str, Any], config: Mapping[str, An
             comprehensive = debt_name in ("DebtAndCapitalLeaseObligations", "LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities")
             summed = bool(extras)
             debt_value = debt[0] + sum(item[0] for _, item in extras)
-            if comprehensive and lease_currency == debt[2]:
-                finance_leases = [item for name, item in lease_found if "FinanceLease" in name]
+            finance_leases = [item for name, item in lease_found if "FinanceLease" in name]
+            # leases above the total are not inside it: they are never taken out, so debt never goes negative
+            if comprehensive and lease_currency == debt[2] and sum(item[0] for item in finance_leases) <= debt[0]:
                 debt_value -= sum(item[0] for item in finance_leases)
                 summed = summed or bool(finance_leases)
             if len({item[2] for item in debt_items}) != 1 or (comprehensive and lease_found and lease_currency != debt[2]):
@@ -862,25 +864,27 @@ def parse_edgar_companyfacts(payload: Mapping[str, Any], config: Mapping[str, An
         else:
             parts = {name: item for name, series in debt_parts.items() if (item := pick(series)) is not None}
             if parts:
-                # A reported broader part replaces the narrower parts it holds; the finance leases inside a
-                # debt-and-lease part are taken out, as they are counted once, in lease_liabilities. A broader part
-                # below the sum of those parts does not hold them all (filers differ), so the parts are used instead.
-                def held(name: str) -> list[str]:
-                    inside = [part for part in _DEBT_PART_COVERS.get(name, ()) if part in parts]
-                    return [part for part in inside if not any(part in _DEBT_PART_COVERS.get(other, ()) for other in inside)]
-                broad = [name for name in parts if held(name) and parts[name][0] >= sum(parts[part][0] for part in held(name))]
-                used = {name: item for name, item in parts.items()
-                        if (name in broad or not held(name)) and not any(name in _DEBT_PART_COVERS[other] for other in broad)}
                 leases = dict(lease_found)
-                embedded = [leases[lease] for lease in {_DEBT_PART_FINANCE_LEASE.get(name) for name in used} if lease in leases]
-                if len({item[2] for item in [*used.values(), *embedded]}) == 1:
-                    entry["ib_debt"] = sum(item[0] for item in used.values()) - sum(item[0] for item in embedded)
+                inside = {name: leases[lease] for name in parts if (lease := _DEBT_PART_FINANCE_LEASE.get(name)) in leases}
+                # One currency across every reported part and lease before any comparison. A reported broader part
+                # replaces the narrower parts it holds; the finance leases inside a debt-and-lease part are taken out,
+                # as they are counted once, in lease_liabilities. A broader part below the sum of those parts (or a
+                # lease above its part) does not hold them (filers differ), so it is not used that way.
+                def held(name: str) -> list[str]:
+                    covered = [part for part in _DEBT_PART_COVERS.get(name, ()) if part in parts]
+                    return [part for part in covered if not any(part in _DEBT_PART_COVERS.get(other, ()) for other in covered)]
+                if len({item[2] for item in [*parts.values(), *inside.values()]}) == 1:
+                    broad = [name for name in parts if held(name) and parts[name][0] >= sum(parts[part][0] for part in held(name))]
+                    used = {name: item for name, item in parts.items()
+                            if (name in broad or not held(name)) and not any(name in _DEBT_PART_COVERS[other] for other in broad)}
+                    embedded = {_DEBT_PART_FINANCE_LEASE[name]: inside[name] for name in used if name in inside and inside[name][0] <= used[name][0]}
+                    entry["ib_debt"] = sum(item[0] for item in used.values()) - sum(item[0] for item in embedded.values())
                     entry["ib_debt_currency"] = next(iter(used.values()))[2]
                     # A non-current and a current long-term leg are required. companyfacts cannot tell "none" from
                     # "not reported" for an absent leg, so an absent required leg is never counted as 0:
                     # the sum is partial. ShortTermBorrowings / CommercialPaper are optional supplements.
                     legs = [leg & set(debt_parts) for leg in _REQUIRED_DEBT_LEGS]
-                    statuses[(end, ptype)]["ib_debt"] = "partial" if any(leg and not leg & set(parts) for leg in legs) else "derived"
+                    statuses[(end, ptype)]["ib_debt"] = "partial" if any(leg and not leg & set(used) for leg in legs) else "derived"
                 else:
                     entry["ib_debt_currency"] = "currency_mismatch"
                 entry["_filed"].extend(item[1] for item in parts.values())
