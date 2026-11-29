@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 from dataclasses import asdict, is_dataclass, replace
 from datetime import date, datetime, time, timezone
 import hashlib
@@ -40,7 +41,11 @@ from etf_cockpit.core.paths import (
     ROOT,
     STATEMENT_FACTS_PATH,
 )
-from etf_cockpit.data.classification import read_instrument_context
+from etf_cockpit.data.classification import (
+    ClassificationStore,
+    classification_store_exists,
+    read_instrument_context,
+)
 from etf_cockpit.data.etf_economics import (
     calculate_etf_economics,
     load_etf_economics_records,
@@ -235,50 +240,58 @@ def _compose_universe(
             target[evidence.instrument_id] = evidence
     prepared: list[dict[str, object]] = []
     failures: list[Mapping[str, object]] = []
-    for identity in identities:
-        instrument = str(_member(identity, "id", "")).strip()
-        if not instrument or instrument not in enabled:
-            continue
+    with ExitStack() as stack:
+        store = None  # one store open and schema check for the whole universe, not one per instrument
         try:
-            context = read_instrument_context(
-                ROOT,
-                instrument,
-                effective_at=decision,
-                decision_time=decision,
-            )
-            configured_type = str(_member(identity, "instrument_type", "ETF"))
-            instrument_type = str(context.instrument_type or configured_type)
-            if instrument_type.casefold() in {"stock", "equity", "equity_certificate"}:
-                prepared.append(
-                    _prepare_stock_candidate(instrument, context, decision, signal_by_id.get(instrument))
+            if classification_store_exists(ROOT):
+                store = stack.enter_context(ClassificationStore(ROOT))
+        except Exception:
+            pass  # each instrument's own read below then fails and is recorded, as before
+        for identity in identities:
+            instrument = str(_member(identity, "id", "")).strip()
+            if not instrument or instrument not in enabled:
+                continue
+            try:
+                context = read_instrument_context(
+                    ROOT,
+                    instrument,
+                    effective_at=decision,
+                    decision_time=decision,
+                    store=store,
                 )
-            else:
-                prepared.append(
-                    _prepare_etf_candidate(
-                        instrument,
-                        context,
-                        decision,
-                        economics_records,
-                        signal_by_id.get(instrument),
-                        liquidity_report=liquidity_reports.get(instrument),
-                        liquidity_known_at=_time_text(decision),
-                        latest_features=_latest_feature_row(latest_features, instrument),
-                        fund_total_return=fund_returns or None,
-                        benchmark_total_return=benchmark_returns or None,
-                        expected_index_return=(expected_index_returns or {}).get(instrument),
-                        structural_drag=(structural_drags or {}).get(instrument),
-                        session_calendar=resolve_session_calendar(_member(identity, "exchange")),
+                configured_type = str(_member(identity, "instrument_type", "ETF"))
+                instrument_type = str(context.instrument_type or configured_type)
+                if instrument_type.casefold() in {"stock", "equity", "equity_certificate"}:
+                    prepared.append(
+                        _prepare_stock_candidate(instrument, context, decision, signal_by_id.get(instrument))
                     )
+                else:
+                    prepared.append(
+                        _prepare_etf_candidate(
+                            instrument,
+                            context,
+                            decision,
+                            economics_records,
+                            signal_by_id.get(instrument),
+                            liquidity_report=liquidity_reports.get(instrument),
+                            liquidity_known_at=_time_text(decision),
+                            latest_features=_latest_feature_row(latest_features, instrument),
+                            fund_total_return=fund_returns or None,
+                            benchmark_total_return=benchmark_returns or None,
+                            expected_index_return=(expected_index_returns or {}).get(instrument),
+                            structural_drag=(structural_drags or {}).get(instrument),
+                            session_calendar=resolve_session_calendar(_member(identity, "exchange")),
+                        )
+                    )
+            except Exception as exc:
+                failures.append(
+                    {
+                        "instrument": instrument,
+                        "asset_type": str(_member(identity, "instrument_type", "ETF")),
+                        "peer_id": "unavailable",
+                        "failure_reason": f"COMPOSER_INPUTS_FAILED:{type(exc).__name__}",
+                    }
                 )
-        except Exception as exc:
-            failures.append(
-                {
-                    "instrument": instrument,
-                    "asset_type": str(_member(identity, "instrument_type", "ETF")),
-                    "peer_id": "unavailable",
-                    "failure_reason": f"COMPOSER_INPUTS_FAILED:{type(exc).__name__}",
-                }
-            )
 
     stock_observations = _observations(prepared, "stock_metrics", decision)
     vehicle_observations = _observations(prepared, "vehicle_metrics", decision)
