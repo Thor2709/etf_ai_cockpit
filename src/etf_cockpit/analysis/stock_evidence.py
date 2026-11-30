@@ -238,6 +238,14 @@ def _from(key: str, base: Metric, **context: object) -> Metric:
     return sm.with_context(base, key=key, label=label, unit=unit, **context)
 
 
+def _without_nci_income(period: Period) -> Period:
+    if (period.values.get("minority_interest") or 0.0) == 0.0 or "net_income_parent" not in period.values:
+        return period
+    dropped = ("net_income_parent", "__currency_net_income_parent", "__known_at_net_income_parent")
+    return replace(period, values={k: v for k, v in period.values.items() if k not in dropped},
+                   value_status={k: v for k, v in period.value_status.items() if k != "net_income_parent"})
+
+
 class _Builder:
     """One evidence build; helpers close over the known periods and the decision time."""
 
@@ -268,7 +276,10 @@ class _Builder:
         self.peer_values = peer_values or {}
         self.cohort_values = cohort_values  # level -> metric -> {peer id: value}, narrowest level first; None = legacy ladder
         self.no_data_reason = no_data_reason
-        self.known = sm.known_periods(self.all_periods, decision_time)
+        # B105-N001: under nonzero NCI, parent-only income is never combined with consolidated figures. Every metric
+        # reads ``known``, without that income; only net income, P/E, ROE and net-income growth read the full list.
+        self.known_with_parent_income = sm.known_periods(self.all_periods, decision_time)
+        self.known = [_without_nci_income(period) for period in self.known_with_parent_income]
         reporting = config.get("reporting", {}) if isinstance(config.get("reporting"), Mapping) else {}
         self.minor = reporting.get("minor_currency_units", {}) or {}  # type: ignore[union-attr]
         self.span = tuple(reporting.get("ttm_span_days", (240, 300)))  # type: ignore[union-attr]
@@ -286,8 +297,8 @@ class _Builder:
 
     # ----- windows ---------------------------------------------------------------------
 
-    def window(self, *fields: str) -> sm.Window | None:
-        window = sm.flow_window(self.known, fields, span_days=self.span)  # type: ignore[arg-type]
+    def window(self, *fields: str, parent: bool = False) -> sm.Window | None:
+        window = sm.flow_window(self.known_with_parent_income if parent else self.known, fields, span_days=self.span)  # type: ignore[arg-type]
         if window is None:
             return None
         currencies = {
@@ -302,11 +313,12 @@ class _Builder:
     def _flow(self, window: sm.Window | None, name: str) -> float | None:
         return None if window is None else sm.window_sum(window, name)
 
-    def _no_window(self, what: str, fields: Sequence[str] = ()) -> str:
-        if not self.known:
+    def _no_window(self, what: str, fields: Sequence[str] = (), parent: bool = False) -> str:
+        known = self.known_with_parent_income if parent else self.known
+        if not known:
             return self.no_data_reason or NO_PERIODS_REASON
         currencies: set[str] = set()
-        for period in self.known:
+        for period in known:
             for name in fields:
                 if not period.has(name):
                     continue
@@ -316,20 +328,20 @@ class _Builder:
                 currencies.add(currency)
         if len(currencies) > 1:
             return "currency_mismatch between reported fields"
-        blocked = self._state_blocked(fields)
+        blocked = self._state_blocked(fields, known)
         if blocked is not None:
             return blocked
-        missing = [name for name in fields if not any(p.has(name) for p in self.known)]
+        missing = [name for name in fields if not any(p.has(name) for p in known)]
         if missing:
-            if "capex" in fields and any(period.has("capex_extra") for period in self.known):
+            if "capex" in fields and any(period.has("capex_extra") for period in known):
                 return "capex total is partial: intangible capex is reported but PP&E capex is unavailable"
             if "net_income_parent" in fields and any(
-                period.values.get("minority_interest", 0.0) > 0 for period in self.known
+                period.values.get("minority_interest", 0.0) > 0 for period in known
             ):
                 return "parent-attributable net income is unavailable; non-controlling interests are reported and consolidated income cannot be used"
             return "not reported by the source: " + ", ".join(name.replace("_", " ") for name in missing)
-        quarters = sum(1 for p in self.known if p.period_type == "Q" and p.has(*fields))
-        years = sum(1 for p in self.known if p.period_type == "FY" and p.has(*fields))
+        quarters = sum(1 for p in known if p.period_type == "Q" and p.has(*fields))
+        years = sum(1 for p in known if p.period_type == "FY" and p.has(*fields))
         return (
             f"needs 4 consecutive quarters or one fiscal year with {what}; "
             f"{quarters} quarters (not consecutive or fewer than 4) and {years} fiscal years carry them"
@@ -366,9 +378,15 @@ class _Builder:
 
     def shares(self) -> tuple[float | None, str | None, str | None]:
         market = self.market
-        provider_ok = bool(market.shares_fallback and market.shares_fallback_known_at and market.shares_fallback_known_at <= self.decision_time)
+        snapshot_known = bool(market.shares_fallback_known_at and market.shares_fallback_known_at <= self.decision_time)
+        provider_ok = bool(market.shares_fallback and snapshot_known)
         balance = sm.latest_reported_shares(self.all_periods, self.decision_time)
         if balance is not None:
+            if snapshot_known and not market.shares_fallback and market.market_cap_provider is None:
+                # fail closed: an unchecked count (split, share class, ADR) can inflate every yield built on market cap
+                self.share_count_reason = "no provider share count or market cap is known, so the filed shares cannot be cross-checked"
+                self.notes.append(self.share_count_reason + "; market capitalization is unavailable.")
+                return None, None, None
             filed = balance.values["shares_outstanding"]
             tolerance = float(self.valuation.get("share_count_tolerance", 0.25))
             if provider_ok and market.shares_fallback and not (1 / (1 + tolerance) <= filed / market.shares_fallback <= 1 + tolerance):
@@ -407,7 +425,7 @@ class _Builder:
             components = self.components()
             return self._finish(components, reason)
         # flow and balance metrics depend only on the known versions and the config: one build per version set
-        key = tuple(map(id, self.known))
+        key = tuple(map(id, self.known_with_parent_income))
         blocks = None if self.blocks is None else self.blocks.get(key)
         if blocks is None:
             self.flow_metrics()
@@ -457,9 +475,9 @@ class _Builder:
             ("ebit", "ebit", "EBIT"),
             ("net_income", "net_income_parent", "net income to parent"),
         ):
-            window = self.window(item)
+            window = self.window(item, parent=True)
             if window is None:
-                self.metrics[key] = _missing(key, self._no_window(label, (item,)))
+                self.metrics[key] = _missing(key, self._no_window(label, (item,), parent=True))
                 continue
             self.metrics[key] = _metric(key, value=sm.window_sum(window, item), status=sm.OK, formula=f"{label}, {window.basis} window", **self._ctx(window))
         self.metrics["fcf"], fcf_window = self._fcf()
@@ -475,9 +493,9 @@ class _Builder:
         return _metric("fcf", value=value, status=sm.OK, formula=f"cash from operations - capex (PP&E and intangibles); {sm.FCF_PROXY_LABEL}, a screening proxy not owner earnings", **self._ctx(window)), window
 
     def roe_roic(self) -> None:
-        window = self.window("net_income_parent")
+        window = self.window("net_income_parent", parent=True)
         if window is None:
-            self.metrics["roe"] = _missing("roe", self._no_window("net income to parent", ("net_income_parent",)))
+            self.metrics["roe"] = _missing("roe", self._no_window("net income to parent", ("net_income_parent",), parent=True))
         else:
             close = sm.balance_near(self.known, window.end, ["equity_parent"], tolerance_days=45)
             opening = sm.opening_balance(self.known, window.end, ["equity_parent"])
@@ -629,11 +647,11 @@ class _Builder:
         ]
         return max(candidates, key=lambda other: other.period_end).values["cash"] if candidates else None
 
-    def _state_blocked(self, fields: Sequence[str]) -> str | None:
+    def _state_blocked(self, fields: Sequence[str], known: Sequence[Period] | None = None) -> str | None:
         """Reason when the newest evidence for a field is in a non-usable state (stale, invalid, partial, conflicted...)."""
 
         for name in fields:
-            blocked = [p for p in self.known if p.blocked_state(name)]
+            blocked = [p for p in (self.known if known is None else known) if p.blocked_state(name)]
             if not blocked:
                 continue
             latest = max(blocked, key=lambda p: (p.period_end, p.period_type == "FY"))
@@ -663,7 +681,7 @@ class _Builder:
 
     def growth(self) -> None:
         years = int((self.config.get("growth", {}) or {}).get("years", 3))  # type: ignore[union-attr]
-        annual = sorted((p for p in self.known if p.period_type == "FY"), key=lambda item: item.period_end)
+        annual = sorted((p for p in self.known_with_parent_income if p.period_type == "FY"), key=lambda item: item.period_end)
         for key, name in (("revenue_cagr", "revenue"), ("net_income_cagr", "net_income_parent")):
             label = METRIC_LABELS[key][0]
             series = [p for p in annual if p.has(name)]
@@ -855,7 +873,7 @@ class _Builder:
             self.metrics["ev"] = _missing("ev", ev_reason, "market cap + net debt + minority interest")
         else:
             self.metrics["ev"] = _metric("ev", value=ev, status=sm.OK, currency=self.reporting_currency, formula="market cap + net debt + minority interest", basis="spot", as_of=net.as_of, source=f"market cap + {net.source}")
-        ni_window = self.window("net_income_parent")
+        ni_window = self.window("net_income_parent", parent=True)
         ebit_window = self.window("ebit")
         revenue_window = self.window("revenue")
         self.multiple("pe", mcap, ni_window, "net_income_parent", "market cap / net income to parent", "net income to parent")
@@ -902,7 +920,7 @@ class _Builder:
 
     def multiple(self, key: str, numerator: float | None, window: sm.Window | None, item: str, formula: str, denominator_name: str) -> None:
         if window is None:
-            self.metrics[key] = _missing(key, self._no_window(denominator_name, (item,)), formula)
+            self.metrics[key] = _missing(key, self._no_window(denominator_name, (item,), parent=key == "pe"), formula)
             return
         if window.currency != self.reporting_currency:
             self.metrics[key] = _missing(key, "currency_mismatch between statements and market cap", formula)
@@ -1340,7 +1358,7 @@ class _Builder:
         """Fiscal years known at the decision time that carry every statement field behind ``metric_key`` (at least 1: a TTM window is one year)."""
 
         fields = SHRINK_FIELDS[metric_key]
-        years = {p.period_end for p in self.known if p.period_type == "FY" and (
+        years = {p.period_end for p in self.known_with_parent_income if p.period_type == "FY" and (
             p.has(*fields) or (metric_key == "roic" and p.has(*fields[:-1], "cash") and not p.has_numeric("cash_sti") and not p.blocked_state("cash_sti"))
         )}
         return max(1, len(years))

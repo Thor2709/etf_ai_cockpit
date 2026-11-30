@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from copy import deepcopy
 from datetime import date, datetime, timezone
 from types import SimpleNamespace
@@ -10,7 +11,7 @@ import pandas as pd
 import pytest
 
 from etf_cockpit.analysis import stock_metrics as sm
-from etf_cockpit.analysis.stock_evidence import MarketInputs, build_stock_evidence
+from etf_cockpit.analysis.stock_evidence import MarketInputs, _Builder, build_stock_evidence
 from etf_cockpit.data import stock_fundamentals as store
 from etf_cockpit.data import stock_sources as sources
 from etf_cockpit.data.capital_efficiency import capital_efficiency_analysis
@@ -231,12 +232,8 @@ def test_share_count_disagreement_requires_reconciliation(snapshot_shares: float
     assert evidence.metrics["pe"].status == sm.UNAVAILABLE
 
 
-@pytest.mark.parametrize("income_concepts", [["NetIncomeLoss"], ["NetIncomeLoss", "OtherConcept"], ["OtherConcept", "NetIncomeLoss"], ["OtherConcept"], ["NetIncomeLossAvailableToCommonStockholdersBasic", "NetIncomeLoss"]])
-def test_unattributed_consolidated_income_is_unavailable_when_nci_exists(income_concepts: list[str]) -> None:
-    """P1-06, B102-N003 and B105-N001: consolidated earnings never stand in for parent income."""
-    config = deepcopy(CONFIG)
-    config["sec_edgar_concepts"]["net_income_parent"] = income_concepts
-    payload = _sec_payload(
+def _nci_payload() -> dict[str, object]:
+    return _sec_payload(
         facts={
             "OperatingIncomeLoss": {"units": {"USD": [_fact("2025-01-01", "2025-12-31", 20.0, "2026-02-10")]}},
             "IncomeTaxExpenseBenefit": {"units": {"USD": [_fact("2025-01-01", "2025-12-31", 5.0, "2026-02-10")]}},
@@ -253,6 +250,15 @@ def test_unattributed_consolidated_income_is_unavailable_when_nci_exists(income_
             "MinorityInterest": {"units": {"USD": [_fact(None, "2025-12-31", 20.0, "2026-02-10")]}},
         }
     )
+
+
+# NetIncomeLoss is "attributable to the parent" by its us-gaap definition, so it is not in this list (see the next test).
+@pytest.mark.parametrize("income_concepts", [["ProfitLoss"], ["OtherConcept", "NetIncomeLoss"], ["OtherConcept"], ["NetIncomeLossAvailableToCommonStockholdersBasic", "NetIncomeLoss"]])
+def test_unattributed_consolidated_income_is_unavailable_when_nci_exists(income_concepts: list[str]) -> None:
+    """P1-06, B102-N003 and B105-N001: consolidated earnings never stand in for parent income."""
+    config = deepcopy(CONFIG)
+    config["sec_edgar_concepts"]["net_income_parent"] = income_concepts
+    payload = _nci_payload()
     selected = income_concepts[0]
     if selected != "NetIncomeLoss":
         payload["facts"]["us-gaap"][selected] = payload["facts"]["us-gaap"]["NetIncomeLoss"]
@@ -293,6 +299,104 @@ def test_unattributed_consolidated_income_is_unavailable_when_nci_exists(income_
     for metric in ("net_income", "pe", "fcf_conversion", "roic"):
         assert current.metrics[metric].status == sm.UNAVAILABLE
         assert current.metrics[metric].value is None
+
+
+def test_parent_income_from_net_income_loss_survives_nci_but_consolidated_ratios_stay_unavailable() -> None:
+    row = next(r for r in sources.parse_edgar_companyfacts(_nci_payload(), CONFIG, source_ref="test") if r["period_type"] == "FY")
+
+    assert row["net_income_parent"] == 100.0 and row["minority_interest"] == 20.0
+    assert json.loads(row["value_status"])["net_income_parent"] == "observed"
+    shares = {"period_end": row["period_end"], "period_type": "SHARES", "currency": "", "known_at": row["known_at"],
+              "available_at": row["known_at"], "source": "sec_dei", "shares_outstanding": 10.0}
+    periods = store.periods_for("T", pd.DataFrame([{**item, "instrument_id": "T"} for item in (row, shares)]), ["sec_edgar"])
+    market = MarketInputs(price=50.0, price_currency="USD", shares_fallback=10.0, shares_fallback_known_at=datetime(2026, 2, 10, tzinfo=UTC))
+    evidence = build_stock_evidence("T", periods, DECISION, market, None, CONFIG)
+    assert evidence.metrics["net_income"].value == 100.0
+    assert evidence.metrics["pe"].value == 5.0
+    # B105-N001: free cash flow and NOPAT are consolidated, the income and equity parent-only
+    for metric in ("fcf_conversion", "roic"):
+        assert evidence.metrics[metric].status == sm.UNAVAILABLE
+        assert "non-controlling interests" in str(evidence.metrics[metric].reason)
+
+
+MIXED_SCOPE_METRICS = ("net_margin", "accruals", "piotroski_f", "beneish_m", "ffo", "ffo_yield", "rote", "fcf_conversion")
+PARENT_SCOPE_METRICS = ("net_income", "pe", "earnings_yield", "roe", "net_income_cagr")
+
+
+def test_under_nci_parent_income_feeds_only_parent_scope_metrics() -> None:
+    lines = {"total_liabilities": 150.0, "current_assets": 120.0, "current_liabilities": 60.0, "receivables": 30.0,
+             "ppe_net": 90.0, "sga": 10.0, "share_issuance": 0.0, "goodwill": 20.0, "intangibles_ex_goodwill": 5.0,
+             "gain_on_property_sales": 1.0, "real_estate_impairment": 0.5}
+
+    def evidence(nci: float):
+        periods = [_period(year, minority_interest=nci, total_assets=150.0 + 100.0 + year + nci, **lines) for year in range(2021, 2026)]
+        return build_stock_evidence("T", periods, DECISION, MarketInputs(price=50.0, price_currency="EUR", price_date=date(2026, 10, 11)), None, CONFIG).metrics
+
+    without, with_nci = evidence(0.0), evidence(20.0)
+    assert all(without[key].status != sm.UNAVAILABLE for key in MIXED_SCOPE_METRICS), {k: without[k].reason for k in MIXED_SCOPE_METRICS}
+    for key in MIXED_SCOPE_METRICS:
+        assert with_nci[key].status == sm.UNAVAILABLE and with_nci[key].value is None, key
+    for key in PARENT_SCOPE_METRICS:
+        assert with_nci[key].value == pytest.approx(without[key].value), key
+
+
+def test_under_nci_roe_keeps_its_observation_count_for_shrinkage() -> None:
+    def observations(nci: float) -> int:
+        periods = [_period(year, minority_interest=nci) for year in range(2021, 2026)]
+        return _Builder("T", periods, DECISION, MarketInputs(), None, CONFIG, None, None)._observations("roe")
+
+    assert observations(20.0) == observations(0.0) == 5
+
+
+def test_under_nci_a_parent_scope_reason_names_the_real_cause() -> None:
+    def reasons(nci: float) -> dict[str, str | None]:
+        periods = [sm.Period(date(2025, month, 28), "Q", datetime(2025, month + 1, 20, tzinfo=UTC), "EUR", "sec_edgar",
+                             {"net_income_parent": 3.0, "equity_parent": 100.0, "minority_interest": nci}) for month in (3, 6)]
+        metrics = build_stock_evidence("T", periods, DECISION, MarketInputs(price=50.0, price_currency="EUR", price_date=date(2026, 10, 11)), None, CONFIG).metrics
+        return {key: metrics[key].reason for key in ("net_income", "pe", "roe")}
+
+    assert reasons(20.0) == reasons(0.0)
+    assert "consecutive quarters" in str(reasons(20.0)["net_income"])
+
+
+def _quarter_payload(q1_concept: str) -> dict[str, object]:
+    return _sec_payload(facts={
+        q1_concept: {"units": {"USD": [_fact("2025-01-01", "2025-03-31", 10.0, "2025-05-01")]}},
+        "NetIncomeLoss": {"units": {"USD": [*([_fact("2025-01-01", "2025-03-31", 10.0, "2025-05-01")] if q1_concept == "NetIncomeLoss" else []),
+                                            _fact("2025-01-01", "2025-06-30", 25.0, "2025-08-01")]}},
+        "MinorityInterest": {"units": {"USD": [_fact(None, "2025-06-30", 5.0, "2025-08-01")]}},
+    })
+
+
+def test_derived_quarter_keeps_parent_income_only_when_every_operand_is_net_income_loss() -> None:
+    config = deepcopy(CONFIG)
+    config["sec_edgar_concepts"]["net_income_parent"] = ["NetIncomeLoss", "ProfitLoss"]
+    q2 = next(r for r in sources.parse_edgar_companyfacts(_quarter_payload("NetIncomeLoss"), config, source_ref="t") if r["period_end"] == "2025-06-30")
+    assert q2["net_income_parent"] == 15.0 and json.loads(q2["value_status"])["net_income_parent"] == "derived"
+    kept = store.periods_for("T", pd.DataFrame([{**q2, "instrument_id": "T"}]), ["sec_edgar"])[-1]
+    assert kept.values["net_income_parent"] == 15.0
+    mixed = next(r for r in sources.parse_edgar_companyfacts(_quarter_payload("ProfitLoss"), config, source_ref="t") if r["period_end"] == "2025-06-30")
+    assert "net_income_parent" not in mixed  # H1 NetIncomeLoss minus a consolidated ProfitLoss Q1
+
+
+def _filing_rows(ib_debt: float, status: str) -> list[dict[str, object]]:
+    return [{"period_end": f"{2016 + i // 4}-{3 * (i % 4) + 1:02d}-28", "period_type": "Q", "fiscal_year": 2016 + i // 4, "currency": "USD",
+             "source": "sec_edgar", "source_ref": "t", "known_at": f"{2016 + i // 4}-{3 * (i % 4) + 2:02d}-20", "revenue": 10.0 + i,
+             "ib_debt": ib_debt, "ib_debt_currency": "USD", "value_status": status, "period_days": 90, "reporting_standard": "us-gaap",
+             "consolidation_scope": "consolidated", "share_class": "all_classes"} for i in range(40)]
+
+
+def test_a_reparse_at_the_same_filing_date_wins_and_a_second_refresh_appends_nothing() -> None:
+    stored, _ = store.append_period_rows(pd.DataFrame(columns=store.PERIOD_COLUMNS), "T", _filing_rows(0.0, json.dumps({"ib_debt": "partial"})))
+    corrected = _filing_rows(80.0, json.dumps({"ib_debt": "derived"}))
+    stored, added = store.append_period_rows(stored, "T", corrected)
+    assert added == 40  # same known_at (filing date): the corrected parse is a new version, no PIT rule moves
+
+    latest = store.periods_for("T", stored, ["sec_edgar"])
+    assert {period.values.get("ib_debt") for period in latest} == {80.0}
+    assert all(period.value_status.get("ib_debt") == "derived" for period in latest)
+    assert store.append_period_rows(stored, "T", corrected)[1] == 0
+    assert store.append_period_rows_batch(stored, "T", corrected) == []
 
 
 def test_yahoo_acquisition_cannot_be_used_for_a_pre_acquisition_decision() -> None:
