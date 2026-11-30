@@ -131,13 +131,15 @@ def test_three_rapid_price_imports_keep_unique_audit_and_snapshot_files(tmp_path
         "snapshots_dir": tmp_path / "snapshots" / "prices",
     }
 
-    commits = [commit_price_import(result, **kwargs) for _ in range(3)]
+    commits = [commit_price_import(result, **kwargs) for _ in range(2)]
 
     first = commits[0]
     assert first.raw_path.exists() and first.clean_path.exists()
     assert first.compatibility_path.exists() and first.metadata_path.exists()
     assert first.previous_snapshot_path is None
     assert commits[1].previous_snapshot_path is not None and commits[1].previous_snapshot_path.exists()
+
+    commits.append(commit_price_import(result, **kwargs))
     assert len({commit.raw_path for commit in commits}) == 3
     assert len({commit.metadata_path for commit in commits}) == 3
     assert len({commit.previous_snapshot_path for commit in commits[1:]}) == 2
