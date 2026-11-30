@@ -230,7 +230,7 @@ def test_refresh_wires_source_chain_and_keeps_price_publication(monkeypatch):
     provider = _provider()
     provider.fetch_prices = lambda *_: prices
     monkeypatch.setattr(service.YFinanceProvider, "from_config", lambda _: provider)
-    monkeypatch.setattr(service, "_quarantine_invalid_ohlc", lambda result: (result, None))
+    monkeypatch.setattr(service, "_quarantine_invalid_ohlc", lambda result, **_kwargs: (result, None))
     monkeypatch.setattr(service, "validate_prices", lambda *_args, **_kw: SimpleNamespace(issues=[]))
     monkeypatch.setattr(service, "commit_price_import", lambda _: SimpleNamespace(rows=1, clean_path="fixture", previous_snapshot_path=None))
     commits = []
