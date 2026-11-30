@@ -1,11 +1,16 @@
 from __future__ import annotations
 
+import contextlib
 import copy
 from dataclasses import replace
 from datetime import date
 import json
+import os
+import pickle
+import time
 from types import SimpleNamespace
 
+import conftest
 import numpy as np
 import pandas as pd
 import pytest
@@ -52,9 +57,45 @@ def _snapshot_template(synthetic_sample_opt_in_module):
     _SNAPSHOT_TEMPLATE = None
 
 
+def _share_template_backtest(snapshot) -> None:
+    """The xdist workers of one run share the template backtest (1-2 min cold): the first one computes it, the others
+    load its pickle instead of computing it again."""
+
+    run_uid = os.environ.get("PYTEST_XDIST_TESTRUNUID")
+    if not run_uid or object.__getattribute__(snapshot, "backtest") is not None:
+        return
+    shared = conftest._SYSTEM_TEMP / "etf_ai_cockpit_task19_backtest"
+    shared.mkdir(exist_ok=True)
+    result, claim = shared / f"{run_uid}.pickle", shared / f"{run_uid}.claim"
+    try:
+        descriptor = os.open(claim, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        # Wait while the builder lives; if it died or failed (pid 0), this worker computes its own report.
+        while not result.exists() and conftest._pid_alive(int(claim.read_text(encoding="ascii") or os.getpid())):
+            time.sleep(1)
+        if result.exists():
+            snapshot.backtest = pickle.loads(result.read_bytes())
+        return
+    os.write(descriptor, str(os.getpid()).encode("ascii"))
+    os.close(descriptor)
+    for stale in shared.iterdir():  # left by runs of earlier days
+        with contextlib.suppress(OSError):
+            if time.time() - stale.stat().st_mtime > 86400:
+                stale.unlink()
+    try:
+        payload = pickle.dumps(snapshot.ensure_backtest())
+    except BaseException:
+        claim.write_text("0", encoding="ascii")
+        raise
+    partial = result.with_suffix(".partial")
+    partial.write_bytes(payload)
+    os.replace(partial, result)
+
+
 def _snapshot_copy():
     assert _SNAPSHOT_TEMPLATE is not None
     snapshot = _SNAPSHOT_TEMPLATE
+    _share_template_backtest(snapshot)
     return replace(
         snapshot,
         config=copy.deepcopy(snapshot.config),
