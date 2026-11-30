@@ -1087,6 +1087,22 @@ def monitor_champion_rank(
     }
 
 
+def _spearman(left: pd.Series, right: pd.Series) -> float:
+    """``left.corr(right, method="spearman")`` for two columns of one frame, without pandas' ``scipy.stats`` import.
+
+    As scipy's ``spearmanr``: the Pearson correlation of average ranks on the rows where both values are present;
+    NaN below two such rows or when one side is constant.
+    """
+
+    a = left.to_numpy(dtype=float, na_value=np.nan)
+    b = right.to_numpy(dtype=float, na_value=np.nan)
+    both = ~(np.isnan(a) | np.isnan(b))
+    a, b = a[both], b[both]
+    if len(a) < 2 or (a == a[0]).all() or (b == b[0]).all():
+        return math.nan
+    return float(np.corrcoef(pd.Series(a).rank().to_numpy(), pd.Series(b).rank().to_numpy())[1, 0])
+
+
 def _rank_metrics(rows: pd.DataFrame, ranker: str, policy: RankValidationPolicy) -> dict[str, object]:
     if rows.empty or not {"decision_time", "ranker", "score", "net_return"}.issubset(rows.columns):
         return {"status": "unavailable", "reason": "rank/return panel is incomplete"}
@@ -1110,7 +1126,7 @@ def _rank_metrics(rows: pd.DataFrame, ranker: str, policy: RankValidationPolicy)
         bottom = ordered.tail(min(policy.bottom_n, len(ordered)))
         top_mean = float(top["net_return"].mean())
         bottom_mean = float(bottom["net_return"].mean())
-        ic = valid["score"].corr(valid["net_return"], method="spearman")
+        ic = _spearman(valid["score"], valid["net_return"])
         if not _finite(ic):
             continue
         entry: dict[str, object] = {
@@ -1218,7 +1234,7 @@ def _neutral_metrics(rows: pd.DataFrame, group_column: str, policy: RankValidati
         if len(valid) < policy.minimum_universe_support:
             continue
         valid["neutral_score"] = valid["score"] - valid.groupby(group_column)["score"].transform("mean")
-        ic = valid["neutral_score"].corr(valid["net_return"], method="spearman")
+        ic = _spearman(valid["neutral_score"], valid["net_return"])
         if not _finite(ic):
             continue
         group_spreads = []
