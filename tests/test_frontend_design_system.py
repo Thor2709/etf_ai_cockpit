@@ -132,7 +132,7 @@ def test_evidence_mode_is_presentation_only_and_validated() -> None:
         state.set_evidence_mode("execute")
 
 
-@pytest.mark.parametrize("width", [640, 759, 760, 900, 1100, 1200])
+@pytest.mark.parametrize("width", [1099, 1100])  # the shell's only width breakpoint
 def test_shell_has_grouped_navigation_and_evidence_mode_at_responsive_widths(width: int) -> None:
     snapshot = _snapshot_copy()
     state = AppState(snapshot=snapshot, selected_etf=snapshot.config.ui.default_etf)
