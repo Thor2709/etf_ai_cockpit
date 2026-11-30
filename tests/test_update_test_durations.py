@@ -100,6 +100,23 @@ def test_serial_reports_alone_with_a_parallel_phase_complete_the_file_totals(tmp
     assert payload["serial_files"] == {"tests/test_p.py": 4.0}
 
 
+def test_reports_of_two_runs_keep_the_slower_run_instead_of_the_sum(tmp_path) -> None:
+    reports = []
+    for run, seconds in (("run_a", "2.0"), ("run_b", "3.0")):  # gh run download --dir <run>: one directory per run
+        shard = tmp_path / run / "release-gate-linux-s1"
+        body = f'<testcase classname="tests.test_p" name="s" time="{seconds}" />'
+        _write(shard / "junit-full.xml", body)
+        _write(shard / "junit-serial.xml", body)
+        reports += [str(shard / "junit-full.xml"), str(shard / "junit-serial.xml")]
+    output = tmp_path / "out.json"
+
+    assert main(["--output", str(output), *reports]) == 0
+
+    payload = json.loads(output.read_text(encoding="utf-8"))
+    assert payload["files"] == {"tests/test_p.py": 3.0}
+    assert payload["serial_files"] == {"tests/test_p.py": 3.0}
+
+
 def test_an_empty_serial_phase_report_is_accepted(tmp_path) -> None:
     _write(tmp_path / "linux" / "junit-parallel.xml", '<testcase classname="tests.test_p" name="a" time="2.0" />')
     _write(tmp_path / "linux" / "junit-serial.xml", "")

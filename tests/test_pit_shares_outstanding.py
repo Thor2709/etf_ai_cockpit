@@ -180,3 +180,15 @@ def test_provider_market_cap_and_share_snapshot_cross_checks_still_block() -> No
     assert sm.price_shares_consistency(50.0, 10.0, 500.0) == (True, None)
     assert sm.price_shares_consistency(50.0, 10.0, 5000.0)[0] is False
     assert sm.price_shares_consistency(50.0, 10.0, None) == (None, None)
+
+
+def test_a_provider_snapshot_without_a_share_count_blocks_market_cap() -> None:
+    shares = _periods(sec_edgar_provider.parse_reported_shares(_payload([_sec_entry(10.0, "2026-02-10")]), source_ref="test"))
+    config = store.load_stock_config()
+    blank = MarketInputs(price=50.0, price_currency="USD", price_date=date(2026, 3, 31), shares_fallback_known_at=_time("2026-02-10"))
+    ev = build_stock_evidence("T", [_statement(), *shares], _time("2026-03-31"), blank, None, config)
+    assert ev.metrics["market_cap"].status == sm.UNAVAILABLE and ev.metrics["earnings_yield"].value is None
+    assert "cross-check" in ev.metrics["market_cap"].reason
+    assert ev.components["stock_value"].score_10 is None
+    never_fetched = replace(blank, shares_fallback_known_at=None)  # history before any snapshot: unchanged
+    assert build_stock_evidence("T", [_statement(), *shares], _time("2026-03-31"), never_fetched, None, config).metrics["market_cap"].value == 500.0
