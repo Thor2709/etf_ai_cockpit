@@ -144,7 +144,7 @@ def test_reverse_valuation_is_unavailable_until_cost_of_equity_is_configured() -
     ev = _evidence()
     assert ev.metrics["implied_growth_pe"].status == sm.UNAVAILABLE and "cost of equity" in ev.metrics["implied_growth_pe"].reason
     configured = {**CONFIG, "valuation": {**CONFIG["valuation"], "cost_of_equity": 0.09, "terminal_growth": 0.02}}
-    ev = build_stock_evidence("T", [_period(y) for y in (2022, 2023, 2024, 2025)], DECISION, _market(), None, configured)
+    ev = build_stock_evidence("T", [_period(y, minority_interest=0.0) for y in (2022, 2023, 2024, 2025)], DECISION, _market(), None, configured)  # payout needs NCI-free income
     pe, payout = ev.metrics["pe"].value, 30.0 / (100.0 * 1.1**3)
     # trailing P/E Gordon contract (#940 B106-N003, flagged for Opus): g = (r * P/E - payout) / (P/E + payout)
     assert ev.metrics["implied_growth_pe"].value == pytest.approx((0.09 * pe - payout) / (pe + payout))
