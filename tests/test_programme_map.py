@@ -615,32 +615,11 @@ def test_programme_map_rejects_missing_programme_status() -> None:
         build_programme_map(_registry(record, decision))
 
 
-@pytest.mark.parametrize("field", ["phase", "priority"])
-def test_programme_map_rejects_missing_roadmap_status_fields(field: str) -> None:
-    record = _record(
-        blocking_dependencies=[], required_inputs=[], downstream_issues=[], related_issues=[]
-    )
-    decision = {
-        "issue_id": "ISSUE-0015",
-        "ready": True,
-        "reason_codes": ["READY_NO_BLOCKING_DEPENDENCIES"],
-        "edges": [],
-        "required_inputs": [],
-        "activation_ready": True,
-        "activation_reason_codes": ["ACTIVATION_READY_NO_DEPENDENCIES"],
-        "activation_edges": [],
-        "execution_allowed": False,
-    }
-    registry = _registry(record, decision)
-    registry["records"][0].pop(field)
-
-    with pytest.raises(ValueError, match=field):
-        build_programme_map(registry)
-
-
 @pytest.mark.parametrize(
     "field",
     [
+        "phase",
+        "priority",
         "classification",
         "owner",
         "provenance",
