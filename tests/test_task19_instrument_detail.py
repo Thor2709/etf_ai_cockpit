@@ -70,8 +70,16 @@ def _share_template_backtest(snapshot) -> None:
     try:
         descriptor = os.open(claim, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
     except FileExistsError:
-        # Wait while the builder lives; if it died or failed (pid 0), this worker computes its own report.
-        while not result.exists() and conftest._pid_alive(int(claim.read_text(encoding="ascii") or os.getpid())):
+        # Wait while the builder lives, at most 15 min; if it died, failed (pid 0) or is too slow, this worker computes
+        # its own report.
+        deadline = time.monotonic() + 900
+        while not result.exists() and time.monotonic() < deadline:
+            try:
+                builder = int(claim.read_text(encoding="ascii") or os.getpid())
+            except (OSError, ValueError):
+                builder = os.getpid()
+            if not conftest._pid_alive(builder):
+                break
             time.sleep(1)
         if result.exists():
             snapshot.backtest = pickle.loads(result.read_bytes())
@@ -82,14 +90,13 @@ def _share_template_backtest(snapshot) -> None:
         with contextlib.suppress(OSError):
             if time.time() - stale.stat().st_mtime > 86400:
                 stale.unlink()
+    partial = result.with_suffix(".partial")
     try:
-        payload = pickle.dumps(snapshot.ensure_backtest())
+        partial.write_bytes(pickle.dumps(snapshot.ensure_backtest()))
+        os.replace(partial, result)
     except BaseException:
         claim.write_text("0", encoding="ascii")
         raise
-    partial = result.with_suffix(".partial")
-    partial.write_bytes(payload)
-    os.replace(partial, result)
 
 
 def _snapshot_copy():
