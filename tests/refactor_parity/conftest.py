@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import tempfile
+import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -17,12 +18,42 @@ import pytest
 from refactor_parity._harness import CAPTURE_TIMEOUT_SECONDS, build_capture_root, remove_capture_root, run_capture
 
 
-def _capture(now_offset_days: int) -> Iterator[dict[str, object]]:
+def _claim(claim: Path) -> bool:
+    try:
+        descriptor = os.open(claim, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        return False
+    os.write(descriptor, str(os.getpid()).encode("ascii"))
+    os.close(descriptor)
+    return True
+
+
+def _publish(result: Path | None, payload: dict[str, object]) -> None:
+    if result is not None:
+        partial = result.with_suffix(".partial")
+        partial.write_text(json.dumps(payload), encoding="utf-8")
+        os.replace(partial, result)
+
+
+def _build(work: Path, now_offset_days: int, result: Path | None) -> dict[str, object]:
+    """Run one capture in ``work``/root and publish it (or its error) to ``result``."""
+
+    try:
+        build_capture_root(work / "root")
+        payload = run_capture(work / "root", work / "capture.json", now_offset_days=now_offset_days)
+    except BaseException as exc:
+        _publish(result, {"capture_error": f"{type(exc).__name__}: {exc}"})
+        raise
+    _publish(result, payload)
+    return payload
+
+
+def _capture(now_offset_days: int, other_needed: bool) -> Iterator[dict[str, object]]:
     # The root holds junctions/symlinks back into the checkout, so it lives in the REAL system temp (captured by
     # tests/conftest.py before it redirects TEMP into the checkout), never inside the checkout.
     base = Path(os.environ.get("ETF_COCKPIT_TEST_SYSTEM_TEMP") or tempfile.gettempdir()) / "etf_ai_cockpit_parity"
     base.mkdir(parents=True, exist_ok=True)
-    result = None
+    result = other_result = None
     run_uid = os.environ.get("PYTEST_XDIST_TESTRUNUID")
     if run_uid:
         # xdist gives every worker its own session fixtures. The workers of one run share one capture: the worker
@@ -31,9 +62,7 @@ def _capture(now_offset_days: int) -> Iterator[dict[str, object]]:
         shared.mkdir(exist_ok=True)
         result = shared / f"capture_{now_offset_days}.json"
         claim = shared / f"capture_{now_offset_days}.claim"
-        try:
-            descriptor = os.open(claim, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        except FileExistsError:
+        if not _claim(claim):
             deadline = time.monotonic() + CAPTURE_TIMEOUT_SECONDS + 300
             while not result.exists():
                 builder = claim.read_text(encoding="ascii")  # empty until the builder has written its pid
@@ -45,44 +74,53 @@ def _capture(now_offset_days: int) -> Iterator[dict[str, object]]:
                 raise AssertionError(f"shared capture failed in another worker: {payload['capture_error']}")
             yield payload
             return
-        os.write(descriptor, str(os.getpid()).encode("ascii"))
-        os.close(descriptor)
         for stale in base.glob("shared_*"):  # left by runs of earlier days
             with contextlib.suppress(OSError):
                 if time.time() - stale.stat().st_mtime > 86400:
                     shutil.rmtree(stale, ignore_errors=True)
+        offset = _OTHER_OFFSET[now_offset_days]
+        if other_needed and _claim(shared / f"capture_{offset}.claim"):
+            other_result = shared / f"capture_{offset}.json"
 
-    def publish(payload: dict[str, object]) -> None:
-        if result is not None:
-            partial = result.with_suffix(".partial")
-            partial.write_text(json.dumps(payload), encoding="utf-8")
-            os.replace(partial, result)
+    works = [Path(tempfile.mkdtemp(prefix="run_", dir=base))]
+    other = None
+    if other_result is not None:
+        # One worker runs the parity files: build the other capture at the same time; its fixture waits for it.
+        works.append(Path(tempfile.mkdtemp(prefix="run_", dir=base)))
 
-    work = Path(tempfile.mkdtemp(prefix="run_", dir=base))
-    root = work / "root"
+        def build_other() -> None:
+            with contextlib.suppress(Exception):  # _build published the error for the waiting fixture
+                _build(works[1], offset, other_result)
+
+        other = threading.Thread(target=build_other)
+        other.start()
     try:
-        try:
-            build_capture_root(root)
-            payload = run_capture(root, work / "capture.json", now_offset_days=now_offset_days)
-        except BaseException as exc:
-            publish({"capture_error": f"{type(exc).__name__}: {exc}"})
-            raise
-        publish(payload)
-        yield payload
+        yield _build(works[0], now_offset_days, result)
     finally:
-        remove_capture_root(root)  # unlinks the junctions first: never follows a link into the checkout
-        shutil.rmtree(work, ignore_errors=True)
+        if other is not None:
+            other.join()
+        # Only at session end: the write guard of a running test reads a removed junction as a checkout write.
+        for work in works:
+            remove_capture_root(work / "root")  # unlinks the junctions first: never follows a link into the checkout
+            shutil.rmtree(work, ignore_errors=True)
+
+
+_OTHER_OFFSET = {0: 400, 400: 0}
+
+
+def _needed(request: pytest.FixtureRequest, fixture: str) -> bool:
+    return any(fixture in getattr(item, "fixturenames", ()) for item in request.session.items)
 
 
 @pytest.fixture(scope="session")
-def pipeline_capture() -> Iterator[dict[str, object]]:
+def pipeline_capture(request: pytest.FixtureRequest) -> Iterator[dict[str, object]]:
     """Sections captured with the frozen clock (today 2026-09-30, now 2026-09-30T12:00Z)."""
 
-    yield from _capture(0)
+    yield from _capture(0, _needed(request, "shifted_pipeline_capture"))
 
 
 @pytest.fixture(scope="session")
-def shifted_pipeline_capture() -> Iterator[dict[str, object]]:
+def shifted_pipeline_capture(request: pytest.FixtureRequest) -> Iterator[dict[str, object]]:
     """Same pipeline with the frozen ``now`` moved +400 days and +7 hours (wall-clock independence check)."""
 
-    yield from _capture(400)
+    yield from _capture(400, _needed(request, "pipeline_capture"))

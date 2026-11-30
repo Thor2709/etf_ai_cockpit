@@ -16,7 +16,6 @@ DatasetKind = Literal["prices", "etf_factsheet", "etf_holdings", "manual_news", 
 
 
 _DIGEST_CHUNK_ROWS = 500_000
-_CSV_SPECIAL = (",", '"', "\n", "\r")
 
 
 def sha256_dataframe(frame: pd.DataFrame) -> str:
@@ -25,8 +24,9 @@ def sha256_dataframe(frame: pd.DataFrame) -> str:
     The same bytes, made in row chunks by the ``etf_kernels.csv_rows`` kernel. float64 and int64 cells are formatted
     there (``repr``/``str``). Datetime-like, other integer, bool and all-str or all-date object columns run ``str``
     once per distinct value over the whole column (a datetime's text depends on all its values, e.g. dates only);
-    other columns run ``astype(str)`` per chunk. A chunk with an empty value or one that needs CSV quoting is
-    written by ``to_csv``.
+    other columns run ``astype(str)`` per chunk, an object column once per distinct object. A text with ``,`` or
+    ``"`` goes to the kernel quoted as ``to_csv`` quotes it; a chunk with an empty text or a line break is written
+    by ``to_csv``.
     """
     if frame.empty:
         return hashlib.sha256(b"empty").hexdigest()
@@ -41,11 +41,10 @@ def sha256_dataframe(frame: pd.DataFrame) -> str:
     for start in range(0, len(frame), _DIGEST_CHUNK_ROWS):
         stop = start + _DIGEST_CHUNK_ROWS
         specs = [_chunk_spec(frame[name], whole.get(name), start, stop) for name in columns]
-        if any(spec[0] == "c" and spec[3][spec[1]].any() for spec in specs):  # a value is empty or needs quoting
+        if any(spec[0] == "c" and spec[4][spec[1]].any() for spec in specs):  # a text is empty or has a line break
             texts = [
-                whole[name][1][whole[name][0][start:stop]] if name in whole
-                else frame[name].iloc[start:stop].astype(str).to_numpy(object)
-                for name in columns
+                spec[3][spec[1]] if spec[0] == "c" else frame[name].iloc[start:stop].astype(str).to_numpy(object)
+                for name, spec in zip(columns, specs)
             ]
             digest.update(pd.DataFrame(dict(zip(columns, texts))).to_csv(index=False, header=False).encode("utf-8"))
         else:
@@ -62,22 +61,30 @@ def _whole_column(values: pd.Series) -> bool:
     return values.dtype == object and pd.api.types.infer_dtype(values, skipna=False) in ("string", "date")
 
 
-def _distinct_text(values: pd.Series) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Codes per row, ``astype(str)`` of the distinct values (run on the original typed values), and unsafe flags."""
-    codes, uniques = pd.factorize(values, use_na_sentinel=False)
+def _distinct_text(values: pd.Series, by_id: bool = False) -> tuple[np.ndarray, list, np.ndarray, np.ndarray]:
+    """Codes per row, kernel texts, ``astype(str)`` texts and unsafe flags of the distinct values (or objects).
+
+    ``astype(str)`` runs on the original typed values; it is per element for an object column, so one object has
+    one text. Unsafe texts are empty or have a line break.
+    """
+    keys = np.fromiter(map(id, values), np.uintp, len(values)) if by_id else values
+    codes, uniques = pd.factorize(keys, use_na_sentinel=False)
     first = np.empty(len(uniques), dtype=np.intp)
     first[codes[::-1]] = np.arange(len(codes) - 1, -1, -1)  # the first row of each distinct value
     texts = values.iloc[first].astype(str).to_numpy(object)
-    unsafe = np.fromiter((text == "" or any(char in text for char in _CSV_SPECIAL) for text in texts), bool, len(texts))
-    return codes.astype(np.int64, copy=False), texts, unsafe
+    quoted = ['"' + text.replace('"', '""') + '"' if "," in text or '"' in text else text for text in texts]
+    unsafe = np.fromiter((text == "" or "\n" in text or "\r" in text for text in texts), bool, len(texts))
+    return codes.astype(np.int64, copy=False), quoted, texts, unsafe
 
 
 def _chunk_spec(values: pd.Series, whole: tuple | None, start: int, stop: int) -> tuple:
-    """The kernel's column spec of rows ``start:stop``, with the unsafe flags of a text column."""
+    """The kernel's column spec of rows ``start:stop``; a text column adds its ``astype(str)`` texts and unsafe flags."""
     if values.dtype in (np.float64, np.int64):
         return ("f" if values.dtype == np.float64 else "i"), np.ascontiguousarray(values.to_numpy()[start:stop])
-    codes, texts, unsafe = whole or _distinct_text(values.iloc[start:stop].astype(str))
-    return "c", codes[start:stop] if whole else codes, texts.tolist(), unsafe
+    if whole:
+        return "c", whole[0][start:stop], *whole[1:]
+    chunk = values.iloc[start:stop]
+    return "c", *(_distinct_text(chunk, by_id=True) if chunk.dtype == object else _distinct_text(chunk.astype(str)))
 
 
 def price_staleness_status(age_trading_days: int) -> StalenessStatus:

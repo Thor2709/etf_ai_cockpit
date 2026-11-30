@@ -225,3 +225,26 @@ def test_resolved_calendar_applies_only_known_exceptional_closures(monkeypatch) 
         )
         gaps = [issue for issue in report.issues if issue.code == "missing_trading_days"]
         assert len(gaps) == expected_warnings
+
+
+def test_one_calendar_per_exchange_for_instruments_with_different_spans(monkeypatch) -> None:
+    from etf_cockpit.data import market_calendar
+
+    spans = {"NY-OLD": ("XNYS", "2012-01-03"), "NY-NEW": ("XNYS", "2019-01-02"),
+             "LDN-OLD": ("XLON", "2014-01-02"), "LDN-NEW": ("XLON", "2021-01-04")}
+    frames = []
+    for etf_id, (mic, start) in spans.items():
+        sessions = xcals.get_calendar(mic, start="2010-01-01").sessions_in_range(start, "2024-12-31")
+        frame = _prices(mic).drop(columns="calendar_identity").iloc[:1].reindex(range(len(sessions)), method="ffill")
+        frames.append(frame.assign(date=sessions, etf_id=etf_id))
+    market_calendar._exchange_calendar_or_error.cache_clear()
+    built = []
+    real = xcals.get_calendar
+    monkeypatch.setattr(market_calendar.xcals, "get_calendar", lambda name, **kwargs: built.append(name) or real(name, **kwargs))
+
+    report = validate_prices(
+        pd.concat(frames, ignore_index=True), min_history_days=1, calendar_resolver=lambda etf_id: spans[etf_id][0],
+    )
+
+    assert [issue for issue in report.issues if issue.code == "missing_trading_days"] == []
+    assert sorted(built) == ["XLON", "XNYS"]

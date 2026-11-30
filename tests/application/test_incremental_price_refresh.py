@@ -919,3 +919,37 @@ def test_changed_store_fetches_instead_of_committing_the_staged_batch(monkeypatc
     assert "Staged Yahoo Finance prices" not in message
     final = _stored(clean_path)
     assert final.loc[final.etf_id.eq("LIVE") & final.date.eq(_TODAY), "close"].tolist() == [104]
+
+
+def test_incremental_refresh_hashes_each_distinct_frame_once(monkeypatch, tmp_path):
+    """The nightly shape (quarantine, then a stale instrument kept): only the commit input and the stored frame are hashed."""
+    import json
+
+    from etf_cockpit.data import import_pipeline, price_quarantine, provenance
+
+    floor = years_before(_TODAY, 5)
+    shared = date(2026, 10, 30)
+    stored = pd.concat(
+        [_price_frame("LIVE", [_bar(floor), _bar(shared)]), _price_frame("DEAD", [_bar(floor), _bar(date(2026, 10, 19))])],
+        ignore_index=True,
+    )
+    window = _price_frame("LIVE", [_bar(shared), _bar(date(2026, 11, 5)), _bar(_TODAY)])
+    window.loc[1, "high"] = window.loc[1, "low"] - 1.0  # an impossible bar: quarantined
+    provider = _FakeProvider(("LIVE", "DEAD"), [_result(window)])
+    digests: list[str] = []
+    real = provenance.sha256_dataframe
+
+    def counted(frame):
+        digests.append(real(frame))
+        return digests[-1]
+
+    for module in (data_service, price_quarantine, import_pipeline, provenance):
+        monkeypatch.setattr(module, "sha256_dataframe", counted)
+
+    clean_path, message = _run_real_validation(provider, monkeypatch, tmp_path, stored)
+
+    assert "Quarantined 1 invalid OHLC rows" in message
+    assert "No new bar, stored history kept (stale): DEAD." in message
+    metadata = next((tmp_path / "data" / "snapshots" / "prices").glob("*_prices_metadata.json"))
+    assert len(digests) == len(set(digests)) == 2, digests
+    assert digests[-1] == json.loads(metadata.read_text(encoding="utf-8"))["checksum"]
