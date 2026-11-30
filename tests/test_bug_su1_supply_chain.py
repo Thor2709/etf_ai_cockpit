@@ -313,6 +313,7 @@ def test_missing_mandatory_check_fails_the_run_gate(tmp_path: Path, monkeypatch)
 
 def test_diagnostic_skip_flags_are_recorded_as_waived_mandatory_checks(tmp_path: Path, monkeypatch) -> None:
     _gate_fixture(tmp_path, monkeypatch, mandatory="mandatory: [full_tests, package_build, package_smoke, sbom, signature]\n")
+    monkeypatch.setattr(release_gate.platform, "python_version", lambda: "3.12.10")
 
     result = release_gate.run_gate(tmp_path, output_dir=tmp_path / "ev", skip_tests=True, skip_package=True, skip_smoke=True)
 
