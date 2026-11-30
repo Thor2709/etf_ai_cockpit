@@ -24,7 +24,9 @@ $principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" 
 function Register-Job([string]$Name, [string]$Kind, $Trigger, [int]$Hours) {
     if (Get-ScheduledTask -TaskName $Name -ErrorAction SilentlyContinue) { "exists $Name (skipped)"; return }
     $argument = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}" -Job {1} -Root "{2}" -Python "{3}"' -f $runner, $Kind, $Root, $Python
-    $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $argument
+    # A headless console has no window to close: under Windows Terminal (the Windows 11 default) -WindowStyle Hidden
+    # still shows one, and closing it kills the job. conhost always exits 0; the job's exit code is in its log end line.
+    $action = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument "--headless powershell.exe $argument"
     $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew -AllowStartIfOnBatteries `
         -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours $Hours)
     Register-ScheduledTask -TaskName $Name -Action $action -Trigger $Trigger -Settings $settings -Principal $principal | Out-Null
