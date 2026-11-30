@@ -98,20 +98,9 @@ def _snapshot_copy():
         benchmark_reference_portfolio_ids=copy.deepcopy(snapshot.benchmark_reference_portfolio_ids),
         vwce_anchor_evidence=copy.copy(snapshot.vwce_anchor_evidence),
         vwce_conversion_evidence=copy.deepcopy(snapshot.vwce_conversion_evidence),
-        backtest=replace(
-            snapshot.backtest,
-            results=snapshot.backtest.results.copy(deep=True),
-            equity_curves=snapshot.backtest.equity_curves.copy(deep=True),
-            trade_log=snapshot.backtest.trade_log.copy(deep=True),
-            signal_log=snapshot.backtest.signal_log.copy(deep=True),
-            quality_notes=(
-                None
-                if snapshot.backtest.quality_notes is None
-                else copy.deepcopy(snapshot.backtest.quality_notes)
-            ),
-            metadata=copy.deepcopy(snapshot.backtest.metadata),
-            quality_momentum_evidence=snapshot.backtest.quality_momentum_evidence.copy(deep=True),
-        ),
+        # No test here reads the backtest: the copy keeps it lazy (the loader is copied) instead of
+        # running the cold backtest (1.5-10 min) only to copy it.
+        backtest=None,
     )
 
 
