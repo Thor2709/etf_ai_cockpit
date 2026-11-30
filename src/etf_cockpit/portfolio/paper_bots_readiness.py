@@ -335,22 +335,19 @@ class _Context:
         self.price_dates: dict[str, np.ndarray] = {}
         self.first_stored_price: dict[str, date] = {}
         if {"etf_id", "date"}.issubset(inputs.prices.columns):
-            dated = inputs.prices.assign(date=pd.to_datetime(inputs.prices["date"], errors="coerce").dt.date).dropna(subset=["date"])
-            self.first_stored_price = dated.groupby("etf_id")["date"].min().to_dict()
-        # instrument -> (sorted unique dates, currencies quoted on each date): currency is resolved as of each decision date.
-        self.currency_rows: dict[str, tuple[np.ndarray, list[frozenset[str]]]] = {}
+            stamps = pd.to_datetime(inputs.prices["date"], errors="coerce")
+            self.first_stored_price = stamps.groupby(inputs.prices["etf_id"]).min().dropna().dt.date.to_dict()
+        # instrument -> (sorted unique dates, the currency quoted on each date or None on a conflict): currency is resolved as
+        # of each decision date.
+        self.currency_rows: dict[str, tuple[np.ndarray, np.ndarray]] = {}
         if self.prices_usable:
-            for instrument, group in self.usable.groupby("etf_id", sort=False):
-                self.price_dates[str(instrument)] = np.unique(np.array(group["date"].tolist(), dtype="datetime64[D]"))
+            days = np.array(self.prices["date"].tolist(), dtype="datetime64[D]")
+            usable = self.prices["__usable"].to_numpy()
+            self.price_dates = {key: dates for key, (dates, _) in _by_instrument(self.usable["etf_id"], days[usable]).items()}
             if "currency" in self.prices.columns:
-                quoted = self.prices.dropna(subset=["currency"])
-                for instrument, group in quoted.groupby("etf_id", sort=False):
-                    by_day: dict[Any, set[str]] = {}
-                    for day, value in zip(group["date"], group["currency"]):
-                        if str(value).strip():
-                            by_day.setdefault(day, set()).add(str(value).strip())
-                    ordered = sorted(by_day)
-                    self.currency_rows[str(instrument)] = (np.array(ordered, dtype="datetime64[D]"), [frozenset(by_day[day]) for day in ordered])
+                quoted = self.prices["currency"].notna().to_numpy()
+                currency = self.prices.loc[quoted, "currency"].astype(str).str.strip()
+                self.currency_rows = _by_instrument(self.prices.loc[quoted, "etf_id"], days[quoted], currency)
         self.weighted: dict[str, tuple[str, ...]] = {}
         self.weight_error: str | None = None
         try:
@@ -366,9 +363,7 @@ class _Context:
         if entry is None:
             return None
         position = int(np.searchsorted(entry[0], np.datetime64(day, "D"), side="right"))
-        if position == 0 or len(entry[1][position - 1]) != 1:
-            return None
-        return next(iter(entry[1][position - 1]))
+        return entry[1][position - 1] if position else None
 
     def schedule(self, start: date, end: date) -> list[date]:
         """Expected sessions in ``[start, end]``, independent of benchmark rows: a date quoted by a strict majority of the
@@ -396,6 +391,24 @@ def _clean_prices(prices: pd.DataFrame) -> pd.DataFrame:
     frame = frame.assign(date=pd.to_datetime(frame["date"], errors="coerce").dt.date).dropna(subset=["date"])
     frame = frame.assign(etf_id=frame["etf_id"].astype(str))
     return frame.reset_index(drop=True)
+
+
+def _by_instrument(ids: pd.Series, days: np.ndarray, values: pd.Series | None = None) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+    """Per instrument, in first-appearance order (as ``groupby(sort=False)``): its sorted unique ``days`` (datetime64[D]) and,
+    from ``values``, the one value on each day (``None`` where a day holds several). A blank value counts for that order only."""
+
+    codes, names = pd.factorize(ids)
+    keyed, labels = pd.factorize(values) if values is not None else (np.zeros(len(codes), dtype=np.intp), pd.Index([None]))
+    cells = pd.DataFrame({"code": codes, "day": days.view("int64"), "value": keyed})
+    if values is not None:
+        cells = cells.loc[values.ne("").to_numpy()]
+    cells = cells.drop_duplicates()
+    cells = cells.assign(value=np.where(cells.duplicated(["code", "day"], keep=False), -1, cells["value"]))  # -1: a conflict
+    cells = cells.drop_duplicates(["code", "day"]).sort_values(["code", "day"])
+    found = np.append(labels.to_numpy(dtype=object), None)[cells["value"].to_numpy()]
+    dated = cells["day"].to_numpy().view("datetime64[D]")
+    bounds = np.searchsorted(cells["code"].to_numpy(), np.arange(len(names) + 1))
+    return {str(name): (dated[lo:hi], found[lo:hi]) for name, lo, hi in zip(names, bounds[:-1], bounds[1:])}
 
 
 def _price_column(prices: pd.DataFrame) -> str | None:

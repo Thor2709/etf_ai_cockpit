@@ -31,8 +31,11 @@ def quarantine_invalid_adjusted_close(result: ProviderResult):
     return dataclasses.replace(result, data=clean), quarantined
 
 
-def quarantine_invalid_ohlc(result: ProviderResult):
-    """Split vendor rows with impossible OHLC values off the import; return (clean result, quarantined rows)."""
+def quarantine_invalid_ohlc(result: ProviderResult, *, rehash: bool = True):
+    """Split vendor rows with impossible OHLC values off the import; return (clean result, quarantined rows).
+
+    ``rehash=False`` keeps the incoming checksum, for a caller that hashes the frame it commits itself.
+    """
     frame = result.data
     needed = {"open", "high", "low", "close"}
     if frame is None or not needed.issubset(frame.columns):
@@ -44,5 +47,7 @@ def quarantine_invalid_ohlc(result: ProviderResult):
     quarantined["quarantine_reason"] = "invalid_ohlc"
     clean = frame.take(np.flatnonzero(~bad.to_numpy()))
     clean.index = pd.RangeIndex(len(clean))  # as reset_index(drop=True), without a second copy
-    metadata = dataclasses.replace(result.metadata, checksum=sha256_dataframe(clean)) if result.metadata else None
+    metadata = result.metadata
+    if metadata is not None and rehash:
+        metadata = dataclasses.replace(metadata, checksum=sha256_dataframe(clean))
     return dataclasses.replace(result, data=clean, metadata=metadata), quarantined

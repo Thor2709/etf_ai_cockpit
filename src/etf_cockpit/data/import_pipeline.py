@@ -64,7 +64,7 @@ def stamp_price_availability(stored: pd.DataFrame | None, incoming: pd.DataFrame
     ``known_at := ingested_at``; a bar with no stamps stays unstamped.
     """
 
-    now = pd.Timestamp(retrieved_at).tz_convert("UTC")
+    now = pd.Timestamp(retrieved_at).tz_convert("UTC").as_unit("ns")  # the stored stamps' unit: copies stay exact
     new = incoming.copy(deep=False)  # read only: a positional index without copying the data
     new.index = pd.RangeIndex(len(new))
     new_keys = _keys(new)
@@ -91,11 +91,12 @@ def stamp_price_availability(stored: pd.DataFrame | None, incoming: pd.DataFrame
         stamps["available_at"].iloc[rows[changed]] = now
         incoming_evidence = stamps["actions_evidenced"].to_numpy(copy=True)
         for name, values in kept_stamps.items():
-            stamps[name].iloc[rows[~changed]] = values.iloc[at[~changed]].to_numpy()
+            stamps[name].iloc[rows[~changed]] = values.array[at[~changed]]  # no Timestamp object per row
         stamps["actions_evidenced"] |= incoming_evidence  # the same bar with its actions from this fetch is evidenced
     out = incoming.copy(deep=False)  # the stamp columns are replaced, never written in place
     for name, values in stamps.items():
-        out[name] = values.to_numpy()
+        # An all-NaT (or empty) column keeps the dtype pandas inferred from objects before: no zone (object if empty).
+        out[name] = values.array if values.notna().any() else values.to_numpy()
     return out
 
 
