@@ -35,20 +35,15 @@ def _publish(result: Path | None, payload: dict[str, object]) -> None:
         os.replace(partial, result)
 
 
-def _build(base: Path, now_offset_days: int, result: Path | None) -> dict[str, object]:
-    """Run one capture in a private root and publish it (or its error) to ``result``; the root is removed."""
+def _build(work: Path, now_offset_days: int, result: Path | None) -> dict[str, object]:
+    """Run one capture in ``work``/root and publish it (or its error) to ``result``."""
 
-    work = Path(tempfile.mkdtemp(prefix="run_", dir=base))
-    root = work / "root"
     try:
-        build_capture_root(root)
-        payload = run_capture(root, work / "capture.json", now_offset_days=now_offset_days)
+        build_capture_root(work / "root")
+        payload = run_capture(work / "root", work / "capture.json", now_offset_days=now_offset_days)
     except BaseException as exc:
         _publish(result, {"capture_error": f"{type(exc).__name__}: {exc}"})
         raise
-    finally:
-        remove_capture_root(root)  # unlinks the junctions first: never follows a link into the checkout
-        shutil.rmtree(work, ignore_errors=True)
     _publish(result, payload)
     return payload
 
@@ -58,8 +53,7 @@ def _capture(now_offset_days: int, other_needed: bool) -> Iterator[dict[str, obj
     # tests/conftest.py before it redirects TEMP into the checkout), never inside the checkout.
     base = Path(os.environ.get("ETF_COCKPIT_TEST_SYSTEM_TEMP") or tempfile.gettempdir()) / "etf_ai_cockpit_parity"
     base.mkdir(parents=True, exist_ok=True)
-    result = None
-    other = None
+    result = other_result = None
     run_uid = os.environ.get("PYTEST_XDIST_TESTRUNUID")
     if run_uid:
         # xdist gives every worker its own session fixtures. The workers of one run share one capture: the worker
@@ -86,19 +80,29 @@ def _capture(now_offset_days: int, other_needed: bool) -> Iterator[dict[str, obj
                     shutil.rmtree(stale, ignore_errors=True)
         offset = _OTHER_OFFSET[now_offset_days]
         if other_needed and _claim(shared / f"capture_{offset}.claim"):
-            # One worker runs the parity files: build the other capture at the same time; its fixture waits for it.
-            def build_other() -> None:
-                with contextlib.suppress(Exception):  # _build published the error for the waiting fixture
-                    _build(base, offset, shared / f"capture_{offset}.json")
+            other_result = shared / f"capture_{offset}.json"
 
-            other = threading.Thread(target=build_other)
-            other.start()
+    works = [Path(tempfile.mkdtemp(prefix="run_", dir=base))]
+    other = None
+    if other_result is not None:
+        # One worker runs the parity files: build the other capture at the same time; its fixture waits for it.
+        works.append(Path(tempfile.mkdtemp(prefix="run_", dir=base)))
 
+        def build_other() -> None:
+            with contextlib.suppress(Exception):  # _build published the error for the waiting fixture
+                _build(works[1], offset, other_result)
+
+        other = threading.Thread(target=build_other)
+        other.start()
     try:
-        yield _build(base, now_offset_days, result)
+        yield _build(works[0], now_offset_days, result)
     finally:
         if other is not None:
-            other.join()  # its root is removed before the session ends
+            other.join()
+        # Only at session end: the write guard of a running test reads a removed junction as a checkout write.
+        for work in works:
+            remove_capture_root(work / "root")  # unlinks the junctions first: never follows a link into the checkout
+            shutil.rmtree(work, ignore_errors=True)
 
 
 _OTHER_OFFSET = {0: 400, 400: 0}
