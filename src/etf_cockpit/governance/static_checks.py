@@ -13,6 +13,7 @@ import ast
 import configparser
 import hashlib
 import json
+import os
 import re
 import tomllib
 from collections.abc import Iterator, Mapping, Sequence
@@ -276,19 +277,25 @@ def _is_env_file(path: Path) -> bool:
     return name in _ENV_FILE_NAMES or bool(re.search(r"(?:^|\.)env(?:\..*)?$", name))
 
 
+def _is_excluded_path(root: Path, path: Path) -> bool:
+    relative_parts = path.relative_to(root).parts
+    return (
+        any(part.lower() in _EXCLUDED_DIRECTORIES for part in relative_parts)
+        or (bool(relative_parts) and relative_parts[0].lower() in _EXCLUDED_ROOT_DIRECTORIES)
+        or _is_excluded_archive(root, path)
+    )
+
+
 def _iter_scannable_files(root: Path) -> Iterator[Path]:
     if not root.exists() or not root.is_dir():
         return
-    candidates = sorted(root.rglob("*"), key=lambda item: item.relative_to(root).as_posix().lower())
-    for path in candidates:
-        if not path.is_file():
-            continue
-        relative_parts = path.relative_to(root).parts
-        if (
-            any(part.lower() in _EXCLUDED_DIRECTORIES for part in relative_parts)
-            or (relative_parts and relative_parts[0].lower() in _EXCLUDED_ROOT_DIRECTORIES)
-            or _is_excluded_archive(root, path)
-        ):
+    found: list[Path] = []
+    for directory, names, files in os.walk(root):
+        base = Path(directory)
+        names[:] = [name for name in names if not _is_excluded_path(root, base / name)]  # every file below is excluded
+        found.extend(base / name for name in files)
+    for path in sorted(found, key=lambda item: item.relative_to(root).as_posix().lower()):
+        if not path.is_file() or _is_excluded_path(root, path):
             continue
         if _is_dependency_manifest(path) or _is_env_file(path) or path.suffix.lower() in _TEXT_SUFFIXES:
             yield path
@@ -533,29 +540,31 @@ def _scan_python(root: Path, path: Path, text: str) -> list[BoundaryViolation]:
     violations: list[BoundaryViolation] = []
     relative_path = _relative_path(root, path)
     safe_local_symbols = _SAFE_LOCAL_ORDER_SYMBOLS.get(relative_path, frozenset())
-    parents = {id(child): node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+    nodes = list(ast.walk(tree))
+    # only a safe local symbol reads its parent
+    parents = {id(child): node for node in nodes for child in ast.iter_child_nodes(node)} if safe_local_symbols else {}
     string_bindings: dict[str, tuple[str, ...]] = {}
     # Resolve only small literal expressions.  This catches an endpoint built
     # from ``base + path`` without evaluating imports, calls, or application
     # code.  A few passes cover assignments in either source order.
+    bindings = [node for node in nodes if isinstance(node, (ast.Assign, ast.AnnAssign))]
     for _ in range(4):
-        for binding in ast.walk(tree):
+        before = dict(string_bindings)
+        for binding in bindings:
             if isinstance(binding, ast.Assign):
                 targets: list[str] = []
                 for target in binding.targets:
                     targets.extend(_target_names(target))
-                value = binding.value
-            elif isinstance(binding, ast.AnnAssign):
-                targets = _target_names(binding.target)
-                value = binding.value
             else:
-                continue
-            literals = _resolved_strings(value, string_bindings)
+                targets = _target_names(binding.target)
+            literals = _resolved_strings(binding.value, string_bindings)
             if literals:
                 for target in targets:
                     string_bindings[target] = literals
+        if string_bindings == before:
+            break  # a pass from the same bindings gives the same bindings
     ui_path = "app" in {part.lower() for part in path.relative_to(root).parts} or path.stem.lower().endswith("ui") or "ui" in path.stem.lower()
-    for node in ast.walk(tree):
+    for node in nodes:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             symbol = _normalise_symbol(node.name)
             if symbol in _PROHIBITED_ORDER_SYMBOLS and (
