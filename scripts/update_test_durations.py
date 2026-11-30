@@ -71,8 +71,10 @@ def _duration(testcase: ET.Element, report: Path) -> Decimal:
 
 
 def build_duration_payload(reports: list[Path]) -> dict[str, object]:
-    """Sum testcase time per file within each platform, then keep the platform maximum.
+    """Sum testcase time per file within each platform of a run, then keep the maximum.
 
+    A run is the directory above a report's shard directory (``gh run download --dir <run>``), so
+    reports of several runs are not summed: the slowest platform and run counts, as for platforms.
     Reports named ``junit-serial.xml`` (the serial phase) also fill ``serial_files``.  A platform's
     file totals come from its complete/parallel reports; its serial reports are added to the totals
     only when it supplied no complete report (junit-full.xml already contains the serial phase).
@@ -81,17 +83,17 @@ def build_duration_payload(reports: list[Path]) -> dict[str, object]:
     if not reports:
         raise ValueError("At least one JUnit XML report is required")
 
-    totals_by_platform: defaultdict[str, defaultdict[str, Decimal]] = defaultdict(
+    totals_by_platform: defaultdict[tuple[str, Path], defaultdict[str, Decimal]] = defaultdict(
         lambda: defaultdict(Decimal)
     )
-    serial_by_platform: defaultdict[str, defaultdict[str, Decimal]] = defaultdict(
+    serial_by_platform: defaultdict[tuple[str, Path], defaultdict[str, Decimal]] = defaultdict(
         lambda: defaultdict(Decimal)
     )
-    complete_platforms: set[str] = set()
+    complete_platforms: set[tuple[str, Path]] = set()
     serial_seen = False
     any_testcases = False
     for report in reports:
-        platform = _platform(report)
+        platform = (_platform(report), report.absolute().parent.parent)
         name = report.name.lower()
         is_serial = name == _SERIAL_REPORT
         is_phase = is_serial or name == _PARALLEL_REPORT
@@ -132,7 +134,7 @@ def build_duration_payload(reports: list[Path]) -> dict[str, object]:
     return payload
 
 
-def _platform_maximum(totals_by_platform: defaultdict[str, defaultdict[str, Decimal]]) -> dict[str, float]:
+def _platform_maximum(totals_by_platform: defaultdict[tuple[str, Path], defaultdict[str, Decimal]]) -> dict[str, float]:
     maximum_by_file: dict[str, Decimal] = {}
     for platform_totals in totals_by_platform.values():
         for file_path, total in platform_totals.items():

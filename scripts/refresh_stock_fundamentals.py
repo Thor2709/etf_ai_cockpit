@@ -5,6 +5,7 @@ Read-only fetches; writes data/clean/stock_*.parquet under the chosen root. The 
 8-K, 10-K) is parked (OD-8: only the UI stock page reads it, so it shows "not refreshed"); SEC companyfacts still
 refresh in the fundamentals step.
 A full run (no --ids, no --sources) then refreshes the ETF reference data; its errors never change the exit code.
+Exit code 1 when too many fetches of one source failed: the rows are stored, but the weekly job does not mark the week done.
 """
 
 from __future__ import annotations
@@ -45,6 +46,8 @@ def main() -> int:
     print(f"rows added: {report.rows_added}; instruments without data: {len(report.failures)}")
     for key, reason in report.failures.items():
         print(f"  {key}: {reason}")
+    if report.heavy_failure:
+        print(f"refresh not complete, run it again: {report.heavy_failure}")
     if only is None and chain is None:
         try:
             from etf_cockpit.application.data_service import DataService
@@ -53,7 +56,7 @@ def main() -> int:
                 print(message)
         except Exception as exc:  # the stock refresh above already ran: keep its exit code
             print(f"ETF reference data refresh unavailable: {type(exc).__name__}: {exc}")
-    return 0
+    return 1 if report.heavy_failure else 0
 
 
 if __name__ == "__main__":

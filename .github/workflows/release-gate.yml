@@ -314,15 +314,12 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12.10"
-          cache: pip
-          cache-dependency-path: |
-            requirements-release.txt
-            requirements-release-parsers.txt
 
       - name: Install validation environment
         shell: bash
         run: |
-          python -m pip install --no-compile --requirement requirements-release.txt --requirement requirements-release-parsers.txt
+          python -m pip install uv==0.13.5
+          python -m uv pip install --system --requirement requirements-release.txt --requirement requirements-release-parsers.txt
 
       - name: Build compiled kernels
         if: needs.classifier.outputs.tier != 'E'
@@ -402,6 +399,7 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12.10"
+          # uv never reads pip's cache, but the pip that pip-audit runs in the scan step does.
           cache: pip
           cache-dependency-path: |
             requirements-release.txt
@@ -409,7 +407,8 @@ jobs:
 
       - name: Install release tools
         run: |
-          python -m pip install --no-compile --requirement requirements-release.txt --requirement requirements-release-parsers.txt
+          python -m pip install uv==0.13.5
+          python -m uv pip install --system --requirement requirements-release.txt --requirement requirements-release-parsers.txt
 
       - name: Run deterministic supply-chain scan
         run: python scripts/supply_chain_scan.py --root . --output artifacts/supply-chain/github-${{ github.sha }}
@@ -507,30 +506,6 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 50
     steps:
-      - name: Exclude CI work folders from Defender scanning (Windows trial)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        continue-on-error: true
-        run: |
-          try {
-            $rtp = 'unknown'
-            try {
-              $rtp = [string](Get-MpComputerStatus -ErrorAction Stop).RealTimeProtectionEnabled
-            } catch {
-              Write-Warning "Get-MpComputerStatus failed: $($_.Exception.Message)"
-            }
-            "RealTimeProtectionEnabled=$rtp"
-            "RealTimeProtectionEnabled=$rtp" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
-            if ($rtp -eq 'True') {
-              Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE, "$env:LOCALAPPDATA\pip\cache" -ErrorAction Stop
-              $count = @((Get-MpPreference -ErrorAction Stop).ExclusionPath).Count
-              "DefenderExclusionCount=$count"
-              "DefenderExclusionCount=$count" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
-            }
-          } catch {
-            Write-Warning "Defender exclusion trial skipped: $($_.Exception.Message)"
-          }
-
       - name: Check out source
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -585,20 +560,18 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12.10"
-          cache: pip
-          cache-dependency-path: |
-            requirements-release.txt
-            requirements-release-parsers.txt
 
       - name: Install pinned release environment
         shell: bash
         run: |
-          # One resolve with the pinned interpreter's own pip; bytecode compiles lazily on import.
+          # One uv resolve into the pinned interpreter. uv compiles no bytecode (Python compiles it on import),
+          # lists each installed name==version, and never reads pip's cache, so setup-python restores none.
           requirements=(--requirement requirements-release.txt --requirement requirements-release-parsers.txt)
           if [ "${{ matrix.platform }}" = linux ] && [ "${{ matrix.shard }}" != package ]; then
             requirements+=(--requirement requirements-quant.txt --requirement requirements-sec.txt)
           fi
-          python -m pip install --no-compile "${requirements[@]}"
+          python -m pip install uv==0.13.5
+          python -m uv pip install --system "${requirements[@]}"
 
       - name: Install compiled kernels of this run
         shell: bash
@@ -614,7 +587,7 @@ jobs:
               echo "Kernel wheel $KERNELS_ARTIFACT of run $GITHUB_RUN_ID is unavailable" >&2
               exit 1
             fi
-            sleep 10
+            sleep $(( SECONDS < 60 ? 2 : 15 ))
           done
           python -m pip install --no-index --find-links "$RUNNER_TEMP/kernels" etf-kernels
 
@@ -635,8 +608,6 @@ jobs:
 
       - name: Verify protected environment
         shell: bash
-        env:
-          ETF_COCKPIT_SETUP_PYTHON_CACHE_HIT: ${{ steps.setup-python.outputs.cache-hit }}
         run: python scripts/release_gate.py --root . --verify-environment
 
       - name: Run lint and typing gates
@@ -650,7 +621,6 @@ jobs:
         shell: bash
         env:
           ETF_COCKPIT_RELEASE_BUILD: "1"
-          ETF_COCKPIT_SETUP_PYTHON_CACHE_HIT: ${{ steps.setup-python.outputs.cache-hit }}
           ETF_COCKPIT_XDIST_MAX: "4"
           # File-level partition of the suite (tests/conftest.py); the shards run the tests, the package job the rest.
           ETF_COCKPIT_TEST_SHARD: "${{ matrix.shard }}/8"
@@ -725,15 +695,12 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12.10"
-          cache: pip
-          cache-dependency-path: |
-            requirements-release.txt
-            requirements-release-parsers.txt
 
       - name: Install pinned release environment
         shell: bash
         run: |
-          python -m pip install --no-compile --requirement requirements-release.txt --requirement requirements-release-parsers.txt --requirement requirements-quant.txt --requirement requirements-sec.txt
+          python -m pip install uv==0.13.5
+          python -m uv pip install --system --requirement requirements-release.txt --requirement requirements-release-parsers.txt --requirement requirements-quant.txt --requirement requirements-sec.txt
 
       - name: Build compiled kernels
         shell: bash

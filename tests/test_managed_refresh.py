@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -54,9 +55,9 @@ class Memory:
                 raise TimeoutError("response lost")
 
 
-@pytest.fixture
-def prepared(tmp_path: Path) -> dict[str, Any]:
-    root = tmp_path / "repo"
+@pytest.fixture(scope="module")
+def prepared_template(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
+    root = tmp_path_factory.mktemp("managed-refresh") / "repo"
     root.mkdir()
     git(root, "init", "-q")
     git(root, "config", "user.name", "Test")
@@ -125,6 +126,14 @@ def prepared(tmp_path: Path) -> dict[str, Any]:
     return dict(root=root, registry=registry, remote=remote, plan=plan, source=source,
                 head=head, authority=authorities[-1], binding=binding,
                 attestation=attestation, bootstrap=bootstrap, manifest=manifest)
+
+
+@pytest.fixture
+def prepared(prepared_template: dict[str, Any], tmp_path: Path) -> dict[str, Any]:
+    # Git spawns are slow on Windows: build the repository once per module, copy it per test.
+    root = tmp_path / "repo"
+    shutil.copytree(prepared_template["root"], root)
+    return {**copy.deepcopy(prepared_template), "root": root}
 
 
 def apply(data: dict[str, Any], memory: Memory) -> dict[str, Any]:

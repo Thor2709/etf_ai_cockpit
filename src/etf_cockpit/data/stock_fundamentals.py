@@ -18,7 +18,7 @@ import json
 import math
 import os
 import threading
-from collections import deque
+from collections import Counter, deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -73,6 +73,7 @@ class RefreshReport:
     per_instrument: dict[str, str] = field(default_factory=dict)  # id -> one-line outcome
     rows_added: int = 0
     failures: dict[str, str] = field(default_factory=dict)
+    heavy_failure: str = ""  # set when too many fetches of one source ended in an error: the run is not complete
 
 
 def store_paths(root: Path | None = None) -> dict[str, Path]:
@@ -195,7 +196,7 @@ def append_period_rows(existing: pd.DataFrame, instrument_id: str, rows: Iterabl
         return key
 
     mine = frame[frame["instrument_id"].astype(str) == instrument_id]
-    for _, row in mine.sort_values("known_at").iterrows():
+    for _, row in mine.sort_values("known_at", kind="mergesort").iterrows():
         latest[version_key(row)] = row
     for row in rows:
         key = version_key(row)
@@ -232,7 +233,7 @@ def append_period_rows_batch(
     as the original one-row-at-a-time path.
     """
     mine = existing.loc[existing["instrument_id"].astype(str) == instrument_id]
-    ordered = mine.sort_values("known_at").copy()
+    ordered = mine.sort_values("known_at", kind="mergesort").copy()
     ordered["__visible_at"] = ordered["known_at"].astype(str)
     ordered["__rank"] = range(len(ordered))
     visible = ordered.sort_values("__visible_at", kind="mergesort").to_dict("records")
@@ -409,7 +410,7 @@ def _merged_view(
         by_source.setdefault(str(row["source"]), []).append(row)
     chosen: list[dict[str, Any]] = []
     for source in sorted(by_source, key=lambda name: rank.get(name, len(rank))):
-        known = by_source[source]
+        known = by_source[source][::-1]  # at an equal known_at the later-appended row is the newer version (a re-parse)
         latest = max(known, key=lambda item: item["_known"])
         merged_source = dict(latest)
         # A sparse later statement row is not evidence that an earlier field was retracted: carry each
@@ -476,7 +477,12 @@ def _merged_view(
     # may restore income removed by a newer filing's ownership-scope guard.
     # The one exception is a source that verified the attribution itself and said so with an explicit
     # ``observed`` state on the field (ESEF: ProfitLossAttributableToOwnersOfParent is parent-only by definition).
-    verified_parent_income = field_sources.get("net_income_parent") == "esef" and field_status.get("net_income_parent") == "observed"
+    # SEC NetIncomeLoss is parent-only too; its state counts only when the income and the NCI come from one version,
+    # whose parse saw the NCI and checked every selected concept.
+    income_source, income_state = field_sources.get("net_income_parent"), field_status.get("net_income_parent")
+    verified_parent_income = (income_source == "esef" and income_state == "observed") or (
+        income_source == "sec_edgar" and income_state in ("observed", "derived")
+        and values.get("_net_income_parent_known_at") == values.get("_minority_interest_known_at"))
     blocked_parent_income = (values.get("minority_interest") or 0.0) > 0.0 and not verified_parent_income
     if blocked_parent_income:
         for name in ("net_income_parent", "_net_income_parent_currency", "_net_income_parent_known_at"):
@@ -561,18 +567,26 @@ def latest_snapshot(instrument_id: str, snapshots: pd.DataFrame, decision_time: 
     mine = snapshots[snapshots["instrument_id"].astype(str) == str(instrument_id)]
     if ok_only:
         mine = mine[mine["status"].astype(str) == "ok"]
-    best: int | None = None
-    best_time: datetime | None = None
+    # Only a Yahoo profile row has a quote currency. A filing row (SEC, ESEF) must not replace an older profile with
+    # blanks when the Yahoo fetch of the newer run failed. The returned row keeps its own known_at.
+    has_profile = mine["quote_currency"].notna().to_numpy()
+    eligible: list[tuple[bool, datetime, int]] = []  # profile rows first, then newest, then last stored
     for position, value in enumerate(mine["known_at"]):
         known = as_utc(value)
-        if known is None or known > decision_time:
-            continue
-        if best_time is None or known >= best_time:
-            best, best_time = position, known
-    if best is None:
+        if known is not None and known <= decision_time:
+            eligible.append((bool(has_profile[position]), known, position))
+    if not eligible:
         return None
-    row = next(mine.iloc[[best]].iterrows())[1]  # the values exactly as a row of iterrows gives them
-    return {k: (None if pd.isna(v) else v) for k, v in row.items()}
+    eligible.sort(reverse=True)
+    row = next(mine.iloc[[eligible[0][2]]].iterrows())[1]  # the values exactly as a row of iterrows gives them
+    result = {k: (None if pd.isna(v) else v) for k, v in row.items()}
+    # A partly failed Yahoo fetch can return a profile without its classification: keep the last known one. Dated
+    # market values (cap, shares, currency) are never carried from another row.
+    for name in ("sector", "industry", "country"):
+        if not result.get(name) and name in mine:
+            older = (mine[name].iloc[position] for _, _, position in eligible)
+            result[name] = next((item for item in older if pd.notna(item) and item), result.get(name))
+    return result
 
 
 def latest_analyst(instrument_id: str, periods: pd.DataFrame, decision_time: datetime) -> dict[str, Any] | None:
@@ -726,6 +740,8 @@ def refresh_stock_fundamentals(
         append(str(legacy.get("instrument_id") or ""), [migrated])
     fx = read_fx(root, include_canonical=False)
     report = RefreshReport()
+    fetched: Counter[str] = Counter()
+    errors: Counter[str] = Counter()
     snapshot_rows: list[dict[str, Any]] = []
     fx_rows: list[dict[str, Any]] = []
     fx_cache: dict[tuple[str, str], list[tuple[str, float]]] = {}
@@ -778,6 +794,8 @@ def refresh_stock_fundamentals(
                     cik = resolved
                     if lookup_note:
                         notes.append(lookup_note)
+                        fetched[source] += 1
+                        errors[source] += 1
                     if sec_job is None:
                         if "." not in target.yahoo_symbol:  # a non-US listing has no CIK: not a gap worth reporting
                             notes.append("SEC EDGAR skipped: " + ("no CIK resolved" if agent else "no SEC User-Agent configured (set ETF_COCKPIT_SEC_EDGAR_USER_AGENT)"))
@@ -791,6 +809,8 @@ def refresh_stock_fundamentals(
                     result = next(yahoo)
                 else:
                     continue
+                fetched[source] += 1
+                errors[source] += result.status == "error"  # not_found and no_statements are answers, a retry changes nothing
                 report.rows_added += append(target.instrument_id, result.rows)
                 if result.source == "yfinance":
                     analyst = {name: result.snapshot.get(name) for name in ANALYST_FIELDS}
@@ -832,6 +852,10 @@ def refresh_stock_fundamentals(
                 pool.shutdown(cancel_futures=True)
             finally:
                 sec_pool.shutdown()
+    limit = float((cfg.get("sources", {}) or {}).get("max_fetch_error_share", 0.10))
+    report.heavy_failure = "; ".join(
+        f"{source}: {errors[source]} of {count} fetches failed" for source, count in fetched.items() if errors[source] > limit * count
+    )
     periods = _concat([stored, pd.DataFrame(added_rows, columns=PERIOD_COLUMNS)], PERIOD_COLUMNS) if added_rows else stored
     _write(paths["periods"], periods)
     if snapshot_rows:

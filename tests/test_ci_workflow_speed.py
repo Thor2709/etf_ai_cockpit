@@ -50,25 +50,15 @@ def test_release_gate_steps_after_profile_are_unchanged() -> None:
     assert names[names.index("Configure isolated user profile") + 1 :] == STEPS_AFTER_PROFILE
 
 
-def test_defender_trial_is_first_windows_only_nonfatal_pwsh_step() -> None:
-    first = _jobs()["release-gate"]["steps"][0]
-    assert first["name"] == "Exclude CI work folders from Defender scanning (Windows trial)"
-    assert first["if"] == "runner.os == 'Windows'"
-    assert first["continue-on-error"] is True
-    assert first["shell"] == "pwsh"
+def test_release_gate_has_no_defender_trial_step() -> None:
+    # Real-time protection was off in 18 of 18 Windows jobs of two runs, so the trial never excluded anything.
+    assert not [name for name in _names(_jobs()["release-gate"]) if "Defender" in name]
 
 
-def test_defender_trial_script_excludes_exactly_the_four_folders() -> None:
-    script = _jobs()["release-gate"]["steps"][0]["run"]
-    assert "Get-MpComputerStatus" in script
-    assert "Add-MpPreference -ExclusionPath" in script
-    for expr in (
-        "$env:GITHUB_WORKSPACE",
-        "$env:RUNNER_TEMP",
-        "$env:RUNNER_TOOL_CACHE",
-        r'"$env:LOCALAPPDATA\pip\cache"',
-    ):
-        assert expr in script
+def test_workflow_never_adds_defender_exclusions() -> None:
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert "Get-MpComputerStatus" not in text
+    assert "Add-MpPreference" not in text
 
 
 def test_workflow_never_disables_defender_monitoring() -> None:
@@ -110,3 +100,29 @@ def test_supply_chain_jobs_install_and_cache_every_policy_lock() -> None:
         for lock in locks:
             assert lock in cached, (workflow.name, lock)
             assert f"--requirement {lock}" in installs, (workflow.name, lock)
+
+
+def test_requirement_installs_use_pinned_uv_without_bytecode_compile() -> None:
+    locks = "--requirement requirements-release.txt --requirement requirements-release-parsers.txt"
+    extras = "--requirement requirements-quant.txt --requirement requirements-sec.txt"
+    installs = {
+        "preflight": ("Install validation environment", [locks]),
+        "supply-chain": ("Install release tools", [locks]),
+        "release-gate": ("Install pinned release environment", [locks, extras]),
+        "focused-tests": ("Install pinned release environment", [locks, extras]),
+    }
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert "--compile-bytecode" not in text
+    assert "UV_COMPILE_BYTECODE" not in text
+    for name, (step_name, files) in installs.items():
+        steps = {step["name"]: step for step in _jobs()[name]["steps"]}
+        run = steps[step_name]["run"]
+        lines = [line.strip() for line in run.splitlines()]
+        assert [line for line in lines if line.startswith("python -m pip ")] == ["python -m pip install uv==0.13.5"], name
+        uv = [line for line in lines if line.startswith("python -m uv ")]
+        assert uv and all(line.startswith("python -m uv pip install --system ") for line in uv), name
+        assert run.index("python -m pip install uv==0.13.5") < run.index("python -m uv pip install"), name
+        for requirement in files:
+            assert requirement in run, (name, requirement)
+        # uv never reads pip's cache; only supply-chain keeps it, for the pip that pip-audit runs in the scan step.
+        assert ("cache" in steps["Set up pinned Python"]["with"]) == (name == "supply-chain"), name

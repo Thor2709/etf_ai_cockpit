@@ -383,7 +383,7 @@ def test_full_weekly_fundamentals_run_refreshes_etf_reference_data(monkeypatch, 
 
     monkeypatch.setattr(sys, "argv", ["refresh_stock_fundamentals.py"])
     monkeypatch.setattr(config_module, "load_config", lambda: "cfg")
-    monkeypatch.setattr(stock_service, "refresh_universe_stock_fundamentals", lambda *a, **k: SimpleNamespace(rows_added=0, failures={}))
+    monkeypatch.setattr(stock_service, "refresh_universe_stock_fundamentals", lambda *a, **k: SimpleNamespace(rows_added=0, failures={}, heavy_failure=""))
     monkeypatch.setattr(ser, "refresh_sec_evidence", lambda *a, **k: {"earnings_rows": 0, "insider_rows": 0, "ten_k_chunks": 0, "reasons": {}})
     monkeypatch.setattr(DataService, "refresh_reference_data", lambda self: [f"reference refreshed with {self.config}"])
     assert script.main() == 0
