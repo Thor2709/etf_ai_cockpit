@@ -2,11 +2,14 @@ from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
+from types import MappingProxyType
 
 import pytest
 
 from etf_cockpit.core.ui_acceptance import (
     UI_LANES,
+    DiscoveredControl,
+    UIAction,
     UICommandContract,
     build_main_ui_action_inventory,
     discover_actionable_controls,
@@ -17,6 +20,19 @@ from etf_cockpit.core.ui_acceptance import (
     validate_ui_acceptance_inventory,
 )
 from etf_cockpit.app.router import PAGES
+
+
+# One source scan per module: each scan parses every app file.
+@pytest.fixture(scope="module")
+def main_inventory() -> tuple[UIAction, ...]:
+    # A tuple of frozen records cannot change; a test that edits it takes list(...).
+    return build_main_ui_action_inventory()
+
+
+@pytest.fixture(scope="module")
+def app_controls() -> MappingProxyType[str, DiscoveredControl]:
+    # Read-only view of frozen records: a test that tried to change it would fail.
+    return MappingProxyType(discover_actionable_controls(Path("src/etf_cockpit/app")))
 
 
 def test_button_inventory_covers_workflow_and_recovery_actions() -> None:
@@ -80,8 +96,10 @@ def test_packaged_contract_does_not_require_repository_test_sources(tmp_path: Pa
         load_ui_acceptance_contracts(metadata)
 
 
-def test_source_discovery_covers_constructor_post_binding_inputs_and_file_pickers() -> None:
-    controls = discover_actionable_controls(Path("src/etf_cockpit/app"))
+def test_source_discovery_covers_constructor_post_binding_inputs_and_file_pickers(
+    app_controls: MappingProxyType[str, DiscoveredControl],
+) -> None:
+    controls = app_controls
     assert controls["dashboard.refresh-yfinance"].events == ("on_click",)
     assert controls["operations.paper-open"].events == ("on_click",)
     assert controls["operations.paper-open"].callbacks == ("open_paper_account",)
@@ -125,11 +143,11 @@ def test_source_discovery_covers_constructor_post_binding_inputs_and_file_picker
     ),
 )
 def test_portfolio_reconciliation_contracts_match_source_callbacks(
-    key: str, control_label: str, callback: str
+    key: str, control_label: str, callback: str, app_controls: MappingProxyType[str, DiscoveredControl]
 ) -> None:
     contracts = {item.key: item for item in load_ui_acceptance_contracts()}
     contract = contracts[key]
-    controls = discover_actionable_controls(Path("src/etf_cockpit/app"))
+    controls = app_controls
 
     assert contract.route == "/import-export"
     assert contract.control_label == control_label
@@ -261,8 +279,8 @@ def test_orphan_input_contract_is_rejected_instead_of_omitted() -> None:
         )
 
 
-def test_generated_inventory_is_complete_stable_and_lane_covered() -> None:
-    inventory = build_main_ui_action_inventory()
+def test_generated_inventory_is_complete_stable_and_lane_covered(main_inventory: tuple[UIAction, ...]) -> None:
+    inventory = main_inventory
     assert {item.source for item in inventory} == {"control", "route", "command"}
     assert {item.lane for item in inventory} >= set(UI_LANES)
     assert len({item.action_id for item in inventory}) == len(inventory)
@@ -280,8 +298,10 @@ def test_generated_inventory_is_complete_stable_and_lane_covered() -> None:
     }
 
 
-def test_generated_inventory_is_idempotent_and_command_contracts_are_bound() -> None:
-    first = build_main_ui_action_inventory()
+def test_generated_inventory_is_idempotent_and_command_contracts_are_bound(
+    main_inventory: tuple[UIAction, ...],
+) -> None:
+    first = main_inventory
     second = build_main_ui_action_inventory()
     assert serialise_ui_action_inventory(first) == serialise_ui_action_inventory(second)
     contracts = ui_command_contracts(first)
@@ -290,8 +310,8 @@ def test_generated_inventory_is_idempotent_and_command_contracts_are_bound() -> 
     assert all(contract.execution_allowed is False for contract in contracts)
 
 
-def test_generated_inventory_rejects_duplicate_or_silent_metadata() -> None:
-    inventory = list(build_main_ui_action_inventory())
+def test_generated_inventory_rejects_duplicate_or_silent_metadata(main_inventory: tuple[UIAction, ...]) -> None:
+    inventory = list(main_inventory)
     inventory[0] = inventory[0].__class__(**{**inventory[0].__dict__, "controlled_error_signal": ""})
     with pytest.raises(ValueError, match="visible failure coverage"):
         validate_generated_ui_action_inventory(inventory, PAGES)
@@ -301,14 +321,14 @@ def test_generated_inventory_rejects_duplicate_or_silent_metadata() -> None:
         validate_generated_ui_action_inventory(duplicate, PAGES)
 
 
-def test_lane_and_signal_metadata_cannot_be_spoofed(tmp_path: Path) -> None:
-    inventory = list(build_main_ui_action_inventory())
+def test_lane_and_signal_metadata_cannot_be_spoofed(tmp_path: Path, main_inventory: tuple[UIAction, ...]) -> None:
+    inventory = list(main_inventory)
     live_index = next(index for index, item in enumerate(inventory) if item.key == "operations.preview")
     inventory[live_index] = replace(inventory[live_index], lane="research")
     with pytest.raises(ValueError, match="lane mismatch"):
         validate_generated_ui_action_inventory(inventory, PAGES)
 
-    inventory = list(build_main_ui_action_inventory())
+    inventory = list(main_inventory)
     research_index = next(index for index, item in enumerate(inventory) if item.key == "dashboard.refresh-yfinance")
     inventory[research_index] = replace(inventory[research_index], lane="live_stage")
     with pytest.raises(ValueError, match="lane mismatch"):
