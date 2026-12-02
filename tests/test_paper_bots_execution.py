@@ -254,7 +254,7 @@ def test_a_gate_failed_instrument_is_never_bought(monkeypatch, tmp_path: Path) -
     def fail_gate(board: pd.DataFrame) -> None:
         board.loc[board["instrument_id"] == "AAA", "research_promotion_allowed"] = False
 
-    assert _decisions(monkeypatch, tmp_path, mutate=fail_gate).status == "available"
+    assert _decisions(monkeypatch, tmp_path, mutate=fail_gate).status == "available"  # B1 then puts 100% into BBB
     _allow(tmp_path)
     _execute(tmp_path, _book())
     traded = {(item["bot_family"], item["instrument_id"]) for item in _records(tmp_path)}
@@ -265,16 +265,8 @@ def test_a_gate_failed_instrument_is_never_bought(monkeypatch, tmp_path: Path) -
     for record in _records(tmp_path):
         ledger = PaperLedger(track.ledger_root, account_id=execution.account_id_for(record["bot_id"]))
         assert {position.instrument_id for position in ledger.snapshot().positions} <= {"BBB", "VWCE"}
-
-
-def test_an_order_above_the_owner_hard_limit_is_reduced_to_fit_it_not_missed(monkeypatch, tmp_path: Path) -> None:
-    def fail_gate(board: pd.DataFrame) -> None:
-        board.loc[board["instrument_id"] == "AAA", "research_promotion_allowed"] = False
-
-    assert _decisions(monkeypatch, tmp_path, mutate=fail_gate).status == "available"  # B1 then puts 100% into BBB
-    _allow(tmp_path)
-    _execute(tmp_path, _book())
-    limit = Decimal("40000") * Decimal(str(_exec_config()["position_limits"]["unknown_class_max_weight"]))
+    # an order above the owner hard limit is reduced to fit it, not missed
+    limit =Decimal("40000") * Decimal(str(_exec_config()["position_limits"]["unknown_class_max_weight"]))
     assert limit == Decimal("8000")
     filled = _by(_records(tmp_path), "B1", "BBB", "filled")
     assert filled and not _by(_records(tmp_path), "B1", "BBB", "missed")

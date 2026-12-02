@@ -354,6 +354,7 @@ def test_run_gate_writes_machine_readable_failure_evidence(tmp_path: Path, monke
             raise release_gate.importlib.metadata.PackageNotFoundError(name) from exc
 
     monkeypatch.setattr(release_gate.importlib.metadata, "version", installed_version)
+    monkeypatch.setattr(release_gate.platform, "python_version", lambda: "3.12.10")
 
     result = release_gate.run_gate(
         tmp_path,

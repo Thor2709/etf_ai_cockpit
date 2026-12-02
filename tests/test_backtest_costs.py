@@ -17,13 +17,6 @@ def test_basic_backtest_run_on_sample_data() -> None:
     assert report.metadata["cost_model_id"] == "execution-cost-v1"
     assert report.metadata["cost_model_execution_allowed"] is False
     assert set(report.trade_log["cost_model_id"]) <= {"execution-cost-v1"}
-
-
-def test_backtest_trades_execute_after_signal_date() -> None:
-    config = load_config()
-    prices = generate_sample_prices(config, periods=360, end_date=pd.Timestamp("2026-06-26").date())
-    report = run_backtest(config, prices, rebalance_frequency_days=42)
-
     assert not report.trade_log.empty
     signal_dates = pd.to_datetime(report.trade_log["signal_date"])
     execution_dates = pd.to_datetime(report.trade_log["execution_date"])
@@ -41,12 +34,6 @@ def test_backtest_advanced_diagnostics_are_estimated() -> None:
     assert set(report.results["parameter_sensitivity_status"]) <= {"stable", "mixed", "fragile", "insufficient_history"}
     assert "not_run" not in set(report.results["parameter_sensitivity_status"])
     assert set(report.results["backtest_quality"]) <= {"low", "medium"}
-
-
-def test_backtest_hit_rate_is_paired_with_payoff_diagnostics() -> None:
-    config = load_config()
-    prices = generate_sample_prices(config, periods=420, end_date=pd.Timestamp("2026-06-26").date())
-    report = run_backtest(config, prices, rebalance_frequency_days=42)
 
     required = {
         "return_hit_rate",

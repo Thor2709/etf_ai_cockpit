@@ -929,6 +929,12 @@ def test_backtest_operational_evidence_is_exactly_instrument_scoped() -> None:
     assert "lookahead_protection" not in set(evidence["signal_timestamp"].astype(str))
     assert evidence["evidence_status"].eq("available").any()
 
+    assert {"quality_only", "quality_momentum", "momentum_only", "equal_weight"} <= set(report.results["strategy_name"])
+    assert report.metadata["quality_momentum_strategy_version"] == "quality_momentum.v1"
+    assert report.metadata["quality_momentum_evidence"] == "unavailable"
+    assert report.metadata["quality_momentum_evidence_available_rows"] == 0
+    assert set(report.quality_momentum_evidence.columns) >= {"signal_date", "status", "reason", "execution_allowed"}
+
 
 def test_operational_evidence_readback_preserves_raw_integer_types() -> None:
     rows = [
@@ -1651,19 +1657,6 @@ def test_backtests_page_exposes_lab_evidence_sections() -> None:
     assert "validated_operational_rows[:12]" not in source
     assert "Operational evidence" in inspect.getsource(_signals_operational_evidence)
     assert "aggregate aliases are excluded" in inspect.getsource(_signals_operational_evidence)
-
-
-def test_backtest_registers_quality_momentum_and_quality_only_baselines() -> None:
-    config = load_config()
-    prices = generate_sample_prices(config, periods=360, end_date=pd.Timestamp("2026-06-26").date())
-
-    report = run_backtest(config, prices, rebalance_frequency_days=42)
-
-    assert {"quality_only", "quality_momentum", "momentum_only", "equal_weight"} <= set(report.results["strategy_name"])
-    assert report.metadata["quality_momentum_strategy_version"] == "quality_momentum.v1"
-    assert report.metadata["quality_momentum_evidence"] == "unavailable"
-    assert report.metadata["quality_momentum_evidence_available_rows"] == 0
-    assert set(report.quality_momentum_evidence.columns) >= {"signal_date", "status", "reason", "execution_allowed"}
 
 
 def test_quality_momentum_checksum_verifies_exact_persisted_csv_bytes(tmp_path) -> None:

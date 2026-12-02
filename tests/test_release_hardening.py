@@ -118,41 +118,6 @@ def test_local_file_provider_imports_csv_without_replacing_data(tmp_path) -> Non
     assert result.metadata.checksum
 
 
-def test_validated_price_import_writes_raw_clean_and_snapshot_files(tmp_path) -> None:
-    config = load_config()
-    prices = generate_sample_prices(config, periods=260, end_date=pd.Timestamp("2026-06-26").date())
-    source_path = tmp_path / "prices.csv"
-    prices.to_csv(source_path, index=False)
-    result = ManualLocalFileProvider().import_file(source_path, "prices")
-    compatibility_path = tmp_path / "validated" / "prices_daily.parquet"
-    clean_path = tmp_path / "clean" / "prices.parquet"
-    raw_dir = tmp_path / "raw" / "prices"
-    snapshots_dir = tmp_path / "snapshots" / "prices"
-
-    first_commit = commit_price_import(
-        result,
-        compatibility_path=compatibility_path,
-        clean_path=clean_path,
-        raw_dir=raw_dir,
-        snapshots_dir=snapshots_dir,
-    )
-    second_commit = commit_price_import(
-        result,
-        compatibility_path=compatibility_path,
-        clean_path=clean_path,
-        raw_dir=raw_dir,
-        snapshots_dir=snapshots_dir,
-    )
-
-    assert first_commit.raw_path.exists()
-    assert first_commit.clean_path.exists()
-    assert first_commit.compatibility_path.exists()
-    assert first_commit.metadata_path.exists()
-    assert first_commit.previous_snapshot_path is None
-    assert second_commit.previous_snapshot_path is not None
-    assert second_commit.previous_snapshot_path.exists()
-
-
 def test_three_rapid_price_imports_keep_unique_audit_and_snapshot_files(tmp_path) -> None:
     config = load_config()
     prices = generate_sample_prices(config, periods=260, end_date=pd.Timestamp("2026-06-26").date())
@@ -166,8 +131,15 @@ def test_three_rapid_price_imports_keep_unique_audit_and_snapshot_files(tmp_path
         "snapshots_dir": tmp_path / "snapshots" / "prices",
     }
 
-    commits = [commit_price_import(result, **kwargs) for _ in range(3)]
+    commits = [commit_price_import(result, **kwargs) for _ in range(2)]
 
+    first = commits[0]
+    assert first.raw_path.exists() and first.clean_path.exists()
+    assert first.compatibility_path.exists() and first.metadata_path.exists()
+    assert first.previous_snapshot_path is None
+    assert commits[1].previous_snapshot_path is not None and commits[1].previous_snapshot_path.exists()
+
+    commits.append(commit_price_import(result, **kwargs))
     assert len({commit.raw_path for commit in commits}) == 3
     assert len({commit.metadata_path for commit in commits}) == 3
     assert len({commit.previous_snapshot_path for commit in commits[1:]}) == 2
