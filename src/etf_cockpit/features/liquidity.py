@@ -14,10 +14,14 @@ def traded_turnover(price: pd.Series, volume: pd.Series) -> pd.Series:
     clipped or zero-filled. Zero volume with a valid price is a real no-trade day (0).
     """
 
-    px = pd.to_numeric(price, errors="coerce").astype(float)
-    vol = pd.to_numeric(volume, errors="coerce").astype(float)
-    valid = np.isfinite(px) & np.isfinite(vol) & (px > 0) & (vol >= 0)
-    return (px * vol).where(valid)
+    px_raw = price.map(lambda v: np.nan if isinstance(v, (bool, np.bool_)) else v) if price.dtype == object else price
+    vol_raw = volume.map(lambda v: np.nan if isinstance(v, (bool, np.bool_)) else v) if volume.dtype == object else volume
+    px = pd.Series(np.nan, index=price.index, dtype=float) if pd.api.types.is_bool_dtype(price.dtype) else pd.to_numeric(px_raw, errors="coerce").astype(float)
+    vol = pd.Series(np.nan, index=volume.index, dtype=float) if pd.api.types.is_bool_dtype(volume.dtype) else pd.to_numeric(vol_raw, errors="coerce").astype(float)
+    with np.errstate(over="ignore", invalid="ignore"):
+        product = px * vol
+    valid = np.isfinite(px) & np.isfinite(vol) & (px > 0) & (vol >= 0) & np.isfinite(product)
+    return product.where(valid)
 
 
 def liquidity_score(

@@ -43,7 +43,7 @@ pub fn momentum_risk_at_cutoffs<'py>(
         if d.windows(2).any(|w| w[1] <= w[0]) || k.windows(2).any(|w| w[1] < w[0]) {
             continue;
         }
-        let first_bad = close[a..b].iter().position(|&c| !(c > 0.0)).unwrap_or(b - a);
+        let first_bad = close[a..b].iter().position(|&c| !(c.is_finite() && c > 0.0)).unwrap_or(b - a);
         for (j, (&cd, &cs)) in cut_day.iter().zip(cut_stamp).enumerate() {
             let end = k.partition_point(|&x| x <= cs).min(d.partition_point(|&x| x <= cd));
             status[[g, j]] = if end == 0 {

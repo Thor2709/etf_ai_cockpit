@@ -320,7 +320,12 @@ class ReplayInputs:
                 key = pd.to_datetime(self.prices["date"], errors="coerce")
                 close = pd.to_numeric(self.prices["adjusted_close"], errors="coerce")
                 ids = self.prices["instrument_id"]
-                usable = np.flatnonzero((known.notna() & dates.notna() & key.notna() & close.gt(0) & ids.notna()).to_numpy())
+                close_arr = close.to_numpy(dtype=float, na_value=np.nan)
+                usable = np.flatnonzero(
+                    (known.notna() & dates.notna() & key.notna() & ids.notna()).to_numpy()
+                    & np.isfinite(close_arr)
+                    & (close_arr > 0.0)
+                )
                 order = usable[np.argsort(pd.DatetimeIndex(key.iloc[usable]).asi8, kind="stable")]
                 codes, names = pd.factorize(ids.iloc[order], sort=True)
                 self._factor_prices = _FactorPrices(
@@ -1998,7 +2003,8 @@ def _unsorted_series_evidence(
     series = _latest_price_rows(known)
     if series is None:
         return "conflicting_price_rows"
-    if not series["_close"].gt(0).all():
+    close_vals = series["_close"].to_numpy(dtype=float, na_value=np.nan)
+    if not (np.isfinite(close_vals) & (close_vals > 0.0)).all():
         return "invalid_price_rows"
     if len(series) < needed:
         return "insufficient_price_history"

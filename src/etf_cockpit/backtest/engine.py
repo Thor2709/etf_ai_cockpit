@@ -2886,7 +2886,9 @@ def _probabilistic_sharpe(returns: pd.Series, *, benchmark_sharpe: float = 0.0) 
     return float(np.clip(NormalDist().cdf(z_score), 0.0, 1.0))
 
 
-def _deflated_sharpe(annualised_sharpe: float, n_trials: int, n_observations: int) -> float:
+def _deflated_sharpe(annualised_sharpe: float | None, n_trials: int, n_observations: int) -> float | None:
+    if annualised_sharpe is None or isinstance(annualised_sharpe, bool) or not math.isfinite(float(annualised_sharpe)):
+        return None
     if n_observations < 4:
         return 0.0
     trials = max(int(n_trials), 1)
@@ -2894,7 +2896,7 @@ def _deflated_sharpe(annualised_sharpe: float, n_trials: int, n_observations: in
     trial_probability = 1.0 - 1.0 / max(trials + 1, 2)
     expected_noise_daily = NormalDist().inv_cdf(trial_probability) / np.sqrt(max(n_observations - 1, 1))
     expected_noise_annual = expected_noise_daily * np.sqrt(TRADING_DAYS_PER_YEAR)
-    return float(annualised_sharpe - expected_noise_annual)
+    return float(float(annualised_sharpe) - expected_noise_annual)
 
 
 def _pbo_probability_proxy(equity_curves: pd.DataFrame, strategies: list[str], *, folds: int = 4) -> float:

@@ -524,26 +524,48 @@ def average_daily_value_eur(
     local-currency figure presented as EUR).
     """
 
+    import numpy as np
     import pandas as pd
 
+    if not isinstance(currency, str) or not currency.strip():
+        return None
+    if isinstance(window, bool) or not isinstance(window, (int, np.integer)) or int(window) < 1:
+        return None
     rate = 1.0
-    if str(currency or "EUR").strip().upper() != "EUR":
+    if currency.strip().upper() != "EUR":
         fx = _valid_quote(fx_to_eur)
         if fx is None or fx <= 0.0:
             return None
         rate = fx
     try:
-        volume = pd.to_numeric(pd.Series(volume_shares), errors="coerce").astype(float)
-        close = pd.to_numeric(pd.Series(close_price), errors="coerce").astype(float)
+        vol_series = pd.Series(volume_shares)
+        px_series = pd.Series(close_price)
+        if pd.api.types.is_bool_dtype(vol_series.dtype) or pd.api.types.is_bool_dtype(px_series.dtype):
+            return None
+        if vol_series.dtype == object:
+            vol_series = vol_series.map(lambda v: float("nan") if isinstance(v, bool) else v)
+        if px_series.dtype == object:
+            px_series = px_series.map(lambda v: float("nan") if isinstance(v, bool) else v)
+        volume = pd.to_numeric(vol_series, errors="coerce").astype(float)
+        close = pd.to_numeric(px_series, errors="coerce").astype(float)
     except (TypeError, ValueError):
         return None
-    size = max(1, int(window))
-    value = (volume * close * rate).tail(size)
-    value = value.where((volume.tail(size) >= 0) & (close.tail(size) > 0))
-    observed = value.dropna()
+    size = int(window)
+    vol_tail = volume.tail(size)
+    px_tail = close.tail(size)
+    valid_inputs = np.isfinite(vol_tail) & np.isfinite(px_tail) & (vol_tail >= 0.0) & (px_tail > 0.0)
+    with np.errstate(over="ignore", invalid="ignore"):
+        value = vol_tail * px_tail * rate
+    if bool((valid_inputs & ~np.isfinite(value)).any()):
+        return None
+    observed = value.where(valid_inputs).dropna()
     if len(observed) * 2 < size or not len(observed):
         return None
-    result = float(observed.mean())
+    try:
+        total = math.fsum(observed.to_numpy(dtype=float).tolist())
+    except OverflowError:
+        return None
+    result = total / len(observed)
     return result if math.isfinite(result) else None
 
 
@@ -579,7 +601,8 @@ def fill_feasibility(
     """
 
     order = abs(_finite_order_value(order_value_eur))
-    rate = min(1.0, _non_negative(participation_rate))
+    valid_rate = _valid_quote(participation_rate)
+    rate = min(1.0, valid_rate) if valid_rate is not None else 0.0
 
     def result(status: str, fillable: float, days: int | None, reason: str) -> FillFeasibility:
         fillable = max(0.0, min(order, fillable))
@@ -599,11 +622,18 @@ def fill_feasibility(
     if rate <= 0.0:
         return result("no_fill_zero_participation", 0.0, None, "participation cap is zero")
     day_capacity = volume * price * rate
-    adv = _valid_quote(adv_eur)
-    per_day = adv * rate if adv is not None and adv > 0.0 else day_capacity
-    days = int(math.ceil(order / per_day)) if per_day > 0.0 else None
+    if not math.isfinite(day_capacity) or day_capacity <= 0.0:
+        return result("no_fill_invalid_capacity", 0.0, None, "session capacity is not finite")
     if order <= day_capacity:
         return result("full_fill", order, 1, "within the participation cap")
+    remainder = order - day_capacity
+    adv = _valid_quote(adv_eur)
+    future_per_day = adv * rate if adv is not None and adv > 0.0 else day_capacity
+    if not math.isfinite(future_per_day) or future_per_day <= 0.0:
+        days: int | None = None
+    else:
+        ratio = remainder / future_per_day
+        days = (1 + int(math.ceil(ratio))) if math.isfinite(ratio) else None
     return result("partial_fill", day_capacity, days, "order exceeds the participation cap; remainder unfilled")
 
 
