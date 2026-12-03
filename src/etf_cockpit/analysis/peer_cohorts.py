@@ -230,12 +230,7 @@ def construct_cohort(
             exclusions[item.instrument_id] = "invalid_timestamp"
             continue
         eligible_by_instrument.setdefault(item.instrument_id, []).append(item)
-    eligible_items = (
-        eligible_by_instrument.items()
-        if scope == "FUND_PEERS"
-        else sorted(eligible_by_instrument.items())
-    )
-    for instrument_id, revisions in eligible_items:
+    for instrument_id, revisions in sorted(eligible_by_instrument.items()):
         selected_revision = max(
             revisions,
             key=lambda row: (
@@ -252,6 +247,12 @@ def construct_cohort(
             reason = "classification_identity_mismatch"
         elif selected_revision.instrument_id == target.instrument_id:
             reason = "target_instrument"
+        elif (
+            target.entity_id
+            and selected_revision.context.entity_id
+            and selected_revision.context.entity_id == target.entity_id
+        ):
+            reason = "target_entity"
         if reason is None:
             candidates.append(selected_revision)
         else:
@@ -1014,6 +1015,7 @@ def _deduplicate(
             observations,
             key=lambda row: (
                 row.economic_strategy_id or row.context.entity_id or row.instrument_id,
+                row.instrument_id,
             ),
         )
     else:

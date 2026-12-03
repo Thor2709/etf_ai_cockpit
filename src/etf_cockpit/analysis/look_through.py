@@ -1162,20 +1162,41 @@ def _fundamental_matches(
 
 
 def _latest_metric_row(
-    matches: list[Mapping[str, object]], field: str, analysis: date
+    matches: list[Mapping[str, object]], field: str, analysis: date | None = None
 ) -> tuple[Mapping[str, object] | None, bool]:
     """Latest vintage declaring ``field``; conflicting same-vintage values return (None, True).
 
-    A vintage declares a metric with a finite value or a ``<field>_as_of`` date; a declared NaN invalidates
-    the metric, so an older finite value is not carried across it. A declared metric dated after the
-    analysis date is skipped. The returned row may carry a NaN value (unavailable).
+    A vintage declares a metric with a finite value, a ``<field>_as_of`` date, an explicit
+    ``<field>_status``, a non-finite infinity value, or an explicit missing value on a record
+    that carries no finite observation for another metric (preserving partial-schema updates
+    such as a ROIC-only record without carrying stale P/E across an explicit retraction).
+    A declared metric dated after ``analysis`` is skipped. If the winning latest vintage has
+    a non-finite/unavailable value for ``field``, returns ``(None, False)``.
     """
+    ordered = sorted(matches, key=_vintage_sort_key)
     candidates = []
-    for row in matches:
+    for row in ordered:
         effective = _as_date(row.get(f"{field}_as_of"))
-        if effective is not None and effective > analysis:
+        if analysis is not None and effective is not None and effective > analysis:
             continue
-        if effective is not None or _finite_number(row.get(field)) is not None:
+        raw_value = row.get(field)
+        explicit_status = _clean_text(row.get(f"{field}_status"))
+        has_other_finite_metric = any(
+            other != field and _finite_number(row.get(other)) is not None for other in _METRIC_NAMES
+        )
+        explicit_inf = isinstance(raw_value, float) and math.isinf(raw_value)
+        explicit_missing_retraction = (
+            field in row
+            and _finite_number(raw_value) is None
+            and not has_other_finite_metric
+        )
+        if (
+            effective is not None
+            or _finite_number(raw_value) is not None
+            or bool(explicit_status)
+            or explicit_inf
+            or explicit_missing_retraction
+        ):
             candidates.append(row)
     if not candidates:
         return None, False
@@ -1183,7 +1204,10 @@ def _latest_metric_row(
     latest = [row for row in candidates if _vintage_key(row) == latest_key]
     if len({_finite_number(row.get(field)) for row in latest}) > 1:
         return None, True
-    return latest[-1], False
+    winner = latest[-1]
+    if _finite_number(winner.get(field)) is None:
+        return None, False
+    return winner, False
 
 
 def _provider_metrics(values: Mapping[str, object] | None) -> dict[str, dict[str, object]]:

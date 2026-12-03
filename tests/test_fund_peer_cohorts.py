@@ -276,8 +276,9 @@ def test_fund_peer_engine_keeps_caller_representative_when_returns_are_swapped()
             comparison_dimension_groups=dimensions,
         ).members
 
-    assert members(0.01, 0.99) == ("PEER-CLASS-Z",)
-    assert members(0.99, 0.01) == ("PEER-CLASS-Z",)
+    # Deterministic share_class_id / instrument_id tie-break is invariant to both returns and input order.
+    assert members(0.01, 0.99) == ("PEER-CLASS-A",)
+    assert members(0.99, 0.01) == ("PEER-CLASS-A",)
 
 
 def test_share_class_representative_without_inception_uses_id_not_window_start() -> None:
