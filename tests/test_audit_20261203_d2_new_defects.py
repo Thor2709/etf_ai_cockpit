@@ -243,3 +243,33 @@ def test_n05_xirr_canonical_act365_parity_and_multi_root_rejection() -> None:
     ]
     assert valuation_xirr(multi, 1095) is None
     assert attribution_xirr(multi) is None
+
+
+# --- N06: CSV formula injection neutralization in export_table ---------------
+
+
+def test_n06_csv_export_neutralizes_formula_injection_and_preserves_numbers(tmp_path) -> None:
+    from etf_cockpit.data.export_tables import export_table
+
+    dest = tmp_path / "safe.csv"
+    df = pd.DataFrame([
+        {
+            "ticker": "=CMD|' /C calc'!A0",
+            "note": "+SUM(A1:A2)",
+            "link": '@HYPERLINK("http://evil")',
+            "expr": "-2+3",
+            "tab_formula": "\t=1+1",
+            "negative_num": -12.34,
+            "signed_pct_str": "-5.2%",
+            "normal": "VWCE",
+        }
+    ])
+    res = export_table("sec_test", df, dest)
+    assert res.ok
+    loaded = pd.read_csv(dest)
+    for col in ("ticker", "note", "link", "expr", "tab_formula"):
+        val = str(loaded[col].iloc[0])
+        assert val.startswith("'"), f"{col} must be neutralized with leading quote, got {val!r}"
+    assert loaded["negative_num"].iloc[0] == pytest.approx(-12.34)
+    assert loaded["signed_pct_str"].iloc[0] == "-5.2%"
+    assert loaded["normal"].iloc[0] == "VWCE"
