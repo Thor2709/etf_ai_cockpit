@@ -22,8 +22,15 @@
   - F20: Reproduced live `sync_github_issues` cause (`create: 1` for uncreated `ISSUE-0214` GitHub issue) and negative-tested zero-action readback, sidecar checksum, and inventory mismatch guards.
   - F21, F22, F30: Verified fail-closed release signing/tamper detection and wired `configs/legal_terms_registry.yaml` (`professional_review_required=true`) into `release_certification_report` so `legal_terms_review` no longer falsely passes.
 
+- **Stage D1 (Historical Bughunt Crosswalk & 210-Feature / Spec Reconciliation):** `DONE`
+  - Exported all 12 Google Docs from `#995` (6 registers + 5 lane cursors A–E + first delta) + bulk-fetched `#927–#997` (71 issues) and key PRs (`#1151, #1154, #1159, #1204, #1205, #1206`).
+  - Built `bughunt_crosswalk.csv` covering all 1,514 handles (459 baseline + 1,055 intake): recovered 190/244 unresolved handles from lane cursors with code/finding detail, located 22 summary-only runs in cursors, and documented 32 genuinely unarchived handles individually.
+  - Executed 234 native regression tests for candidate fixes (`#932, #928, #961, #984, #955, #956, #973, #962, #950`): 234/234 passed.
+  - Confirmed 3 LIVE defects remaining from the `#995` high-priority intake at `47b99b32`: (1) `features/regime.py::_candidate_pct_above_sma200` double-counts duplicate instrument rows (`C.C2.S21.N002`/`C.C5.S04.N001`), (2) `app/pages/portfolio.py` + `application/ui_views/portfolio.py::series_stats` labels deposit/cash/PnL/drawdown ratio as investment return (`E23 C5`), (3) `analysis/decision/rank_validation.py::_t_stat` uses naive IID standard error on overlapping forward returns (`C23 C5`).
+  - Reconciled all 210 November features (`DECISIONS_210.csv`), all 166 June–July spec issues (100% present in canonical registry + 69 post-July additions), all 235 canonical records, and all 55 acceptance matrix rows into `requirements_traceability.csv` (500 rows; 0 broken source paths).
+
 ## In Progress
-- **Stage D1:** Historical bughunt crosswalk (`#995` 459 + 1,055 handles, `#927–#997`, key PRs) and 210-feature November + June–July specification reconciliation.
+- **Stage D2:** Adversarial codebase audit, fixing newly discovered P0/P1 defects (starting with `regime.py`, `portfolio.py`, `rank_validation.py`, plus full subsystem sweep), independent financial reconciliation, named critical mutation suite, and Python/Rust property tests.
 
 ## Remaining
-- Stage D2 (full-system adversarial codebase audit, financial reconciliation, named mutations, Rust/Python property tests), Stage D3 (real optional deps/models CPU+GPU, benchmarks/stress, UI/API/package E2E, security & resilience), Stage E (ISSUE-0214, F23/F24 real DB read-only audit, DA-005 rank validation, Financial RAG), Stage F (final verification, self-review, certification package).
+- Stage D3 (real AI/optional deps CPU+GPU, benchmarks/stress, UI/API/package E2E, security & resilience), Stage E (ISSUE-0214, F23/F24 real DB read-only audit, DA-005 rank validation, Financial RAG), Stage F (final verification, self-review, certification package).
