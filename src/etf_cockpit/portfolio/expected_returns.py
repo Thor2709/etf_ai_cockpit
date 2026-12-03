@@ -41,12 +41,12 @@ def _contains_bool(values: pd.Series | pd.DataFrame) -> bool:
     if isinstance(values, pd.DataFrame):
         if any(pd.api.types.is_bool_dtype(dtype) for dtype in values.dtypes):
             return True
-        if any(dtype == object for dtype in values.dtypes):
+        if any(pd.api.types.is_object_dtype(dtype) for dtype in values.dtypes):
             return any(isinstance(item, (bool, np.bool_)) for item in values.to_numpy().ravel())
         return False
     if pd.api.types.is_bool_dtype(values.dtype):
         return True
-    if values.dtype == object:
+    if pd.api.types.is_object_dtype(values.dtype):
         return any(isinstance(item, (bool, np.bool_)) for item in values.to_numpy())
     return False
 

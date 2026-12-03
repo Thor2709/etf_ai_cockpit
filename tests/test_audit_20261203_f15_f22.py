@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import replace
-from datetime import date
 from itertools import permutations
 from pathlib import Path
 
@@ -24,6 +23,7 @@ from etf_cockpit.core.secure_update import SIGNING_KEY_ENV, canonical_json, sign
 from etf_cockpit.governance.release_certification import release_certification_report
 from scripts import check_performance_budgets, generate_programme
 from tests.test_etf_look_through import APPLE_ISIN, _fundamental, _holding
+from tests.test_fix_score_20261023 import DAY, local as _f17_local_fixture  # noqa: F401
 from tests.test_peer_cohorts import AS_OF, DECISION, _context, _observation
 
 
@@ -154,11 +154,8 @@ def test_f19_same_entity_excluded_and_fund_peer_ties_permutation_invariant() -> 
 # --- F17: Size-aware cost gate vs explicit reference order size --------------
 
 
-from tests.test_fix_score_20261023 import DAY, local  # noqa: F401
-
-
 def test_f17_reference_order_value_enables_promotability_without_weakening_size_aware_gate(
-    local,
+    _f17_local_fixture,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from types import SimpleNamespace
@@ -169,7 +166,7 @@ def test_f17_reference_order_value_enables_promotability_without_weakening_size_
     from etf_cockpit.signals import signal_pipeline as pipeline
     from etf_cockpit.signals import simple_scores
 
-    config = local
+    config = _f17_local_fixture
     days = pd.bdate_range(end=DAY, periods=320)
     rows = []
     for etf_id, seed, drift in (("VWCE", 7, 0.0008), ("LYP6", 11, 0.0004)):

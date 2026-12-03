@@ -17,7 +17,7 @@ import pytest
 import etf_kernels
 from etf_cockpit.analysis.decision.rank_validation import price_momentum_risk_evidence
 from etf_cockpit.analysis.stock_labels import country_label, sector_label
-from etf_cockpit.backtest.metrics import max_drawdown, performance_metrics
+from etf_cockpit.backtest.metrics import performance_metrics
 from etf_cockpit.core.config import load_config
 from etf_cockpit.core.types import DataQualityReport
 from etf_cockpit.features.liquidity import traded_turnover
