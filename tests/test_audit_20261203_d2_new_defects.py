@@ -244,6 +244,18 @@ def test_n05_xirr_canonical_act365_parity_and_multi_root_rejection() -> None:
     assert valuation_xirr(multi, 1095) is None
     assert attribution_xirr(multi) is None
 
+    # Positive control: 3 sign changes with a SINGLE unique positive root sitting right on grid point r = 0.10.
+    # f(r) = -100 + 50/(1.1) - 10/(1.1^2) + c3/(1.1^3) = 0 -> c3 = (100 - 50/1.1 + 10/1.21) * 1.331 = 83.6
+    c3_exact = (100.0 - 50.0 / 1.1 + 10.0 / 1.21) * 1.331
+    unique_on_grid = [
+        (t0, -100.0),
+        (t0 + pd.Timedelta(days=365), 50.0),
+        (t0 + pd.Timedelta(days=730), -10.0),
+        (t0 + pd.Timedelta(days=1095), c3_exact),
+    ]
+    assert valuation_xirr(unique_on_grid, 1095) == pytest.approx(0.10, abs=1e-9)
+    assert attribution_xirr(unique_on_grid) == pytest.approx(0.10, abs=1e-9)
+
 
 # --- N06: CSV formula injection neutralization in export_table ---------------
 

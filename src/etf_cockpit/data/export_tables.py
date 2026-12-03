@@ -9,7 +9,6 @@ import pandas as pd
 from etf_cockpit.core.atomic_io import atomic_write_bytes, parquet_payload, validate_parquet_file
 
 _NUMERIC_TEXT_RE = re.compile(r"^[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?%?$")
-_FORMULA_PREFIXES = ("=", "+", "@", "-", "\t", "\r", "\n")
 
 
 def _neutralize_csv_value(value: object) -> object:

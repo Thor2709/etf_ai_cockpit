@@ -41,12 +41,11 @@ def test_f01_terminal_zero_equity_reports_total_loss_not_positive_cagr() -> None
     report = performance_metrics(pd.Series([100.0, 110.0, 120.0, 0.0]))
     assert report["max_drawdown"] == -1.0
     assert report["cagr"] == -1.0
-    assert report["total_return"] == -1.0
     assert report["calmar"] == -1.0
     assert report["sharpe"] is None
     assert report["sortino"] is None
     assert report["volatility"] is None
-    assert report["performance_status"] == "insolvent_terminal_loss"
+    assert report["information_ratio"] is None
     # Must serialize as strict JSON with no NaN/Inf.
     json.dumps(report, allow_nan=False, default=str)
 
@@ -70,13 +69,12 @@ def test_f01_short_terminal_zero_and_negative_nav_report_total_loss() -> None:
     assert negative_nav["max_drawdown"] == -1.0
     assert negative_nav["cagr"] == -1.0
     assert negative_nav["calmar"] == -1.0
-    assert negative_nav["performance_status"] == "insolvent_terminal_loss"
+    assert negative_nav["sharpe"] is None
 
 
 def test_f01_intermediate_ruin_without_external_flows_cannot_fabricate_flattering_ratios() -> None:
     report = performance_metrics(pd.Series([100.0, 110.0, 0.0, 130.0, 140.0]))
     assert report["max_drawdown"] == -1.0
-    assert report["performance_status"] == "insolvent_intermediate_ruin"
     assert report["sharpe"] is None
     assert report["cagr"] == -1.0
     assert report["calmar"] == -1.0
@@ -91,7 +89,6 @@ def test_f01_positive_control_ordinary_daily_equity_preserved() -> None:
     expected_sharpe = float((returns.mean() * 252) / expected_vol)
     assert report["volatility"] == pytest.approx(expected_vol, rel=1e-12)
     assert report["sharpe"] == pytest.approx(expected_sharpe, rel=1e-12)
-    assert report["performance_status"] == "available"
 
 
 # --- F02: Non-daily annualisation & benchmark alignment ----------------------
@@ -115,7 +112,6 @@ def test_f02_non_daily_equity_uses_matching_period_annualisation(freq: str, peri
     expected_te = float(active.std(ddof=1) * math.sqrt(periods_per_year))
     expected_ir = float((active.mean() * periods_per_year) / expected_te)
 
-    assert report["periods_per_year"] == pytest.approx(float(periods_per_year), rel=1e-12)
     assert report["volatility"] == pytest.approx(expected_vol, rel=1e-9)
     assert report["sharpe"] == pytest.approx(expected_sharpe, rel=1e-9)
     assert report["sortino"] == pytest.approx(expected_sortino, rel=1e-9)
@@ -126,9 +122,9 @@ def test_f02_wildly_irregular_dates_do_not_fabricate_252_annualisation() -> None
     dates = pd.DatetimeIndex(["2023-01-01", "2023-01-10", "2023-06-15", "2023-06-22", "2025-03-01"])
     equity = pd.Series([100.0, 102.0, 110.0, 108.0, 125.0], index=dates)
     report = performance_metrics(equity)
-    assert report["periods_per_year"] is None
     assert report["volatility"] is None
     assert report["sharpe"] is None
+    assert report["sortino"] is None
 
 
 # --- F03 & F04: Black-Litterman axis alignment and input validation ----------

@@ -706,22 +706,24 @@ def _xirr(cashflows: list[tuple[pd.Timestamp, float]], elapsed_days: int = 0) ->
             + [round(0.0 + 0.02 * i, 4) for i in range(101)]
             + [2.5, 3.0, 4.0, 5.0, 7.5, 10.0, 20.0, 50.0, 100.0, 500.0, 2000.0, 10_000.0, 100_000.0, 1_000_000.0]
         )
-        brackets: list[tuple[float, float, float, float]] = []
         vals = [(r, npv(r)) for r in grid]
+        roots: list[float] = []
         for (r0, v0), (r1, v1) in zip(vals, vals[1:]):
             if math.isnan(v0) or math.isnan(v1):
                 continue
             if abs(v0) <= tolerance:
-                brackets.append((r0, v0, r0, v0))
-            elif math.copysign(1.0, v0) != math.copysign(1.0, v1):
-                brackets.append((r0, v0, r1, v1))
-        if vals and abs(vals[-1][1]) <= tolerance:
-            brackets.append((vals[-1][0], vals[-1][1], vals[-1][0], vals[-1][1]))
-        # Deduplicate adjacent zero hits
-        if len(brackets) != 1:
-            return None
-        r0, v0, r1, v1 = brackets[0]
-        return r0 if r0 == r1 else _bisect(r0, v0, r1, v1)
+                roots.append(r0)
+            elif abs(v1) > tolerance and math.copysign(1.0, v0) != math.copysign(1.0, v1):
+                found = _bisect(r0, v0, r1, v1)
+                if found is not None:
+                    roots.append(found)
+        if vals and not math.isnan(vals[-1][1]) and abs(vals[-1][1]) <= tolerance:
+            roots.append(vals[-1][0])
+        unique_roots: list[float] = []
+        for root in sorted(roots):
+            if not unique_roots or abs(root - unique_roots[-1]) > 1e-6:
+                unique_roots.append(root)
+        return unique_roots[0] if len(unique_roots) == 1 else None
 
     lower = -0.999999
     f_lower = npv(lower)

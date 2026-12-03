@@ -467,15 +467,7 @@ def performance_metrics(
 
     # Detect insolvency / total loss before positive-only filtering can erase ruin.
     if len(observed) >= 2 and float(observed.iloc[0]) > 0.0 and bool((observed <= 0.0).any()):
-        terminal_ruin = float(observed.iloc[-1]) <= 0.0
-        status = "insolvent_terminal_loss" if terminal_ruin else "insolvent_intermediate_ruin"
-        return _ruin_metrics(
-            raw_equity,
-            benchmark,
-            turnover,
-            cost_drag,
-            performance_status=status,
-        )
+        return _ruin_metrics(raw_equity, benchmark, turnover, cost_drag)
 
     equity = _clean_series(raw_equity)
     if len(equity) < 3:
@@ -485,7 +477,7 @@ def performance_metrics(
         return _insufficient_metrics(raw_equity, benchmark, turnover, cost_drag)
     # The annualisation span covers the elapsed sessions, gaps included.
     valid_positions = np.flatnonzero((raw_equity.notna() & (raw_equity > 0)).to_numpy())
-    inferred_periods, annualisation_basis = _infer_periods_per_year(
+    inferred_periods, _ = _infer_periods_per_year(
         raw_equity, valid_positions, explicit=periods_per_year
     )
     years = max(int(valid_positions[-1] - valid_positions[0]), len(returns)) / TRADING_DAYS_PER_YEAR
@@ -495,7 +487,6 @@ def performance_metrics(
     elif periods_per_year is not None and inferred_periods is not None:
         years = max(int(valid_positions[-1] - valid_positions[0]), len(returns)) / inferred_periods
 
-    total_return = float(equity.iloc[-1] / equity.iloc[0] - 1.0)
     cagr = float((equity.iloc[-1] / equity.iloc[0]) ** (1.0 / max(years, 1e-9)) - 1.0)
     mdd = max_drawdown(raw_equity)
     calmar = float(cagr / abs(mdd)) if mdd < 0 else 0.0
@@ -530,7 +521,6 @@ def performance_metrics(
                 information = None
     return {
         "cagr": cagr,
-        "total_return": total_return,
         "volatility": vol,
         "sharpe": sharpe,
         "sortino": sortino,
@@ -539,9 +529,6 @@ def performance_metrics(
         "turnover": turnover,
         "cost_drag": cost_drag,
         "information_ratio": information,
-        "periods_per_year": inferred_periods,
-        "annualisation_basis": annualisation_basis,
-        "performance_status": "available" if inferred_periods is not None else "unavailable_irregular_frequency",
         **_payoff_diagnostics(returns),
         **tail_event_diagnostics(raw_equity, benchmark=benchmark),
     }
@@ -552,12 +539,9 @@ def _ruin_metrics(
     benchmark: pd.Series | None,
     turnover: float,
     cost_drag: float,
-    *,
-    performance_status: str,
 ) -> dict[str, object]:
     return {
         "cagr": -1.0,
-        "total_return": -1.0,
         "volatility": None,
         "sharpe": None,
         "sortino": None,
@@ -566,9 +550,6 @@ def _ruin_metrics(
         "turnover": turnover,
         "cost_drag": cost_drag,
         "information_ratio": None,
-        "periods_per_year": None,
-        "annualisation_basis": "undefined_insolvent",
-        "performance_status": performance_status,
         **_payoff_diagnostics(pd.Series(dtype=float)),
         **tail_event_diagnostics(raw_equity, benchmark=benchmark),
     }
@@ -579,7 +560,6 @@ def _insufficient_metrics(
 ) -> dict[str, object]:
     return {
         "cagr": 0.0,
-        "total_return": None,
         "volatility": 0.0,
         "sharpe": 0.0,
         "sortino": 0.0,
@@ -588,9 +568,6 @@ def _insufficient_metrics(
         "turnover": turnover,
         "cost_drag": cost_drag,
         "information_ratio": 0.0,
-        "periods_per_year": None,
-        "annualisation_basis": "insufficient_observations",
-        "performance_status": "insufficient_observations",
         **_payoff_diagnostics(pd.Series(dtype=float)),
         **tail_event_diagnostics(raw_equity, benchmark=benchmark),
     }

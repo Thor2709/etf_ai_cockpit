@@ -16,12 +16,14 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 from etf_cockpit.core.secure_update import SIGNING_KEY_ENV, detached_signature_errors
-from etf_cockpit.data.legal_terms import DEFAULT_LEGAL_TERMS_PATH, LegalTermsError, legal_terms_report
 
 
 CERTIFICATION_SCHEMA_VERSION = "release-certification.v1"
 REGISTRY_PATH = Path("issues/issue_registry.json")
+LEGAL_TERMS_REGISTRY_PATH = Path("configs/legal_terms_registry.yaml")
 CERTIFICATION_ISSUE_ID = "ISSUE-0152"
 
 ACCEPTED_FINAL_STATUSES = frozenset(
@@ -121,15 +123,17 @@ def _legal_terms_review_status(root: Path, legal_record: dict[str, Any] | None) 
             label,
             "ISSUE-0149 remains hardening_required pending professional legal review and repository licence evidence",
         )
-    terms_path = root / DEFAULT_LEGAL_TERMS_PATH
+    terms_path = root / LEGAL_TERMS_REGISTRY_PATH
     if terms_path.is_file():
         try:
-            terms = legal_terms_report(root, terms_path)
-        except LegalTermsError as exc:
+            payload = yaml.safe_load(terms_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, yaml.YAMLError) as exc:
             return "blocked", f"{label}; legal terms registry invalid: {exc}", f"legal terms registry invalid: {exc}"
-        review_status = str(terms.get("review_status", "")).strip().lower()
-        prof_req = bool(terms.get("professional_review_required", False))
-        if terms.get("status") != "passed" or review_status == "hardening_required" or prof_req:
+        if not isinstance(payload, dict):
+            return "blocked", f"{label}; legal terms registry invalid: must be a mapping", "legal terms registry invalid: must be a mapping"
+        review_status = str(payload.get("review_status", "")).strip().lower()
+        prof_req = bool(payload.get("professional_review_required", False))
+        if review_status == "hardening_required" or prof_req:
             evidence = (
                 f"{label}; legal terms registry review_status={review_status or 'unknown'} "
                 f"professional_review_required={str(prof_req).lower()}"

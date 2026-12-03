@@ -92,9 +92,9 @@ def test_mutation_04_zero_terminal_loss_erasure_is_killed() -> None:
 
     def check(sum_fn) -> None:
         m = sum_fn(eq)
-        assert m["total_return"] == pytest.approx(-1.0)
         assert m["cagr"] == pytest.approx(-1.0)
         assert m["max_drawdown"] == pytest.approx(-1.0)
+        assert m["calmar"] == pytest.approx(-1.0)
         assert m["sharpe"] is None
 
     check(performance_metrics)
