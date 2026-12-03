@@ -16,6 +16,22 @@ from etf_cockpit.data.etf_economics import resolve_listing_calendar
 from etf_cockpit.data.market_calendar import MarketCalendarService, MarketClockError
 from etf_cockpit.data.provenance import calendar_staleness_status, metadata_from_frame, price_staleness_status
 
+_MINOR_UNIT_CURRENCIES = frozenset({"GBp", "GBX", "ILA", "ZAc"})
+
+
+def _normalise_currency_unit(value: object) -> str:
+    """Return canonical currency unit while keeping minor-unit codes (GBp/GBX/ILA/ZAc) distinct from major ISO."""
+
+    if value is None:
+        return ""
+    if not isinstance(value, str) and pd.isna(value):  # type: ignore[call-overload]
+        return ""
+    text = str(value).strip()
+    if not text:
+        return ""
+    return text if text in _MINOR_UNIT_CURRENCIES else text.upper()
+
+
 # Scope these warnings to 252 scoring sessions plus 60 warm-up sessions at effective_as_of.
 PRICE_WARNING_LOOKBACK_SESSIONS = 252 + 60
 
@@ -168,11 +184,12 @@ def validate_prices(
         if frame.empty:
             return DataQualityReport(as_of_date=as_of_date or date.today(), issues=issues)
     price_numeric_columns = ["open", "high", "low", "close", "adjusted_close", "volume"]
+    any_nonfinite = np.zeros(len(frame), dtype=bool)
     for column in price_numeric_columns:
         frame[column] = pd.to_numeric(frame[column], errors="coerce")
-    nonfinite_prices = ~np.isfinite(frame[price_numeric_columns].to_numpy(dtype=float, na_value=np.nan))
-    if nonfinite_prices.any():
-        affected = frame.loc[nonfinite_prices.any(axis=1), "etf_id"].astype(str).unique()
+        any_nonfinite |= ~np.isfinite(frame[column].to_numpy(dtype=float, na_value=np.nan))
+    if any_nonfinite.any():
+        affected = frame.loc[any_nonfinite, "etf_id"].astype(str).unique()
         for etf_id in affected:
             issues.append(DataQualityIssue(etf_id, "block", "invalid_price_values", "Required price values must be finite numbers."))
     parsed_dates = pd.to_datetime(frame["date"], errors="coerce")
@@ -204,11 +221,12 @@ def validate_prices(
     if known.empty:
         issues.append(DataQualityIssue("ALL", "block", "no_prices_at_as_of", f"No price rows are dated on or before {effective_as_of}."))
         return DataQualityReport(as_of_date=effective_as_of, issues=issues)
-    value_columns = price_numeric_columns
+    value_columns = [*price_numeric_columns, "currency"]
     duplicate_mask = known.duplicated(["etf_id", "date"], keep=False)
     if duplicate_mask.any():
         for etf_id, group in known.loc[duplicate_mask].groupby("etf_id", sort=False):
-            conflicting = group.groupby("date")[value_columns].nunique(dropna=False).gt(1).any(axis=1)
+            check_group = group.assign(currency=group["currency"].map(_normalise_currency_unit))
+            conflicting = check_group.groupby("date")[value_columns].nunique(dropna=False).gt(1).any(axis=1)
             if conflicting.any():
                 issues.append(
                     DataQualityIssue(
@@ -306,8 +324,19 @@ def validate_prices(
                 DataQualityIssue(etf_id, "block", "missing_adjusted_close", "Adjusted close is missing or non-positive.")
             )
 
-        if group["currency"].isna().any() or (group["currency"].astype(str).str.len() == 0).any():
+        currency_units = group["currency"].map(_normalise_currency_unit)
+        if (currency_units == "").any():
             issues.append(DataQualityIssue(etf_id, "block", "missing_currency", "Currency metadata is missing."))
+        distinct_currencies = sorted({unit for unit in currency_units.unique() if unit})
+        if len(distinct_currencies) > 1:
+            issues.append(
+                DataQualityIssue(
+                    etf_id,
+                    "block",
+                    "mixed_currency",
+                    f"Instrument carries mixed quote currencies/units: {', '.join(distinct_currencies)}.",
+                )
+            )
 
         missing_days, calendar_message = _missing_price_days(
             group, effective_as_of, calendar, calendar_resolver, weekdays, span
