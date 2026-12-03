@@ -29,8 +29,19 @@
   - Confirmed 3 LIVE defects remaining from the `#995` high-priority intake at `47b99b32`: (1) `features/regime.py::_candidate_pct_above_sma200` double-counts duplicate instrument rows (`C.C2.S21.N002`/`C.C5.S04.N001`), (2) `app/pages/portfolio.py` + `application/ui_views/portfolio.py::series_stats` labels deposit/cash/PnL/drawdown ratio as investment return (`E23 C5`), (3) `analysis/decision/rank_validation.py::_t_stat` uses naive IID standard error on overlapping forward returns (`C23 C5`).
   - Reconciled all 210 November features (`DECISIONS_210.csv`), all 166 June–July spec issues (100% present in canonical registry + 69 post-July additions), all 235 canonical records, and all 55 acceptance matrix rows into `requirements_traceability.csv` (500 rows; 0 broken source paths).
 
+- **Stage D2 (Adversarial Codebase Audit, Financial Oracle, Mutations & Rust FFI):** `DONE`
+  - Reproduced (6/6 red-before) and fixed 5 newly confirmed live defects beyond F01–F30 (`tests/test_audit_20261203_d2_new_defects.py` 6/6 green + 99/99 dependent tests passing):
+    - `N01` (`features/regime.py::_candidate_pct_above_sma200`): deduplicate per instrument identity using latest valid `(observation, known_at)` vintage; exclude same-timestamp signal conflicts.
+    - `N02` (`application/ui_views/portfolio.py`, `app/pages/portfolio.py`): reject negative/non-index series in `series_stats`/`window_return`; added `performance_insight` so deposits, cash, P&L, and drawdowns are never labelled as investment return.
+    - `N03` (`analysis/decision/rank_validation.py::_t_stat`): added Newey-West (1987) Bartlett-kernel HAC variance adjustment when decision dates overlap within `holding_period_sessions`, preventing inflated IID t-stats (`9.40 -> 2.75 < 3.0`) from passing promotion while preserving classical IID t-stats on non-overlapping dates.
+    - `N04` (`data/fx_data.py::_parse_currency_pairs`): reject minor-unit currency codes (`GBp`, `GBX`, `ILA`, `ZAc`) before `.str.upper()` instead of silently uppercasing them with 100× FX error.
+    - `N05` (`portfolio/valuation.py::_xirr`, `portfolio/attribution.py::_xirr`): unified both on single canonical ACT/365F (`365.0`) overflow-safe solver with Descartes/grid multi-root ambiguity rejection.
+  - Audited all 6 Rust `etf_kernels` source files (`lib.rs`, `momentum.rs`, `returns.rs`, `as_traded.rs`, `pit.rs`, `digest.rs`); ran Hypothesis property-based & Python/Rust FFI differential suite (`tests/test_audit_20261203_property_ffi.py`: 470 randomized examples + Unicode/signed-zero/non-finite CSV + bounds checks -> 5/5 passed).
+  - Executed all 10 named critical mutations (`tests/test_audit_20261203_mutations.py`: 10/10 = 100% kill rate).
+  - Ran primary-source financial reconciliation (`audit/2026-12-03/financial_reconciliation.csv`: 179 checks across 36 real companies [32 primary SEC EDGAR 10-K JSONs + Stellantis `STLAM.MI` + 3 negative-earnings issuers], 18 real ETFs, 12 analytical bond fixtures, 22 FX/XIRR/corporate-action/backtest events -> 178 PASS, 1 Stellantis industrial-vs-captive-finance debt schema caveat recorded as `DIVERGENCE_DETECTED`).
+
 ## In Progress
-- **Stage D2:** Adversarial codebase audit, fixing newly discovered P0/P1 defects (starting with `regime.py`, `portfolio.py`, `rank_validation.py`, plus full subsystem sweep), independent financial reconciliation, named critical mutation suite, and Python/Rust property tests.
+- **Stage D3:** Real optional dependencies & AI model execution (CPU + RTX 5070 GPU), real 13-budget performance benchmarks & stress campaign, UI/API/CLI/package E2E, and security/resilience fault-injection drills.
 
 ## Remaining
-- Stage D3 (real AI/optional deps CPU+GPU, benchmarks/stress, UI/API/package E2E, security & resilience), Stage E (ISSUE-0214, F23/F24 real DB read-only audit, DA-005 rank validation, Financial RAG), Stage F (final verification, self-review, certification package).
+- Stage E (ISSUE-0214 paper readiness, F23/F24 real DB read-only audit, DA-005 rank validation, Financial RAG), Stage F (final full verification, self-review, certification package).

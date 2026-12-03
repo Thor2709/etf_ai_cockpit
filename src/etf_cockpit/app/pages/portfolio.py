@@ -288,22 +288,12 @@ def _performance_controller(
                 )
             except (OSError, TypeError, ValueError):
                 benchmark = None
-        stats = portfolio_view.series_stats([point.value for point in getattr(series, "points", ())], reason=series.reason)
-        gap = None
-        bench_reason = "benchmark return observations are not stored"
-        if benchmark is not None and benchmark.status == "available":
-            bench_stats = portfolio_view.series_stats([point.value for point in getattr(benchmark, "points", ())])
-            if stats.range_return is not None and bench_stats.range_return is not None:
-                gap = (stats.range_return - bench_stats.range_return) * 100.0
-            bench_reason = benchmark.reason or bench_reason
-        elif benchmark is not None and benchmark.reason:
-            bench_reason = benchmark.reason
-        if series.status == "unavailable" or stats.range_return is None:
-            insight = series.reason or _NO_HISTORY[1]
-        elif gap is None:
-            insight = f"The portfolio is {_signed(stats.range_return)} over {ui['range']}; benchmark comparison unavailable ({str(bench_reason).rstrip('. ')})."
-        else:
-            insight = f"The portfolio is {_signed(stats.range_return)} over {ui['range']}, {abs(gap):.1f} pts {'ahead of' if gap >= 0 else 'behind'} the benchmark."
+        insight = portfolio_view.performance_insight(
+            series,
+            benchmark,
+            ui["range"],
+            metric_label=dict(_METRICS).get(series.metric, series.metric),
+        )
         insight_text.value = insight
         chart = _performance_chart(series, benchmark, width, height, insight)
         chart_host.controls = [Well(chart, width=width, height=height)]

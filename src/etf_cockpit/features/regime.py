@@ -513,8 +513,48 @@ def _candidate_pct_above_sma200(
     decision = _parse_authority_timestamp(decision_time, date_only_end_of_day=True)
     if decision is None:
         return None
-    values: list[bool] = []
+    id_column = next(
+        (col for col in ("instrument_id", "etf_id", "isin", "ticker", "symbol") if col in frame.columns),
+        None,
+    )
+    if id_column is None:
+        values: list[bool] = []
+        for _, row in frame.iterrows():
+            signal = _bool_like(row.get("sma200_signal"))
+            observation, observation_valid = _candidate_chronology(
+                row,
+                ("effective_at", "as_of", "as_of_date", "latest_date", "date"),
+                date_only_end_of_day=True,
+            )
+            provenance = _candidate_provenance(row)
+            known_at, knowledge_valid = _candidate_chronology(
+                row,
+                ("known_at", "available_at", "retrieved_at", "imported_at", "published_at"),
+                date_only_end_of_day=True,
+            )
+            if (
+                signal is None
+                or observation is None
+                or not observation_valid
+                or not knowledge_valid
+                or known_at is None
+                or provenance is None
+            ):
+                continue
+            if observation >= decision or known_at >= decision:
+                continue
+            values.append(signal)
+        if not values:
+            return None
+        return float(sum(values) / len(values))
+
+    # Deduplicate by instrument identity so duplicate rows or historical vintages cannot double-count breadth.
+    by_instrument: dict[str, tuple[tuple[pd.Timestamp, pd.Timestamp], bool | None]] = {}
     for _, row in frame.iterrows():
+        raw_id = row.get(id_column)
+        instrument = "" if raw_id is None or pd.isna(raw_id) else str(raw_id).strip()
+        if not instrument:
+            continue
         signal = _bool_like(row.get("sma200_signal"))
         observation, observation_valid = _candidate_chronology(
             row,
@@ -538,10 +578,16 @@ def _candidate_pct_above_sma200(
             continue
         if observation >= decision or known_at >= decision:
             continue
-        values.append(signal)
-    if not values:
+        stamp = (observation, known_at)
+        prev = by_instrument.get(instrument)
+        if prev is None or stamp > prev[0]:
+            by_instrument[instrument] = (stamp, signal)
+        elif stamp == prev[0] and prev[1] != signal:
+            by_instrument[instrument] = (stamp, None)
+    deduped = [sig for _, sig in by_instrument.values() if sig is not None]
+    if not deduped:
         return None
-    return float(sum(values) / len(values))
+    return float(sum(deduped) / len(deduped))
 
 
 def _reference_decision_time(reference: Mapping[str, object]) -> object | None:

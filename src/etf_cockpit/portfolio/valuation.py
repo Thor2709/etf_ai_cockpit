@@ -641,39 +641,98 @@ def _complete(snapshots: pd.DataFrame) -> bool:
     )
 
 
-def _xirr(cashflows: list[tuple[pd.Timestamp, float]], elapsed_days: int) -> float | None:
-    origin = cashflows[0][0]
-    dated = [(amount, (when - origin).days / 365.0) for when, amount in cashflows]
+def _xirr(cashflows: list[tuple[pd.Timestamp, float]], elapsed_days: int = 0) -> float | None:
+    """Canonical ACT/365F XIRR solver with overflow safety and multi-root ambiguity rejection."""
+    ordered = sorted(
+        [(when, float(amount)) for when, amount in cashflows if math.isfinite(float(amount)) and float(amount) != 0.0],
+        key=lambda item: item[0],
+    )
+    if len(ordered) < 2 or not any(a < 0 for _, a in ordered) or not any(a > 0 for _, a in ordered):
+        return None
+    origin = ordered[0][0]
+    dated = [(amount, (when - origin).days / 365.0) for when, amount in ordered]
+    if all(years == 0.0 for _, years in dated):
+        return None
 
     def npv(rate: float) -> float:
+        if rate <= -1.0:
+            return math.nan
         log_base = math.log1p(rate)
-        try:
-            return sum(amount * math.exp(-years * log_base) for amount, years in dated)
-        except OverflowError:
-            return math.inf
+        total = 0.0
+        for amount, years in dated:
+            exponent = -years * log_base
+            if exponent > 700.0:
+                return math.copysign(math.inf, amount)
+            if exponent < -700.0:
+                continue
+            total += amount * math.exp(exponent)
+        return total if math.isfinite(total) else math.copysign(math.inf, total)
 
-    # Tolerance scales with the cash-flow magnitude so tiny portfolios are not
-    # accepted at the first midpoint merely because their absolute NPV is small.
     tolerance = 1e-13 * max(sum(abs(amount) for amount, _ in dated), 1e-300)
+    sign_changes = sum(
+        1 for (_, a), (_, b) in zip(ordered, ordered[1:]) if (a < 0) != (b < 0)
+    )
+
+    def _bisect(low: float, f_low: float, high: float, f_high: float) -> float | None:
+        if not (math.isfinite(f_low) and math.isfinite(f_high)):
+            # Allow one infinite endpoint with opposite sign when searching near -1.
+            if math.isnan(f_low) or math.isnan(f_high):
+                return None
+        if abs(f_low) <= tolerance:
+            return low
+        if abs(f_high) <= tolerance:
+            return high
+        if math.copysign(1.0, f_low) == math.copysign(1.0, f_high):
+            return None
+        for _ in range(200):
+            middle = (low + high) / 2.0
+            f_middle = npv(middle)
+            if math.isnan(f_middle):
+                return None
+            if abs(f_middle) <= tolerance or high - low <= 1e-12:
+                return middle
+            if math.copysign(1.0, f_middle) == math.copysign(1.0, f_low):
+                low, f_low = middle, f_middle
+            else:
+                high, f_high = middle, f_middle
+        return (low + high) / 2.0
+
+    # When cash flows change sign more than once, Descartes' rule allows multiple roots:
+    # probe a deterministic grid across (-1, 1e6] and reject ambiguous multi-root sequences.
+    if sign_changes > 1:
+        grid = (
+            [-0.999999, -0.999, -0.99, -0.95]
+            + [round(-0.90 + 0.05 * i, 4) for i in range(18)]
+            + [round(0.0 + 0.02 * i, 4) for i in range(101)]
+            + [2.5, 3.0, 4.0, 5.0, 7.5, 10.0, 20.0, 50.0, 100.0, 500.0, 2000.0, 10_000.0, 100_000.0, 1_000_000.0]
+        )
+        brackets: list[tuple[float, float, float, float]] = []
+        vals = [(r, npv(r)) for r in grid]
+        for (r0, v0), (r1, v1) in zip(vals, vals[1:]):
+            if math.isnan(v0) or math.isnan(v1):
+                continue
+            if abs(v0) <= tolerance:
+                brackets.append((r0, v0, r0, v0))
+            elif math.copysign(1.0, v0) != math.copysign(1.0, v1):
+                brackets.append((r0, v0, r1, v1))
+        if vals and abs(vals[-1][1]) <= tolerance:
+            brackets.append((vals[-1][0], vals[-1][1], vals[-1][0], vals[-1][1]))
+        # Deduplicate adjacent zero hits
+        if len(brackets) != 1:
+            return None
+        r0, v0, r1, v1 = brackets[0]
+        return r0 if r0 == r1 else _bisect(r0, v0, r1, v1)
+
     lower = -0.999999
     f_lower = npv(lower)
     upper = 1.0
     f_upper = npv(upper)
-    while math.copysign(1.0, f_lower) == math.copysign(1.0, f_upper) and upper < 1_000_000.0:
+    while not math.isnan(f_lower) and not math.isnan(f_upper) and math.copysign(1.0, f_lower) == math.copysign(1.0, f_upper) and upper < 1_000_000.0:
         upper = min(upper * 2.0 + 1.0, 1_000_000.0)
         f_upper = npv(upper)
-    if not math.isfinite(f_lower) or not math.isfinite(f_upper) or math.copysign(1.0, f_lower) == math.copysign(1.0, f_upper):
+    if math.isnan(f_lower) or math.isnan(f_upper) or math.copysign(1.0, f_lower) == math.copysign(1.0, f_upper):
         return None
-    for _ in range(200):
-        middle = (lower + upper) / 2.0
-        f_middle = npv(middle)
-        if abs(f_middle) <= tolerance or upper - lower <= 1e-12:
-            return middle
-        if math.copysign(1.0, f_middle) == math.copysign(1.0, f_lower):
-            lower, f_lower = middle, f_middle
-        else:
-            upper, f_upper = middle, f_middle
-    return (lower + upper) / 2.0
+    return _bisect(lower, f_lower, upper, f_upper)
 
 
 def _modified_dietz(
