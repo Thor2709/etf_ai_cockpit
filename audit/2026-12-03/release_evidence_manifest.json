@@ -1,0 +1,144 @@
+{
+  "schema_version": "audit-release-evidence-manifest.v1",
+  "generated_utc": "2026-12-03T03:34:00Z",
+  "repository": "Thor2709/etf_ai_cockpit",
+  "branch": "audit/2026-12-03-hardening",
+  "baseline_commit": "47b99b321d8e4369aabc6b2bef082ccfa6dff090",
+  "baseline_tree": "6470b0399c3e5b508c429063d86797f8062696b9",
+  "verified_code_commit": "38a7d9c1855f095a96290c71c71a052cf91b8fb7",
+  "verified_code_tree": "c5c77653949da8bc7f1669c4c64bd960398a93db",
+  "safety_invariants": {
+    "execution_allowed": false,
+    "controls_paper_enabled": false,
+    "rank_authority": false,
+    "promotion_applied": false,
+    "work2_writes": 0,
+    "root_repo_modified": false
+  },
+  "signature_verification": {
+    "status": "unsigned_blocked",
+    "reason": "ETF_COCKPIT_RELEASE_SIGNING_KEY not provisioned locally; symmetric HMAC-SHA256 not publicly verifiable without shared secret (F21/F22).",
+    "detached_intake_signature": "missing"
+  },
+  "independent_review": {
+    "status": "unavailable",
+    "reason": "Owner global rule 'No subagents (owner 2026-11-30)' prohibits launching a separate agent; full 2,008-line diff self-review completed directly."
+  },
+  "platform_and_profile_statuses": {
+    "windows_source_core": {
+      "status": "PASS_WITH_EXCLUSIONS",
+      "os": "Windows-11-AMD64",
+      "python": "3.13.14",
+      "rust_cargo": "1.100.0",
+      "collected": 11298,
+      "passed": 11279,
+      "failed": 0,
+      "errors": 0,
+      "skipped": 17,
+      "xfailed": 2,
+      "xpassed": 0,
+      "wall_clock_seconds": 619.46,
+      "exclusions": [
+        "11 Windows unprivileged symlink skips (covered by Linux CI)",
+        "2 POSIX-only OS API skips (RLIMIT_AS, /proc)",
+        "2 worktree-relative local weight skips (Docling & FastEmbed independently verified offline)",
+        "2 missing optional package skips (mcp, pypdf)"
+      ]
+    },
+    "windows_optional_ai_cpu_gpu": {
+      "status": "PARTIAL_PASS",
+      "gpu": "NVIDIA GeForce RTX 5070 Laptop GPU (7.93 GiB VRAM, torch 2.12.1+cu130)",
+      "verified_stacks": [
+        "Chronos-2 (shadow, CPU+CUDA)",
+        "TimesFM-3.0 (CPU+CUDA)",
+        "Toto-2.0-4m (CPU+CUDA)",
+        "LightGBM 4.7.0",
+        "skfolio 1.12.9",
+        "ARCH 9.0.0",
+        "statsmodels 0.15.0",
+        "FastEmbed 0.9.1 (bge-small-en-v1.5-onnx-Q)",
+        "Docling 2.150.0 (offline worker)",
+        "EdgarTools 6.1.0"
+      ],
+      "unverified_or_blocked": [
+        "mcp (not installed)",
+        "pypdf (not installed)",
+        "pip-audit (not installed)",
+        "Toto-2.0-1B (not benchmarked in this pass)",
+        "TimesFM-2.5-200m (not benchmarked in this pass)"
+      ]
+    },
+    "pinned_release_environment_python_3_12_10": {
+      "status": "FAIL_HOST_DRIFT",
+      "command": "python scripts/release_gate.py --root . --verify-environment",
+      "exit_code": 1,
+      "reason": "Host .venv uses Python 3.13.14 != pinned 3.12.10, misses pip-audit & pypdf, and has 6 minor version drifts."
+    },
+    "linux_packaged_ci": {
+      "status": "INSUFFICIENT_EVIDENCE",
+      "reason": "Not executed on local Windows host; requires owner push/PR trigger on GitHub Actions ubuntu-24.04 + windows-latest."
+    },
+    "unattended_soak_24h_72h": {
+      "status": "INSUFFICIENT_EVIDENCE",
+      "reason": "No 24h/72h continuous wall-clock soak executed in this bounded session."
+    }
+  },
+  "gate_command_outcomes": {
+    "pytest_full_windows_two_phase": {"exit_code": 0, "passed": 11279, "failed": 0, "skipped": 17, "xfail": 2},
+    "pytest_mutations_10_critical": {"exit_code": 0, "killed": 10, "total": 10},
+    "pytest_property_and_rust_ffi": {"exit_code": 0, "passed": 5, "hypothesis_examples": 470},
+    "cargo_build_release_locked": {"exit_code": 0},
+    "cargo_test_locked": {"exit_code": 0},
+    "ruff_changed_and_new_files_31": {"exit_code": 0, "errors": 0},
+    "ruff_ci_release_gate_targets": {"exit_code": 0, "errors": 0},
+    "mypy_ci_release_gate_targets": {"exit_code": 0, "errors": 0},
+    "compileall_src_scripts": {"exit_code": 0},
+    "pip_wheel_build": {"exit_code": 0, "artifact": "etf_ai_cockpit-1.1.0b1-py3-none-any.whl", "bytes": 9076030, "sha256": "5684b1d32bd40ef8e50184ab69035d37bec96650713794328047c2f99cb2d748"},
+    "programme_execution_check": {"exit_code": 1, "registry_valid": true, "projection_fresh": true, "note": "PREVIEW_ONLY_NOT_CLEAN_MAIN on feature branch"},
+    "check_release_certification": {"exit_code": 1, "status": "blocked", "blockers": ["ISSUE-0214 (planned)", "legal_terms_registry professional_review_required=true", "signed ISSUE-0152 release manifest missing"]},
+    "supply_chain_scan": {"exit_code": 1, "secret_scan": "passed", "failures": ["licence metadata missing: pip-audit, pypdf", "pip-audit unavailable", "detached intake signature missing"]}
+  },
+  "external_test_artifacts": {
+    "junit-parallel.xml": {
+      "location": "scratch/stage_f_final/junit-parallel.xml",
+      "sha256": "6e3c47ed911c1d10c3b7f0d74f181f1a94a96fac8657059bdff3e993d35dc9d0",
+      "tests": 11275
+    },
+    "junit-serial.xml": {
+      "location": "scratch/stage_f_final/junit-serial.xml",
+      "sha256": "b5082b05c23b86c48b88d9dc3767511e8ac6e56c371329a96aa5a59095a0a2c8",
+      "tests": 23
+    }
+  },
+  "audit_artifacts": [
+    {"path": "audit/2026-12-03/ai_runtime_report.md", "bytes": 5096, "sha256": "d31e09fdc0135a02fbb17ef2f68ddb6cc184c9d52288f1ce9352814064c5abfa"},
+    {"path": "audit/2026-12-03/audit_progress.md", "bytes": 3534, "sha256": "75a96bb249cf80af5f4b717d85c1383b5e32fd04fdc4b878420ccc2a0e138f87"},
+    {"path": "audit/2026-12-03/baseline.json", "bytes": 1220, "sha256": "d5192bd4e9cb646f341a3286a5d02e4413580b7ea22bfa3d1cc3699915059d74"},
+    {"path": "audit/2026-12-03/bughunt_crosswalk.csv", "bytes": 1045300, "sha256": "d065242efb45f0c6a121aa3f03d47466c6e4f9d0395d00b5e6e44af8a6e470cf"},
+    {"path": "audit/2026-12-03/certification_report.md", "bytes": 12597, "sha256": "c0a34957694254fc32133a8df47cd8af00ca6bd3fb87350645bfdb6be2653a31"},
+    {"path": "audit/2026-12-03/defect_register.csv", "bytes": 31626, "sha256": "85266cb1b2d93b3b007de5f57b9132999e5b1078727794ffaa36b84547897e7a"},
+    {"path": "audit/2026-12-03/environment.json", "bytes": 5947, "sha256": "788516bf8cf732e98e5c2d9806dcc64a227c265c1dca2f82c63d615b6452d322"},
+    {"path": "audit/2026-12-03/final_audit_report.md", "bytes": 11367, "sha256": "ef01fe7f8df7625a144ebc9480df4326eaa52fb776db316fe330d1304f1ac28c"},
+    {"path": "audit/2026-12-03/financial_reconciliation.csv", "bytes": 45243, "sha256": "1040768482475ba0d3adec928b6ece0e6f21a666ca533d17e4557e0855b4732e"},
+    {"path": "audit/2026-12-03/paper_ledger_reconciliation.csv", "bytes": 8681, "sha256": "f9f88835e502cc8acfa465d1aebc8c2ce5404a6327e24fcade2eabb55a7dde27"},
+    {"path": "audit/2026-12-03/paper_readiness.json", "bytes": 7523, "sha256": "d7d84880a39f9aa9ff58c6ec76b361dbf5ec370d5dfcc5235bdfb719e814cdd4"},
+    {"path": "audit/2026-12-03/performance_report.json", "bytes": 7094, "sha256": "b9f243859a7515ab17bebd1aea6c2c11acc06f9843c91bbf40209f32b851dc91"},
+    {"path": "audit/2026-12-03/performance_samples.csv", "bytes": 14902, "sha256": "4444796ead6142a9c1f1c450e08e40c2707168ce8f9be4b33896cf8b1e3421e7"},
+    {"path": "audit/2026-12-03/pit_leakage_report.md", "bytes": 1131, "sha256": "b9a5fd5e98b4fb6aebab4dcd25a4f8ef6725a0314ef34acb1c9a02dd3c6479a2"},
+    {"path": "audit/2026-12-03/rag_evaluation.csv", "bytes": 5195, "sha256": "25be76422ed0903051491fb37c31bb70cb900887b41e8004132958693f856a51"},
+    {"path": "audit/2026-12-03/rank_validation_report.md", "bytes": 2367, "sha256": "f3bf5b78a2d20084a8e55eed2dcb7db7b6c00fba04afd5d61e450527921c16c2"},
+    {"path": "audit/2026-12-03/requirements_traceability.csv", "bytes": 162087, "sha256": "82054db76ba08be671545379f27c87276ead83a38e875fdda9d7066b4c9cbc1e"},
+    {"path": "audit/2026-12-03/resilience_report.md", "bytes": 1123, "sha256": "e814606b778d093b19f02cbc863d0217b7b5702dad1fce0a7899278132c6d106"},
+    {"path": "audit/2026-12-03/security_matrix.csv", "bytes": 3056, "sha256": "9e2756817c17bccba1e327c682f1d47330158af2604e7ca6a8eb2570c93b1326"},
+    {"path": "audit/2026-12-03/source_review_inventory.csv", "bytes": 694954, "sha256": "e5aa95d9369648ca4cab1b5074624919a8abc45d5e28e17a6c879cf614f0e6f4"},
+    {"path": "audit/2026-12-03/test_inventory.csv", "bytes": 3331060, "sha256": "5452b5b380cd0484d5d89c423137dc1918866218a085db9267eb7f0d1935a960"}
+  ],
+  "rollback_path": "Isolated branch audit/2026-12-03-hardening above unchanged main 47b99b321d8e4369aabc6b2bef082ccfa6dff090; rollback via git checkout main or git worktree remove.",
+  "owner_release_decision_required": [
+    "Approve push and PR creation to trigger pinned Python 3.12.10 Linux + Windows release-gate CI.",
+    "Assign independent second reviewer per section 11.2 item 5.",
+    "Authorise ISSUE-0214 GitHub issue sync (F20) and nightly OOM chunked-refresh fix (N07) + 2 clean shadow nights before paper launch.",
+    "Authorise read-write work2 migration for 24,997 null known_at rows (F23), scoreboard/backfill reconciliation (F24), and raw/snapshot retention policy.",
+    "Complete professional legal review (F30), provision protected signing key / asymmetric signing decision (F21/F22), and confirm release tag version."
+  ]
+}
