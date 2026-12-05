@@ -1800,7 +1800,9 @@ def portfolio_page(page: ft.Page | None, state: AppState, *, _deferred: bool = F
         total = _total_value(analysis)
         series = load_portfolio_performance_series(metric="twr_index", date_range="custom" if ui["range"] == "Custom" else ui["range"], aggregation="day", currency="EUR",
                                                     custom_start=str(performance.custom_start.value or "") or None, custom_end=str(performance.custom_end.value or "") or None)
-        stats = portfolio_view.series_stats([point.value for point in getattr(series, "points", ())], reason=series.reason)
+        stats = portfolio_view.series_stats(
+            [point.value for point in series.points], reason=series.reason, status=series.status
+        )
         invested = [line.weight for line in lines()]
         hhi = portfolio_view.herfindahl(invested)
         cash_weight = analysis.current_cash_weight

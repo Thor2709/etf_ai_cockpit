@@ -61,6 +61,7 @@ def series_stats(
     *,
     reason: str | None = None,
     metric: str = "twr_index",
+    status: str = "available",
 ) -> SeriesStats:
     """Return, annualised volatility of simple steps and deepest drawdown of a positive index series."""
     clean = [v for v in (_finite(item) for item in values) if v is not None]
@@ -76,6 +77,8 @@ def series_stats(
             None,
             reason or f"Metric '{metric}' is not a time-weighted return index.",
         )
+    if status != "available" or len(clean) != len(values):
+        return SeriesStats(first, last, None, None, None, reason or "Saved valuation history is incomplete.")
     if first <= 0.0:
         return SeriesStats(first, last, None, None, None, reason or "Return statistics require positive starting index values.")
     if any(v <= 0.0 for v in clean):
@@ -110,7 +113,10 @@ def performance_insight(
     clean = [v for v in (_finite(getattr(p, "value", None)) for p in points) if v is not None]
     status = str(getattr(series, "status", "unavailable") or "unavailable")
     reason = str(getattr(series, "reason", "") or "")
-    if status == "unavailable" or not clean:
+    if status in {"stale", "partial"} and clean:
+        message = f"Saved portfolio valuation history is {status}."
+        return f"{message} {reason}" if reason else message
+    if status != "available" or not clean:
         return reason or no_history
 
     if metric in _INDEX_METRICS:
