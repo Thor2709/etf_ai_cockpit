@@ -64,6 +64,17 @@ def test_covariance_estimators_are_psd_and_report_oos_selection_tail_risk_and_co
     assert report["tail_risk"]["liquidity_adjusted"]["status"] == "available"
 
 
+def test_invalid_allocation_has_no_weight_sum() -> None:
+    prices, allocation = _fixture(periods=10)
+    allocation.loc[0, "current_weight"] = np.nan
+
+    report = build_robust_risk_report(prices, allocation)
+
+    assert report["reason_code"] == "invalid_allocation_weight"
+    assert report["portfolio"]["weight_sum"] is None
+    assert report["portfolio"]["annualised_volatility"] is None
+
+
 def test_ill_conditioned_fixture_is_visibly_regularised_and_diagonal_baseline_exists() -> None:
     prices, allocation = _fixture()
     duplicate = prices[prices["etf_id"] == "ETF0"].copy()
