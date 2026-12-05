@@ -481,8 +481,9 @@ def calculate_etf_liquidity(
     # currency evidence leaves euro turnover unavailable.
     native_currency = _native_currency(config, frame, instrument)
     latest_date = frame["_date"].iloc[-1]
-    # End-of-day cutoff (as for the price rows): same-day FX stamped after 00:00 UTC is knowable.
-    decision_time = _as_of_timestamp(as_of, latest_date)
+    # Without an explicit cutoff, the latest observed session is a date-only input.
+    latest_session = latest_date.date()
+    decision_time = _as_of_timestamp(as_of, latest_session)
     fx = _fx_context(fx_evidence, native_currency, decision_time)
     turnover_is_eur = fx["fx_rate_to_eur"] is not None
     fx_rate_to_eur = fx["fx_rate_to_eur"]
@@ -509,7 +510,7 @@ def calculate_etf_liquidity(
     volatility = _finite(returns.tail(60).std()) if len(returns) >= 2 else None
     zero_days = int((recent_volume <= 0).sum())
     zero_rate = zero_days / len(recent_volume) if len(recent_volume) else None
-    quote = _quote_context(quote_evidence, instrument, as_of, latest_date, _native_currency(config, frame, instrument))
+    quote = _quote_context(quote_evidence, instrument, as_of, latest_session, native_currency)
     effective_spread = quote.get("quoted_spread_bps") if quote.get("quoted_spread_bps") is not None else spread_bps
     spread_source = "quoted_bid_ask" if quote.get("quoted_spread_bps") is not None else "high_low_proxy" if spread_bps is not None else "unavailable"
     order = max(0.0, _finite(order_value_eur) or 0.0)
