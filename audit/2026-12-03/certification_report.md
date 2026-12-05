@@ -1,4 +1,30 @@
-# Independent Certification & Readiness Report (2026-12-03)
+# Certification and readiness
+
+## 5 December 2026 candidate evidence
+
+Product commit `5de1f725a2416cb5f3084f3cce8d087a726a949c`, tree `1ed3779b33a33b3155dc2c040d771867f4c30a25`. Base `47b99b321d8e4369aabc6b2bef082ccfa6dff090`.
+The protected validation classifier selected tier H. The local Windows run used CPython 3.12.10 and the locked native kernel.
+The separate stable certification check on this commit returned **blocked**. It reports ISSUE-0214 planned, professional legal review outstanding and the signed release manifest absent.
+
+| Check | Result |
+| --- | --- |
+| Local unsigned Windows gate | PASSED, exit 0 |
+| Full Windows suite | 11,319 collected, 11,256 passed, 0 failed, 0 errors, 61 skipped and 2 xfailed. All reported cases reconcile with the parallel and serial collection. Runtime 12.0 minutes. |
+| Portable package | package_build passed, source_package_parity passed, package_smoke passed, sbom passed. The smoke test used the built package. |
+| Static and native | Changed-file and CI Ruff, CI Mypy, compileall and protected Python requirements passed. Locked Rust build and cargo test passed against the same Rust source tree. Cargo reported zero Rust unit tests. The Python suite supplies kernel coverage. |
+| UI renders | 43/43 unique routes across an isolated Wave 4 sweep and retries. The shared sweep rendered 40/43. Release readiness, Roadmap and Sectors rendered in fresh browser sessions. The shared session logged a WebAssembly memory error at Release readiness. |
+| Performance | The local gate uses the default profile. The strict measurement check found 12 unmeasured budgets and returned insufficient evidence. The measured 3 December timings apply to the historical profile. |
+| Independent and hosted checks | Separate human review and hosted packaged Windows and Linux verdicts are pending. |
+
+The first pinned run at `999a3f32` reported 25 parallel failures. Seven quote controls supplied timestamp cutoffs where they required date-only inputs. The no-cutoff fallback also excluded same-session FX. Seventeen downloader tests used a redundant mock for a removed private helper. Commit `5de1f725` corrected the cases and all 164 affected tests passed before the fresh run. The explicit midnight exclusion regression was retained.
+
+S1-04 excludes the mapping one microsecond before creation and includes it at equality. Forcing equal timestamps reproduced the earlier test failure. Twenty-four unforced local samples showed no equality, with a closest pair 2,988 microseconds apart. GitHub did not record the failing pair, so the runner cause remains unconfirmed. [Windows failure](https://github.com/Thor2709/etf_ai_cockpit/actions/runs/47266966952/job/144819991506)
+
+F20 still requires an authorised programme sync and an independent zero-action readback. F21 and F22 still require protected signatures and hosted evidence. Professional legal review, long soak, optional runtime coverage and paper readiness remain open. The N07 code fix has regression evidence. Production-scale refresh and two clean shadow nights still require operational evidence. [Programme convergence failure](https://github.com/Thor2709/etf_ai_cockpit/actions/runs/46789143523)
+
+The evidence manifest names the tested product commit. The later audit-only commit carries the reports. The hosted acceptance checks must use the submitted head under the delivery workflow.
+
+## 3 December historical checkpoint
 
 - **Repository:** `Thor2709/etf_ai_cockpit`
 - **Audited Baseline:** `47b99b321d8e4369aabc6b2bef082ccfa6dff090` (tree `6470b0399c3e5b508c429063d86797f8062696b9`)

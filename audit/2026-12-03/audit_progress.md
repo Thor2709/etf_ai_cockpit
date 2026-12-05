@@ -1,4 +1,13 @@
-# Audit Progress Checkpoint (2026-12-03) — COMPLETE (STAGES A–F)
+# Audit progress
+
+## 5 December 2026 remediation checkpoint
+
+- Product candidate `5de1f725a2416cb5f3084f3cce8d087a726a949c` is on `audit/2026-12-03-hardening`. Main stayed at `47b99b32`.
+- Local queue checkpoints are `d09ea695` (Wave 1), `b85f0e56` (Wave 2), `efb79c28` (Wave 3), `3a80f027` (Wave 4), `999a3f32` (S1-04), and `5de1f725` (full-run compatibility correction).
+- The pinned Windows gate passed. The suite recorded 11,319 collected, 11,256 passed, 0 failed, 0 errors, 61 skipped and 2 xfailed. The first candidate's 25 failed cases are retained as superseded diagnostics.
+- Updated the defect register, historical crosswalk, source inventory, test inventory and certification evidence. Hosted packaged Windows and Linux checks and independent human review remain pending. The certification report records the performance, convergence, signing, legal and paper-readiness gates.
+
+## 3 December historical checkpoint
 
 - **Repository:** `Thor2709/etf_ai_cockpit`
 - **Baseline SHA:** `47b99b321d8e4369aabc6b2bef082ccfa6dff090` (tree `6470b0399c3e5b508c429063d86797f8062696b9`)

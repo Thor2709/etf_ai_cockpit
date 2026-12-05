@@ -1,4 +1,22 @@
-# ETF AI Cockpit — Final Adversarial Audit & Hardening Dossier (2026-12-03)
+# ETF AI Cockpit audit and hardening dossier
+
+## 5 December 2026 results
+
+The remediation branch contains Wave 1 through Wave 4 and the deterministic S1-04 check. Main remains `47b99b32`. The local candidate is `5de1f725a2416cb5f3084f3cce8d087a726a949c`. The local unsigned Windows gate passed; the full suite recorded 11,319 collected, 11,256 passed, 0 failed, 0 errors, 61 skipped and 2 xfailed. The stable release and paper launch remain blocked.
+
+| Work | Verified change or disposition |
+| --- | --- |
+| Wave 1, `d09ea695` | N07-N10 cover bounded refresh I/O, price units and corporate actions. N07 still needs a production-scale check. |
+| Wave 2, `b85f0e56` and `5de1f725` | N11-N19 cover point-in-time liquidity and valuation, fiscal evidence, fixed-income freshness, Sparebank inputs and ordinary-fund cohort fallback. Yahoo values and labels normalize together, and ambiguous older Yahoo labels withhold valuation. |
+| Wave 3, `efb79c28` | N20-N22 reject invalid training prices, mixed-instrument cash inputs and unsupported allocation totals. Existing drawdown, one-session-per-date, score provenance, historical cache-miss and conflicting-fill controls passed their targeted checks. |
+| Wave 4, `3a80f027` | N23 withholds statistics for incomplete valuation series. Existing forecast-unit and capital-allocation regressions passed. The UI rendered all 43 routes across the sweep and fresh retries. |
+| S1-04, `999a3f32` | N24 verifies both sides of the inclusive timestamp boundary. |
+
+The register contains 54 records. The crosswalk retains 1,514 historical handles and the source inventory contains 4,739 paths. The 25-case offline retrieval repeat matched the original artifact byte for byte. It supported 14/15 answerable examples, abstained on 3/5 unanswerable examples, and quarantined 5/5 adversarial documents in the audit evaluator. The 0.62 threshold is part of that evaluator. The app retrieval path returns source hits and supplies no equivalent answerability verdict. Hybrid retrieval stays disabled.
+
+Historical case coverage still needs a case-by-case disposition for the conditional probability-of-default horizon, ETF partial-hedge assumptions, the named Sparebank cases without specific current regressions, and the Stellantis industrial versus captive-finance debt caveat. Code evidence and an empirical outcome are reported at their measured scope. This run used isolated test, render and package roots. The real work2 store was not modified.
+
+## 3 December historical checkpoint
 
 - **Repository:** `Thor2709/etf_ai_cockpit`
 - **Baseline:** `47b99b321d8e4369aabc6b2bef082ccfa6dff090` (PR #1206, tree `6470b0399c3e5b508c429063d86797f8062696b9`)
