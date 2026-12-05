@@ -389,8 +389,22 @@ def _input_value(rule: Mapping[str, object], context: Mapping[str, object]) -> f
     if transform == "normalised_roe_spread_percentage_points":
         roe = _number(_path(context, str(rule["source"])))
         assumptions = context.get("assumptions")
+        valuation_section = context.get("valuation")
+        if (
+            (isinstance(assumptions, Mapping) and assumptions.get("assumption_errors"))
+            or (isinstance(valuation_section, Mapping) and (
+                valuation_section.get("assumption_errors")
+                or valuation_section.get("reason_code") == "VALUATION_ASSUMPTIONS_INVALID"
+            ))
+        ):
+            return None
         cost_pct = _first_number(assumptions, "cost_of_equity_pct")
         cost_ratio = _first_number(assumptions, "cost_of_equity")
+        cost_alias = _first_number(assumptions, "k")
+        if cost_ratio is not None and cost_alias is not None and not math.isclose(cost_ratio, cost_alias, abs_tol=1e-9):
+            return None
+        if cost_ratio is None:
+            cost_ratio = cost_alias
         if cost_pct is not None and cost_ratio is not None and not math.isclose(cost_pct, cost_ratio * 100.0, abs_tol=1e-9):
             return None
         if roe is None:
@@ -399,19 +413,29 @@ def _input_value(rule: Mapping[str, object], context: Mapping[str, object]) -> f
             return roe * 100.0 - cost_pct
         return None if cost_ratio is None else (roe - cost_ratio) * 100.0
     if transform == "owner_value_vs_decision_price_percent":
+        assumptions = context.get("assumptions")
+        valuation_section = context.get("valuation")
+        if (
+            (isinstance(assumptions, Mapping) and assumptions.get("assumption_errors"))
+            or (isinstance(valuation_section, Mapping) and (
+                valuation_section.get("assumption_errors")
+                or valuation_section.get("reason_code") == "VALUATION_ASSUMPTIONS_INVALID"
+            ))
+        ):
+            return None
         owner_value = _number(_path(context, "valuation.central_owner_value_per_ec"))
         if owner_value is None:
             owner_value = _first_number(_path(context, "valuation.central_owner_value_per_ec"), "value", "value_per_ec")
-        assumed_value = _first_number(context.get("assumptions"), "central_owner_value_per_ec", "owner_value_per_ec")
+        assumed_value = _first_number(assumptions, "central_owner_value_per_ec", "owner_value_per_ec")
         if owner_value is not None and assumed_value is not None and not math.isclose(owner_value, assumed_value, abs_tol=1e-9):
             return None
         if owner_value is None:
             canonical_value = _path(context, "valuation.central_owner_value_per_ec")
-            if isinstance(canonical_value, Mapping) and canonical_value.get("status") == "unavailable":
+            if isinstance(canonical_value, Mapping) and canonical_value.get("status") != "resolved":
                 return None
             owner_value = assumed_value
         price = _number(context.get("decision_price"))
-        return None if owner_value is None or price is None or price == 0 else (owner_value / price - 1.0) * 100.0
+        return None if owner_value is None or price is None or price <= 0 else (owner_value / price - 1.0) * 100.0
     if transform == "event_value_accretion_percent":
         event_analysis = context.get("events")
         event_rows = _field(event_analysis, "events", ())

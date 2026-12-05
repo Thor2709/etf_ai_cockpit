@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 from collections.abc import Callable, Mapping
+from datetime import date, datetime
 
 import numpy as np
 import pandas as pd
@@ -43,15 +44,34 @@ def _latest_timestamp(value: object) -> pd.Timestamp | None:
     return parsed if isinstance(parsed, pd.Timestamp) and not pd.isna(parsed) else None
 
 
+_MINOR_UNIT_CURRENCIES = frozenset({"GBp", "GBX", "ILA", "ZAc"})
+
+
+def _currency_key(value: str) -> str:
+    text = value.strip()
+    return text if text in _MINOR_UNIT_CURRENCIES else text.upper()
+
+
+def _is_date_only(value: object) -> bool:
+    if isinstance(value, date) and not isinstance(value, datetime):
+        return True
+    if isinstance(value, str):
+        text = value.strip()
+        return len(text) == 10 and "T" not in text and " " not in text and ":" not in text
+    return False
+
+
 def _as_of_timestamp(value: object, fallback: object) -> pd.Timestamp | None:
+    chosen = value
     parsed = _latest_timestamp(value)
     if parsed is None:
+        chosen = fallback
         parsed = _latest_timestamp(fallback)
     if parsed is None:
         return None
-    # A date-only as-of value represents the end of that observed day for the
-    # purpose of quote freshness, without inventing a timezone or exchange.
-    if parsed.hour == 0 and parsed.minute == 0 and parsed.second == 0:
+    # Only a date-only as-of value represents the end of that observed day for
+    # quote freshness; explicit midnight timestamps (e.g. 00:00:00Z) stay exact.
+    if _is_date_only(chosen):
         return parsed + pd.Timedelta(hours=23, minutes=59, seconds=59)
     return parsed
 
@@ -62,11 +82,11 @@ def _native_currency(config: AppConfig, frame: pd.DataFrame, instrument_id: str)
     currencies: set[str] = set()
     configured = config.universe.find(instrument_id)
     if configured is not None and _text(configured.currency):
-        currencies.add(str(configured.currency).strip().upper())
+        currencies.add(_currency_key(str(configured.currency)))
     if "currency" in frame.columns:
         observed = frame["currency"].dropna().map(_text).dropna()
-        if not observed.empty:
-            currencies.add(str(observed.iloc[-1]).upper())
+        for value in observed:
+            currencies.add(_currency_key(str(value)))
     return next(iter(currencies)) if len(currencies) == 1 else None
 
 

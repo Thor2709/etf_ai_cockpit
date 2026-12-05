@@ -496,7 +496,17 @@ def valuation(claim: ECClaimState | Mapping[str, object], *, price: float | None
         return {"status": "unavailable", "standalone": standalone, "reason_code": "VALUATION_ASSUMPTIONS_INVALID", "certified": False, "certification": certification, "execution_allowed": False}
     assumptions = normalise_valuation_assumptions(assumptions)
     if assumptions.get("assumption_errors"):
-        return {"status": "unavailable", "standalone": standalone, "reverse": {"status": "unavailable", "reason_code": "VALUATION_ASSUMPTIONS_INVALID"}, "reason_code": "VALUATION_ASSUMPTIONS_INVALID", "assumption_errors": assumptions["assumption_errors"], "certified": False, "certification": certification, "execution_allowed": False}
+        return {
+            "status": "unavailable",
+            "standalone": standalone,
+            "reverse": {"status": "unavailable", "reason_code": "VALUATION_ASSUMPTIONS_INVALID"},
+            "central_owner_value_per_ec": {"status": "unavailable", "reason_code": "VALUATION_ASSUMPTIONS_INVALID"},
+            "reason_code": "VALUATION_ASSUMPTIONS_INVALID",
+            "assumption_errors": assumptions["assumption_errors"],
+            "certified": False,
+            "certification": certification,
+            "execution_allowed": False,
+        }
     reverse = None
     if "price_to_book" in assumptions and "k" in assumptions and "g" in assumptions:
         reverse = reverse_valuation(float(assumptions["price_to_book"]), k=float(assumptions["k"]), g=float(assumptions["g"]))
