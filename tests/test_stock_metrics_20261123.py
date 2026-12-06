@@ -83,7 +83,7 @@ def _period(year: int, *, known: str | None = None, **overrides: float) -> sm.Pe
     values = {
         "revenue": 1000.0, "gross_profit": 400.0, "ebit": 200.0, "da": 60.0, "pretax_income": 180.0, "income_tax": 45.0,
         "net_income_parent": 100.0, "cfo": 220.0, "capex": 70.0, "dividends_paid": 30.0, "equity_parent": 900.0,
-        "minority_interest": 0.0, "ib_debt": 300.0, "lease_liabilities": 50.0, "cash_sti": 150.0, "total_assets": 2000.0,
+        "minority_interest": 0.0, "preferred_equity": 0.0, "ib_debt": 300.0, "lease_liabilities": 50.0, "cash_sti": 150.0, "total_assets": 2000.0,
         "shares_outstanding": 10.0,
     }
     values.update(overrides)

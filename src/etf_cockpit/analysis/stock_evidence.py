@@ -54,6 +54,9 @@ class MarketInputs:
     shares_fallback_known_at: datetime | None = None
     unavailable_reason: str | None = None
     market_cap_provider: float | None = None  # independent provider market cap (reporting currency), consistency check only
+    # How the provider cap reached the price date. A cap rolled forward by price alone assumes an unchanged share
+    # count: it is a gross-error check (split, ADR, share class), not evidence of the price-date market cap.
+    market_cap_provider_basis: str | None = None
     # Evidenced split events (date, new shares per old share) and the first date from which the split history is
     # evidenced. ``None`` means the caller supplies share counts and prices on one basis (no stored price history).
     splits: tuple[tuple[date, float], ...] = ()
@@ -233,10 +236,17 @@ def _metric(key: str, **kwargs: object) -> Metric:
     return Metric(**values)  # type: ignore[arg-type]
 
 
-def _preferred(period: sm.Period) -> float:
-    """Reported equity-classified preferred stock of a balance (zero when the filing reports none)."""
+_EV_FORMULA = "market cap + net debt + minority interest + preferred equity (book)"
+_PB_FORMULA = "market cap / (parent equity - preferred equity)"
 
-    return sm._finite(period.values.get("preferred_equity")) or 0.0
+
+def _preferred(period: sm.Period) -> float | None:
+    """Reported equity-classified preferred stock of a balance; None when the tag is missing or invalid.
+
+    A missing tag is not evidence of no preferred stock: an unknown senior claim is never a zero.
+    """
+    value = sm._finite(period.values.get("preferred_equity"))
+    return value if value is not None and value >= 0 else None
 
 
 def _missing(key: str, reason: str, formula: str = "") -> Metric:
@@ -430,7 +440,8 @@ class _Builder:
         if consistent is False:
             self.notes.append(f"{mismatch}; market capitalization is unavailable.")
             return None, str(mismatch), {}
-        return value, None, {"basis": "spot", "as_of": self.market.price_date.isoformat() if self.market.price_date else as_of, "source": f"price x shares ({source})"}
+        checked = f"; cross-checked against the {self.market.market_cap_provider_basis}" if self.market.market_cap_provider is not None and self.market.market_cap_provider_basis else ""
+        return value, None, {"basis": "spot", "as_of": self.market.price_date.isoformat() if self.market.price_date else as_of, "source": f"price x shares ({source}){checked}"}
 
     # ----- build -----------------------------------------------------------------------
 
@@ -885,35 +896,43 @@ class _Builder:
         elif net.available and net.as_of != minority.period_end.isoformat():
             ev = None
             ev_reason = f"period_mismatch between net debt ({net.as_of}) and minority interest ({minority.period_end.isoformat()}); an enterprise value never combines claims from different balance sheets"
+        elif _preferred(minority) is None:
+            ev = None
+            ev_reason = f"missing_preferred_equity: no valid preferred stock value on the {minority.period_end.isoformat()} balance (report zero explicitly when none exists)"
         elif self._period_currency_mismatch(minority, ("preferred_equity",), self.reporting_currency or ""):
             ev = None
             ev_reason = "currency_mismatch between market cap and preferred equity"
         else:
             # equity-classified preferred stock is a senior claim the ordinary market cap does not hold (book value)
-            ev = sm.enterprise_value(mcap, net.value if net.available else None, minority.values["minority_interest"] + _preferred(minority))
+            ev = sm.enterprise_value(mcap, net.value if net.available else None, minority.values["minority_interest"] + float(_preferred(minority)))
             ev_reason = "enterprise value is outside the finite range" if net.available else f"needs net debt: {net.reason}"
         if ev is None:
-            self.metrics["ev"] = _missing("ev", ev_reason, "market cap + net debt + minority interest")
+            self.metrics["ev"] = _missing("ev", ev_reason, _EV_FORMULA)
         else:
-            self.metrics["ev"] = _metric("ev", value=ev, status=sm.OK, currency=self.reporting_currency, formula="market cap + net debt + minority interest", basis="spot", as_of=net.as_of, source=f"market cap + {net.source}")
+            self.metrics["ev"] = _metric("ev", value=ev, status=sm.OK, currency=self.reporting_currency, formula=_EV_FORMULA, basis="spot", as_of=net.as_of, source=f"market cap + {net.source}")
         ni_window = self.window("net_income_parent", parent=True)
         ebit_window = self.window("ebit")
         revenue_window = self.window("revenue")
         equity = sm.latest_balance(self.known, ["equity_parent"])
-        preferred_less = "preferred_dividends" if equity is not None and _preferred(equity) > 0 else None
+        preferred = None if equity is None else _preferred(equity)
+        # Preferred dividends of the window are deducted whenever reported: a claim redeemed by the balance date still paid them.
+        paid = ni_window is not None and sm.window_sum(ni_window, "preferred_dividends") is not None
+        preferred_less = "preferred_dividends" if paid or (preferred or 0.0) > 0 else None
         self.multiple("pe", mcap, ni_window, "net_income_parent", "market cap / net income to parent", "net income to parent", less=preferred_less)
         self.multiple("ev_ebit", ev, ebit_window, "ebit", "EV / EBIT", "EBIT")
         self.multiple("ev_sales", ev, revenue_window, "revenue", "EV / revenue", "revenue")
         if equity is None:
-            self.metrics["pb"] = _missing("pb", "no parent equity is known at the decision time", "market cap / parent equity")
+            self.metrics["pb"] = _missing("pb", "no parent equity is known at the decision time", _PB_FORMULA)
+        elif preferred is None:
+            self.metrics["pb"] = _missing("pb", f"missing_preferred_equity: no valid preferred stock value on the {equity.period_end.isoformat()} balance, so ordinary equity is unknown", _PB_FORMULA)
         elif self._period_currency_mismatch(equity, ("equity_parent", "preferred_equity"), self.reporting_currency or ""):
             self.metrics["pb"] = _missing("pb", "currency_mismatch between market cap and equity")
         elif (equity_block := self._balance_block(equity)) is not None:
-            self.metrics["pb"] = _missing("pb", equity_block, "market cap / parent equity")
-        elif (tiny := self._tiny_denominator({"parent equity": equity.values["equity_parent"]}, equity.values.get("total_assets") if equity.has("total_assets") else None)) is not None:
-            self.metrics["pb"] = _missing("pb", tiny, "market cap / parent equity")
+            self.metrics["pb"] = _missing("pb", equity_block, _PB_FORMULA)
+        elif (tiny := self._tiny_denominator({"ordinary equity": equity.values["equity_parent"] - preferred}, equity.values.get("total_assets") if equity.has("total_assets") else None)) is not None:
+            self.metrics["pb"] = _missing("pb", tiny, _PB_FORMULA)
         else:
-            base = sm.multiple("pb", "P/B", mcap, equity.values["equity_parent"] - _preferred(equity), formula="market cap / parent equity", denominator_name="parent equity")
+            base = sm.multiple("pb", "P/B", mcap, equity.values["equity_parent"] - preferred, formula=_PB_FORMULA, denominator_name="ordinary equity")
             self.metrics["pb"] = _from("pb", base, basis="latest balance", as_of=equity.period_end.isoformat(), currency=equity.currency, source=equity.source)
         fcf = self.metrics["fcf"]
         if fcf.available and fcf.currency == self.reporting_currency:

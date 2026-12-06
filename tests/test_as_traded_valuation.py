@@ -45,7 +45,7 @@ def _periods():
     statement = sm.Period(date(2021, 12, 31), "FY", known, "USD", "sec_edgar", {
         "net_income_parent": 10e9, "revenue": 30e9, "ebit": 12e9,
         "cfo": 12e9, "capex": 2e9, "equity_parent": 20e9,
-        "minority_interest": 0.0, "ib_debt": 5e9, "lease_liabilities": 0.0, "cash_sti": 2e9,
+        "minority_interest": 0.0, "preferred_equity": 0.0, "ib_debt": 5e9, "lease_liabilities": 0.0, "cash_sti": 2e9,
     })
     shares = sm.Period(date(2022, 9, 30), "SHARES", datetime(2022, 10, 10, tzinfo=timezone.utc),
                        "", "sec_dei", {"shares_outstanding": 2.5e9})

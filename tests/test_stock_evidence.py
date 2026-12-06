@@ -34,6 +34,7 @@ def _period(year: int, *, known: str | None = None, currency: str = "EUR", **ove
         "dividends_paid": 30.0,
         "equity_parent": 900.0 + 100.0 * (year - 2022),
         "minority_interest": 30.0,
+        "preferred_equity": 0.0,  # reported zero: an unreported claim is unknown (REAUDIT-001)
         "ib_debt": 300.0,
         "lease_liabilities": 50.0,
         "cash_sti": 150.0,

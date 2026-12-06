@@ -25,7 +25,7 @@ def period(year, **overrides):
     values = dict(revenue=1000.0, ebit=200.0, da=60.0, pretax_income=180.0,
                   income_tax=45.0, net_income_parent=100.0, equity_parent=900.0,
                   ib_debt=300.0, lease_liabilities=50.0, cash_sti=150.0,
-                  minority_interest=0.0, shares_outstanding=10.0)
+                  minority_interest=0.0, preferred_equity=0.0, shares_outstanding=10.0)
     values.update(overrides)
     return sm.Period(date(year, 12, 31), "FY",
                      datetime(year + 1, 2, 15, tzinfo=timezone.utc), "EUR", "sec_edgar", values,
