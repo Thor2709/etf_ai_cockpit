@@ -354,6 +354,11 @@ def thirteenf_view(
     later = group[group.index(base) + 1:]
     used = [base] + [f for f in later if f.amendment_type == "NEW HOLDINGS"]
     reasons = list(base.incomplete_reasons) + [f"amendment_type_unknown:{f.accession}" for f in later if f.amendment_type not in ("NEW HOLDINGS", "RESTATEMENT")]
+    for amendment in used[1:]:
+        # an addendum is partial by design; any other gap it reports (notice, combination, no table) stays visible
+        reasons += [f"{reason}:{amendment.accession}" for reason in amendment.incomplete_reasons if reason != "partial_new_holdings_only"]
+        if not amendment.holdings:
+            reasons.append(f"amendment_without_table:{amendment.accession}")
     return ThirteenFView(
         "ok", None, manager, period_end, used[-1].known_at, tuple(f.accession for f in used),
         tuple(f.accession for f in full[:-1]), tuple(reasons), tuple(h for f in used for h in f.holdings),

@@ -592,9 +592,12 @@ def _forward_benchmark_return(frame: pd.DataFrame, start: pd.Timestamp, end: pd.
     # Excess returns require a benchmark close on the target's own end date; a nearby shorter
     # horizon is not comparable with the instrument return.
     right = frame[frame["__date"].eq(end)]
-    if left.empty or right.empty or float(left.iloc[0]["__price"]) == 0:
+    if "__known" in frame.columns and not right.empty:
+        # the outcome is the latest revision of the end close; two prices in that revision are a conflict, not a choice
+        right = right[right["__known"].eq(right["__known"].max())]
+    if left.empty or right.empty or right["__price"].nunique() != 1 or not float(left.iloc[0]["__price"]) > 0:
         return None
-    return float(right.iloc[0]["__price"]) / float(left.iloc[0]["__price"]) - 1.0
+    return float(right.iloc[-1]["__price"]) / float(left.iloc[0]["__price"]) - 1.0
 
 
 __all__ = [
