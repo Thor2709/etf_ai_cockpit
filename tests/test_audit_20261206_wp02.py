@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 import pandas as pd
+import pytest
 
 from etf_cockpit.analysis import stock_metrics as sm
 from etf_cockpit.analysis import stock_universe as su
@@ -104,3 +105,44 @@ def test_new63_dilution_needs_share_counts_from_one_period() -> None:
     ))
     assert next(row for row in built.metrics if row.metric == "dilution_rate").status == "unavailable"
     assert "dilution_reconciliation:period_mismatch" in built.limitations
+
+
+def test_final01_preferred_claims_leave_ordinary_share_multiples() -> None:
+    from tests.test_stock_evidence import _evidence, _period
+
+    years = (2022, 2023, 2024, 2025)
+    plain = _evidence([_period(y) for y in years]).metrics
+    ni = 100.0 * 1.1**3
+    preferred = _evidence([_period(y, preferred_equity=400.0, preferred_dividends=40.0) for y in years]).metrics
+    assert preferred["pb"].value == pytest.approx(500.0 / (1200.0 - 400.0))
+    assert preferred["ev"].value == pytest.approx(plain["ev"].value + 400.0)
+    assert preferred["pe"].value == pytest.approx(500.0 / (ni - 40.0))
+    unreported = _evidence([_period(y, preferred_equity=400.0) for y in years]).metrics
+    assert unreported["pe"].value is None and "preferred_claim_unverified" in str(unreported["pe"].reason)
+
+
+def test_final02_filed_shares_take_the_price_date_split_basis() -> None:
+    from datetime import date
+
+    from tests.test_stock_evidence import _evidence, _market, _period
+
+    years = (2022, 2023, 2024, 2025)
+    periods = [_period(y) for y in years]  # 10 shares filed at 2025-12-31
+    split = _market(price=50.0, splits=((date(2026, 3, 2), 2.0),), splits_evidenced_from=date.min)
+    assert _evidence(periods, market=split).metrics["market_cap"].value == pytest.approx(50.0 * 20)
+    reverse = _market(price=50.0, splits=((date(2026, 3, 2), 0.1),), splits_evidenced_from=date.min)
+    assert _evidence(periods, market=reverse).metrics["market_cap"].value == pytest.approx(50.0 * 1)
+    unverified = _market(price=50.0, splits=(), splits_evidenced_from=date(2026, 6, 1))
+    assert _evidence(periods, market=unverified).metrics["market_cap"].value is None
+
+
+def test_final07_pure_split_is_not_dilution() -> None:
+    from datetime import date
+
+    from tests.test_stock_evidence import _evidence, _market, _period
+
+    periods = [_period(2022), _period(2023), _period(2024, shares_outstanding=10.0), _period(2025, shares_outstanding=20.0)]
+    split = _market(splits=((date(2025, 6, 2), 2.0),), splits_evidenced_from=date.min)
+    assert _evidence(periods, market=split).metrics["dilution"].value == pytest.approx(0.0)
+    issuance = [*periods[:3], _period(2025, shares_outstanding=22.0)]
+    assert _evidence(issuance, market=split).metrics["dilution"].value == pytest.approx(0.1)

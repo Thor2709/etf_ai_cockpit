@@ -92,6 +92,9 @@ sec_edgar_concepts:
   premiums_earned: [PremiumsEarnedNet]
   claims_incurred: [PolicyholderBenefitsAndClaimsIncurredNet]
   acquisition_cost_amortization: [DeferredPolicyAcquisitionCostAmortizationExpense]
+  # Preferred claims (FINAL-01): StockholdersEquity and NetIncomeLoss include them; ordinary-share multiples remove them.
+  preferred_equity: [PreferredStockValue]
+  preferred_dividends: [PreferredStockDividendsIncomeStatementImpact, DividendsPreferredStock]
 
 sec_edgar_rules:
   # A fact for an earlier period than the latest period in its filing is a

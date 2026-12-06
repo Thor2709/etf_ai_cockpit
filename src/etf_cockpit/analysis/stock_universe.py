@@ -499,7 +499,26 @@ def market_inputs(
         shares_fallback_known_at=snap_time,
         market_cap_provider=provider_cap,
         unavailable_reason=price_reason,
+        **_split_events(known),
     )
+
+
+def _split_events(frame: pd.DataFrame) -> dict[str, object]:
+    """Evidenced split events and the first date from which every stored row carries action evidence."""
+
+    if frame.empty or not {"stock_splits", "actions_evidenced"} <= set(frame.columns):
+        return {"splits": (), "splits_evidenced_from": date.max}  # no split history: no share count can be aligned
+    dates = frame["date"].dt.date.to_numpy()
+    evidenced = _evidenced(frame["actions_evidenced"])
+    ratios = pd.to_numeric(frame["stock_splits"], errors="coerce").to_numpy(dtype=float)
+    unevidenced = np.flatnonzero(~evidenced | ~np.isfinite(ratios) | (ratios < 0))
+    if not len(unevidenced):  # the stored history carries every action from its first row
+        return {"splits": tuple((day, float(ratio)) for day, ratio in zip(dates, ratios) if ratio > 0), "splits_evidenced_from": date.min}
+    start = int(unevidenced[-1]) + 1  # a split can hide in or before the last unevidenced row
+    if start >= len(dates):
+        return {"splits": (), "splits_evidenced_from": date.max}
+    events = tuple((dates[i], float(ratios[i])) for i in range(start, len(dates)) if ratios[i] > 0)
+    return {"splits": events, "splits_evidenced_from": dates[start]}
 
 
 def analyst_inputs(row: Mapping[str, Any] | None) -> AnalystInputs | None:

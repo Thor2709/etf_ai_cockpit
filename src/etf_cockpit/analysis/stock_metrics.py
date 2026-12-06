@@ -39,9 +39,9 @@ from etf_cockpit.core.values import finite_non_bool_float_or_none
 # F6: sector inputs (REIT FFO legs, bank and insurer lines) follow the same line-item rules.
 LINE_ITEM_FLOW_FIELDS = ("sga", "rd_expense", "stock_based_compensation", "gross_buybacks", "share_issuance",
                          "gain_on_property_sales", "real_estate_impairment", "credit_loss_provision", "net_interest_income",
-                         "premiums_earned", "claims_incurred", "acquisition_cost_amortization")
+                         "premiums_earned", "claims_incurred", "acquisition_cost_amortization", "preferred_dividends")
 LINE_ITEM_BALANCE_FIELDS = ("current_assets", "current_liabilities", "receivables", "inventory", "retained_earnings", "ppe_net", "goodwill",
-                            "intangibles_ex_goodwill", "loans_net")
+                            "intangibles_ex_goodwill", "loans_net", "preferred_equity")
 # Per-share items are neither currency amounts nor cumulative: each is reported for its own period and never differenced.
 LINE_ITEM_PER_SHARE_FIELDS = ("eps_diluted", "shares_diluted")
 LINE_ITEM_FIELDS = LINE_ITEM_FLOW_FIELDS + LINE_ITEM_BALANCE_FIELDS + LINE_ITEM_PER_SHARE_FIELDS
@@ -802,6 +802,12 @@ def interest_cover(ebit: float | None, interest_expense: float | None) -> Metric
     if abs(interest_expense) <= 0:
         return _not_meaningful(key, label, "interest expense is zero: no cover multiple", formula=formula, unit="multiple")
     return Metric(key, label, ebit / abs(interest_expense), "multiple", OK, formula=formula)
+
+
+def split_factor(splits: Sequence[tuple[date, float]], after: date, through: date) -> float:
+    """Shares per pre-split share for the splits dated in (``after``, ``through``]; 1.0 when none."""
+
+    return math.prod(ratio for day, ratio in splits if after < day <= through)
 
 
 def dilution(shares_open: float | None, shares_close: float | None) -> Metric:
