@@ -25,6 +25,7 @@ from etf_cockpit.analysis.stock_labels import country_label, sector_label
 from etf_cockpit.analysis.stock_evidence import AnalystInputs, MarketInputs, StockEvidence, build_stock_evidence, metric_freshness_reason
 from etf_cockpit.analysis.stock_peers import COHORT_LEVELS, PeerIndex, PeerPick, PeerProfile, auto_peers, effective_peers
 from etf_cockpit.core.frame_signature import columns_key
+from etf_cockpit.core.pandas_values import aware_utc_timestamp_or_none
 from etf_cockpit.core.paths import ROOT
 from etf_cockpit.data import stock_fundamentals as store
 from etf_cockpit.data.stock_peer_picks import load_user_peers
@@ -281,11 +282,27 @@ _KERNEL_REASONS = (  # by kernel status: the reasons close_on gives
 )
 
 
+def _valuation_price_cutoffs(frame: pd.DataFrame) -> pd.Series:
+    """Apply the valuation day boundary and every recorded provenance cutoff."""
+    days = frame["date"].dt.tz_localize(None)
+    cutoffs = (days.dt.normalize() + pd.Timedelta(days=1)).dt.tz_localize("UTC")
+    for column in ("known_at", "available_at"):
+        if column in frame:
+            values = frame[column]
+            stamp = (
+                values.dt.tz_convert("UTC")
+                if isinstance(values.dtype, pd.DatetimeTZDtype)
+                else pd.to_datetime(values.map(aware_utc_timestamp_or_none), utc=True)
+            )
+            cutoffs = cutoffs.where(cutoffs >= stamp, stamp).where(stamp.notna() & cutoffs.notna())
+    return cutoffs
+
+
 def as_traded_kernel_ready(frame: pd.DataFrame) -> bool:
     """True when ``as_traded_prefixes`` gives what ``market_inputs`` gives for every prefix of ``frame``.
 
     That needs one instrument's bars on strictly rising tz-naive days, numeric closes and splits, action evidence,
-    and no carried full-series factors.
+    and no carried full-series factors. Eligible bars must form a prefix at every cutoff.
     """
 
     if frame.empty or "as_traded_split_factor" in frame or "etf_id" in frame:
@@ -297,7 +314,12 @@ def as_traded_kernel_ready(frame: pd.DataFrame) -> bool:
     if frame["date"].dtype.kind != "M" or frame["date"].dt.tz is not None:
         return False
     days = frame["date"].to_numpy(dtype="datetime64[D]")
-    return bool(not np.isnat(days).any() and (np.diff(days.astype(np.int64)) > 0).all())
+    if np.isnat(days).any() or not (np.diff(days.astype(np.int64)) > 0).all():
+        return False
+    if "known_at" not in frame and "available_at" not in frame:
+        return True
+    cutoffs = _valuation_price_cutoffs(frame)
+    return bool(cutoffs.notna().all() and cutoffs.is_monotonic_increasing)
 
 
 def as_traded_prefixes(frame: pd.DataFrame, versions: Sequence[tuple[int, datetime]]) -> list[AsTraded | None]:
@@ -309,10 +331,10 @@ def as_traded_prefixes(frame: pd.DataFrame, versions: Sequence[tuple[int, dateti
     """
 
     days = frame["date"].to_numpy(dtype="datetime64[D]")
-    # a stored day is known from the next midnight UTC (market_inputs)
-    cuts = np.array([pd.Timestamp(when).tz_convert("UTC").tz_localize(None) - pd.Timedelta(days=1) for _, when in versions], dtype="datetime64[ns]")
+    cuts = np.array([pd.Timestamp(when).tz_convert("UTC").tz_localize(None) for _, when in versions], dtype="datetime64[ns]")
     bars_end = np.array([end for end, _ in versions], dtype=np.int64)
-    known_end = np.minimum(bars_end, np.searchsorted(days.astype("datetime64[ns]"), cuts, side="right"))
+    bar_cutoffs = _valuation_price_cutoffs(frame).to_numpy(dtype="datetime64[ns]")
+    known_end = np.minimum(bars_end, np.searchsorted(bar_cutoffs, cuts, side="right"))
     decision_month = np.array([(when.year - 1970) * 12 + when.month - 1 for _, when in versions], dtype=np.int64)
     price, status, offsets, rows, values = etf_kernels.as_traded_month_end_series(
         frame["close"].to_numpy(dtype=float),
@@ -350,9 +372,7 @@ def market_inputs(
     minor = (config.get("reporting", {}) or {}).get("minor_currency_units", {}) or {}
     if frame.empty:
         return MarketInputs(unavailable_reason="no stored price rows for this instrument")
-    days = frame["date"].dt.tz_localize(None) if frame["date"].dt.tz is not None else frame["date"]  # the stored day, as d.date()
-    # a stored day is known from the next midnight UTC
-    known = frame[days.dt.normalize() + pd.Timedelta(days=1) <= pd.Timestamp(decision_time).tz_convert("UTC").tz_localize(None)]
+    known = frame[_valuation_price_cutoffs(frame) <= pd.Timestamp(decision_time).tz_convert("UTC")]
     if known.empty:
         return MarketInputs(unavailable_reason="no stored price is known at the decision time")
     last = known.iloc[-1]

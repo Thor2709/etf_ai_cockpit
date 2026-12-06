@@ -38,6 +38,11 @@ uniform `adjusted_close` re-base is not a revision. A legacy bar with
 `ingested_at` and no `known_at` gets `known_at := ingested_at`; a bar without
 stamps stays unstamped and is unavailable to every stamped reader.
 
+Stock valuation also applies its next-midnight UTC day boundary. When price
+stamp columns are present, valuation requires each recorded cutoff to be reached.
+A missing stamp in a provided column leaves that row unavailable. Older inputs
+without stamp columns retain the existing date-only valuation rule.
+
 ### Reconstructed replay availability (amendment 2026-11-22, owner decision OD-1 = b)
 
 A refetch that sees a small revision restamps the bar at the fetch time, so the
