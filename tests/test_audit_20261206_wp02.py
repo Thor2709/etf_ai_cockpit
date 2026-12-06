@@ -64,3 +64,43 @@ def test_vq05_dated_provider_cap_is_moved_to_the_price_date() -> None:
     market = su.market_inputs(prices, snapshot, "EUR", DECISION, NO_FX, CONFIG)
     assert abs(market.market_cap_provider - 15e9) < 1.0
     assert sm.price_shares_consistency(150.0, 1e8, market.market_cap_provider)[0] is True
+
+
+def test_new56_steady_rd_amortisation_equals_capitalised_spend() -> None:
+    from etf_cockpit.data import capital_efficiency as ce
+
+    periods = [{"research_and_development": 100.0, "advertising_expense": 0.0, "operating_income": 50.0, "invested_capital": 500.0}] * 6
+    assumptions = {"research_years": 3, "research_capitalisation_rate": 1.0, "advertising_years": 1, "advertising_capitalisation_rate": 0.0}
+    latest = ce._adjusted_history(periods, 0.2, assumptions)[-1]
+    assert latest["amortisation"] == 100.0
+
+
+def test_new57_ratio_of_two_negatives_is_unavailable() -> None:
+    from etf_cockpit.data import capital_efficiency as ce
+
+    assert ce._divide(-10.0, -100.0) is None
+
+
+def test_new61_sustainable_roe_needs_positive_owner_book() -> None:
+    from etf_cockpit.analysis.sparebank.book_calcs import sustainable_roe
+
+    assert sustainable_roe(-10.0, -100.0) is None
+
+
+def test_new86_negative_multiples_get_no_peer_direction() -> None:
+    from etf_cockpit.analysis.stock_text import peer_sentence
+
+    assert peer_sentence("P/E", -5.0, -10.0, 4, 0.1) == ""
+
+
+def test_new63_dilution_needs_share_counts_from_one_period() -> None:
+    from dataclasses import replace
+
+    from tests.test_innovation_sector_adapters import _build, _metric
+
+    built = _build("software", (
+        replace(_metric("basic_shares", "software", 100, unit="shares"), period="FY2024"),
+        replace(_metric("diluted_shares", "software", 120, unit="shares"), period="FY2025"),
+    ))
+    assert next(row for row in built.metrics if row.metric == "dilution_rate").status == "unavailable"
+    assert "dilution_reconciliation:period_mismatch" in built.limitations

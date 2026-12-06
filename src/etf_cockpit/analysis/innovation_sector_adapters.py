@@ -446,7 +446,10 @@ def _derived_sector_metrics(model: str, rows: list[InnovationMetricResult], limi
     shares = by_metric["shares_outstanding"]
     potential = by_metric["potential_dilution_shares"]
     dilution = by_metric["dilution_rate"]
-    if shares.status == "available" and potential.status == "available" and isinstance(shares.value, (int, float)) and isinstance(potential.value, (int, float)) and float(shares.value) > 0 and float(potential.value) >= 0:
+    if shares.status == "available" and potential.status == "available" and shares.period != potential.period:
+        # share counts from different reporting periods cannot give a dilution rate
+        limitations.add("dilution_reconciliation:period_mismatch")
+    elif shares.status == "available" and potential.status == "available" and isinstance(shares.value, (int, float)) and isinstance(potential.value, (int, float)) and float(shares.value) > 0 and float(potential.value) >= 0:
         derived_rate = float(potential.value) / float(shares.value)
         disclosed = _dilution_fraction(dilution)
         if dilution.status == "available" and disclosed is not None and not math.isclose(disclosed, derived_rate, rel_tol=0.1, abs_tol=0.005):
@@ -464,7 +467,9 @@ def _derived_software_metrics(rows: list[InnovationMetricResult], limitations: s
     basic, diluted, dilution = (
         by_metric["basic_shares"], by_metric["diluted_shares"], by_metric["dilution_rate"]
     )
-    if (
+    if basic.status == "available" and diluted.status == "available" and basic.period != diluted.period:
+        limitations.add("dilution_reconciliation:period_mismatch")
+    elif (
         basic.status == "available" and diluted.status == "available"
         and isinstance(basic.value, (int, float)) and isinstance(diluted.value, (int, float))
         and float(basic.value) > 0 and float(diluted.value) >= float(basic.value)

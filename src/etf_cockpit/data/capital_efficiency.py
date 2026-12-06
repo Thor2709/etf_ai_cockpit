@@ -1113,7 +1113,8 @@ def _adjusted_history(
             if current is None:
                 raise ValueError(f"intangible_input_unavailable: missing disclosed {metric}")
             capitalised_expense += current * rate
-            for cohort_index in range(max(0, index - life + 1), index + 1):
+            # a cohort amortises 1/life in each of the `life` years after it is spent, so the oldest is `life` years old
+            for cohort_index in range(max(0, index - life), index + 1):
                 cohort_value = _float(reported[cohort_index].get(metric))
                 if cohort_value is None:
                     raise ValueError(f"intangible_input_unavailable: missing disclosed {metric}")
@@ -1392,7 +1393,8 @@ def _rate(value: object) -> float | None:
 
 def _divide(numerator: object, denominator: object) -> float | None:
     top, bottom = _float(numerator), _float(denominator)
-    return None if top is None or bottom in (None, 0.0) else top / bottom
+    # a zero or negative capital, revenue or income base gives no meaningful ratio (two negatives make a false positive)
+    return None if top is None or bottom is None or bottom <= 0.0 else top / bottom
 
 
 def _sum(*values: float | None) -> float | None:

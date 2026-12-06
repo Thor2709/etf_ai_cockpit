@@ -247,9 +247,10 @@ def quality_spread(sustainable_roe_: object, cost_of_equity: object) -> float | 
 
 
 def sustainable_roe(normalised_owner_earnings: object, normalised_owner_book: object) -> float | None:
-    """SROE = NI_O^sus / B_O^sus (eq. 5.10-5.11, p. 104)."""
+    """SROE = NI_O^sus / B_O^sus (eq. 5.10-5.11, p. 104); undefined unless owner book is positive."""
 
-    return _ratio(normalised_owner_earnings, normalised_owner_book)
+    book = _num(normalised_owner_book)
+    return None if book is None or book <= 0 else _ratio(normalised_owner_earnings, book)
 
 
 def roe_on_required_capital(normalised_owner_earnings: object, required_owner_book: object) -> float | None:

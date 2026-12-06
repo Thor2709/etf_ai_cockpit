@@ -72,8 +72,8 @@ def percentile_sentence(label: str, percentile: object, points: int, window_year
 
 def peer_sentence(label: str, own: object, median: object, count: int, premium_pct: float) -> str:
     own_n, med_n = num(own), num(median)
-    if own_n is None or med_n is None or med_n == 0 or count <= 0:
-        return ""
+    if own_n is None or med_n is None or own_n <= 0 or med_n <= 0 or count <= 0:
+        return ""  # a negative multiple has no cheaper/dearer direction
     gap = own_n / med_n - 1.0
     if abs(gap) < premium_pct:
         relation = "in line with"
