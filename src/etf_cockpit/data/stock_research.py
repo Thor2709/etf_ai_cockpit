@@ -3478,6 +3478,9 @@ def _valuation_inputs_comparable(
     reporting_currency = _currency_key(market_inputs.get("reporting_currency"))
     if reporting_currency and reporting_currency not in currencies:
         return {"status": "unavailable", "reason": "Market and statement reporting currencies do not match."}
+    if not reporting_currency and any(market_inputs.get(name) is not None for name in ("market_cap", "price", "enterprise_value")):
+        # a market value without its currency could be in another currency than the cash flows (VQ-08)
+        return {"status": "unavailable", "reason": "Market value currency is not stated, so it cannot be matched to the statement currency."}
     statement_period = next(iter(periods))
     if market_inputs.get("shares_outstanding") is not None or market_inputs.get("market_cap") is not None:
         share_period = _text(market_inputs.get("share_count_period_end"))

@@ -3655,7 +3655,7 @@
       },
       "nopat": {
        "name": "nopat",
-       "value": 26.5625,
+       "value": 25.8125,
        "status": "available",
        "formula": "operating_income * (1 - tax_rate)",
        "period": "2026-12-31",
@@ -3670,7 +3670,7 @@
       },
       "roic": {
        "name": "roic",
-       "value": 0.22981254506128332,
+       "value": 0.22332372025955297,
        "status": "available",
        "formula": "NOPAT / invested_capital",
        "period": "2026-12-31",
@@ -3715,7 +3715,7 @@
       },
       "incremental_roic": {
        "name": "incremental_roic",
-       "value": 0.2135036496350364,
+       "value": 0.14781021897810212,
        "status": "available",
        "formula": "change in NOPAT / change in invested_capital",
        "period": "2026-12-31",
@@ -3732,7 +3732,7 @@
       },
       "reinvestment_rate": {
        "name": "reinvestment_rate",
-       "value": 0.4298039215686276,
+       "value": 0.4422921711057306,
        "status": "available",
        "formula": "change in invested_capital / current NOPAT",
        "period": "2026-12-31",
@@ -3749,7 +3749,7 @@
       },
       "economic_profit_spread": {
        "name": "economic_profit_spread",
-       "value": 0.1298125450612833,
+       "value": 0.12332372025955296,
        "status": "available",
        "formula": "ROIC - cost_of_capital",
        "period": "2026-12-31",
@@ -3825,7 +3825,7 @@
        "period_key": "duration:2026-01-01:2026-12-31:FY",
        "period_end": "2026-12-31",
        "revenue": 120.0,
-       "operating_income": 35.416666666666664,
+       "operating_income": 34.416666666666664,
        "assets": 130.0,
        "equity": 68.0,
        "debt": 30.0,
@@ -3836,14 +3836,14 @@
        "advertising_expense": 6.0,
        "source_ids": ["filing-2026"],
        "invested_capital": 115.58333333333334,
-       "nopat": 26.5625,
-       "roic": 0.22981254506128332,
+       "nopat": 25.8125,
+       "roic": 0.22332372025955297,
        "sales_to_capital": 1.0382119682768565,
        "asset_turns": 0.9230769230769231,
        "reported_operating_income": 27.0,
        "capitalised_expense": 17.0,
-       "amortisation": 8.583333333333334,
-       "adjusted_operating_income": 35.416666666666664,
+       "amortisation": 9.583333333333334,
+       "adjusted_operating_income": 34.416666666666664,
        "intangible_asset": 29.583333333333336,
        "reported_invested_capital": 86.0,
        "adjusted_invested_capital": 115.58333333333334
@@ -3862,8 +3862,8 @@
      "latest_bridge": {
       "reported_operating_income": 27.0,
       "capitalised_expense": 17.0,
-      "amortisation": 8.583333333333334,
-      "adjusted_operating_income": 35.416666666666664,
+      "amortisation": 9.583333333333334,
+      "adjusted_operating_income": 34.416666666666664,
       "intangible_asset": 29.583333333333336,
       "reported_invested_capital": 86.0,
       "adjusted_invested_capital": 115.58333333333334

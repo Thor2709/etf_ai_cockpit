@@ -146,3 +146,16 @@ def test_final07_pure_split_is_not_dilution() -> None:
     assert _evidence(periods, market=split).metrics["dilution"].value == pytest.approx(0.0)
     issuance = [*periods[:3], _period(2025, shares_outstanding=22.0)]
     assert _evidence(issuance, market=split).metrics["dilution"].value == pytest.approx(0.1)
+
+
+def test_vq08_reverse_dcf_needs_the_market_value_currency() -> None:
+    from etf_cockpit.data.stock_research import valuation_analysis
+    from tests.test_stock_research import _statements
+
+    assumptions = {"forecast_years": 5, "discount_rate": 0.10, "terminal_growth": 0.02}
+    frame = _statements().assign(currency="EUR", consolidation_scope="consolidated")
+    unstated = valuation_analysis(frame, instrument_id="ACME", market_inputs={"market_cap": 300.0}, assumptions=assumptions)
+    assert unstated["reverse_dcf"]["status"] == "unavailable"
+    assert "currency is not stated" in unstated["reverse_dcf"]["reason"]
+    stated = valuation_analysis(frame, instrument_id="ACME", market_inputs={"market_cap": 300.0, "reporting_currency": "EUR"}, assumptions=assumptions)
+    assert "currency is not stated" not in str(stated["reverse_dcf"].get("reason"))
