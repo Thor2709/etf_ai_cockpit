@@ -242,10 +242,18 @@ class PriceBook:
         return bar
 
     def observed_open(self, instrument_id: str, session: date, *, known_by: datetime) -> dict[str, Any] | None:
-        """The latest session-open observation of ``session`` known at ``known_by``; ``None`` when there is none."""
+        """Return the latest unambiguous observation visible at the requested cutoff."""
 
         rows = [row for row in (self.observations or {}).get((str(instrument_id).upper(), session), ()) if row["_known_at"] <= known_by]
-        return max(rows, key=lambda row: row["_known_at"]) if rows else None
+        if not rows:
+            return None
+        newest = max(rows, key=lambda row: row["_known_at"])
+        fields = ("open", "close", "volume", "currency", "dividends", "stock_splits", "actions_evidenced",
+                  "provider_symbol", "source", "provider")
+        for row in rows:
+            if row["_known_at"] == newest["_known_at"] and any(repr(row.get(field)) != repr(newest.get(field)) for field in fields):
+                return None
+        return newest
 
     def last_bar(self, instrument_id: str, day: date, *, known_by: datetime | None = None) -> dict[str, Any] | None:
         dates = self._dates.get(str(instrument_id).upper(), [])
