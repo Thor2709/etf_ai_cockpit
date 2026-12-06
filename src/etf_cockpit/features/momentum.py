@@ -8,9 +8,15 @@ from etf_cockpit.features.returns import horizon_log_returns
 
 def momentum(prices: pd.Series, horizon: int, *, skip: int = 0) -> pd.Series:
     """Trailing log return from t-horizon to t-skip; skip never reads a future price."""
-    if not 0 <= skip < horizon:
+    if (
+        isinstance(horizon, (bool, np.bool_))
+        or isinstance(skip, (bool, np.bool_))
+        or not isinstance(horizon, (int, np.integer))
+        or not isinstance(skip, (int, np.integer))
+        or not 0 <= int(skip) < int(horizon)
+    ):
         raise ValueError("skip must be nonnegative and smaller than horizon")
-    return horizon_log_returns(prices, horizon - skip).shift(skip)
+    return horizon_log_returns(prices, int(horizon) - int(skip)).shift(int(skip))
 
 
 def weighted_momentum(frame: pd.DataFrame, *, volatility: pd.Series | None = None) -> pd.Series:
