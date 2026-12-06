@@ -142,7 +142,7 @@ def black_litterman_posterior(
     sigma = 0.5 * (aligned_cov + aligned_cov.T)
 
     if not views:
-        return prior.copy()
+        return pd.Series(prior_values.copy(), index=prior.index, dtype=float)
 
     id_to_pos = {asset: pos for pos, asset in enumerate(ids)}
     picks = np.zeros((len(views), len(ids)), dtype=float)

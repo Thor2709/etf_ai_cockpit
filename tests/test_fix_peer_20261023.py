@@ -46,10 +46,6 @@ def test_a10_f1_latest_invalid_revision_never_restores_old_value() -> None:
             assert _cohort((old, future)).observations == (old,)
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "NEEDS_OPUS_DECISION A10-F2: conflicts with intended ROIC-only carry-forward "
-    "in test_bug_hl1_look_through.py::test_a011_n004_newer_roic_only_record_does_not_suppress_earlier_pe"
-))
 def test_a10_f2_latest_nonfinite_metric_is_unavailable() -> None:
     old = _fundamental("apple", pe_ratio=18.0, as_of_date="2025-09-30")
     new = _fundamental("apple", pe_ratio=None, as_of_date="2025-12-31")
@@ -153,19 +149,28 @@ def test_a10_f5_nonfinite_inputs_never_produce_available_ratios() -> None:
     assert sm.price_shares_consistency(10.0, 10.0, float("nan")) == (None, None)
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "NEEDS_OPUS_DECISION A10-F6: deterministic instrument tie-break conflicts with "
-    "test_fund_peer_cohorts.py::test_fund_peer_engine_keeps_caller_representative_when_returns_are_swapped"
-))
 def test_a10_f6_same_entity_exclusion_and_fund_ties_are_order_invariant() -> None:
     same_entity = _observation("CLASS-A", 3.0, context=replace(_context("CLASS-A"), entity_id="TARGET"))
     assert _cohort([same_entity]).members == ()
-    rows = [_observation("CLASS-B", 4.0, strategy="same-company"),
-            _observation("CLASS-A", 3.0, strategy="same-company")]
-    results = [_cohort(order, comparison_scope="FUND_PEERS", comparison_dimension_order=("mandate",),
-                       comparison_dimension_groups={identifier: {"mandate": "index"} for identifier in
-                                                    ("TARGET", "CLASS-A", "CLASS-B")})
-               for order in permutations(rows)]
+    fund_target = replace(_context("TARGET"), instrument_type="ordinary_fund")
+    rows = [
+        _observation("CLASS-B", 4.0, context=replace(_context("CLASS-B"), instrument_type="ordinary_fund"), strategy="same-company"),
+        _observation("CLASS-A", 3.0, context=replace(_context("CLASS-A"), instrument_type="ordinary_fund"), strategy="same-company"),
+    ]
+    results = [
+        construct_cohort(
+            fund_target,
+            order,
+            metric="quality",
+            effective_at=AS_OF,
+            decision_time=DECISION,
+            minimum_support=1,
+            comparison_scope="FUND_PEERS",
+            comparison_dimension_order=("mandate",),
+            comparison_dimension_groups={identifier: {"mandate": "index"} for identifier in ("TARGET", "CLASS-A", "CLASS-B")},
+        )
+        for order in permutations(rows)
+    ]
     assert all(result.members == ("CLASS-A",) for result in results)
     assert len({result.cohort_hash for result in results}) == 1
 

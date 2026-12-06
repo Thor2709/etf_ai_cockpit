@@ -278,7 +278,6 @@ def _offline_action_chain(root, monkeypatch, missing_column=None, periods=4):
         return raw.drop(columns=[missing_column]) if missing_column else raw.copy()
 
     monkeypatch.setattr(yahoo, "_import_yfinance", lambda: SimpleNamespace(download=download))
-    monkeypatch.setattr(yahoo, "_minor_unit_divisor", lambda *_args, **_kwargs: 1)
 
     def http_reply(_limiter, url, **_kwargs):
         if "stooq.com" in url:

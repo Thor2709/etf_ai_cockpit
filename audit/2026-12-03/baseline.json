@@ -1,0 +1,43 @@
+{
+  "timestamp_utc": "2026-12-03T01:50:27.932162+00:00",
+  "baseline_sha": "47b99b321d8e4369aabc6b2bef082ccfa6dff090",
+  "baseline_tree": "6470b0399c3e5b508c429063d86797f8062696b9",
+  "branch": "audit/2026-12-03-hardening",
+  "tracked_file_counts": {
+    "total": 4737,
+    "src_py": 613,
+    "tests_py": 834,
+    "scripts_py": 101,
+    "rust_rs": 6,
+    "workflows_yml": 5,
+    "configs": 63,
+    "docs": 2402,
+    "issues": 7,
+    "packaging": 2
+  },
+  "canonical_registry_counts": {
+    "total": 235,
+    "by_status": {
+      "closed": 17,
+      "integrated": 213,
+      "research_only": 2,
+      "deferred": 2,
+      "planned": 1
+    },
+    "acceptance_matrix_rows": 55
+  },
+  "prior_ci_archive": {
+    "archive_found": true,
+    "archive_sha256": "11a2bb2e0bd606aca1af91c30a1d8ea6167256b50907bba0996403a74a966ac7",
+    "terminal_summary_head_sha": "fadfefc502b0511572ef2a814362efbe5caefc94",
+    "terminal_summary_tested_sha": "be4cac30043a99d1d1c23f11fb29a7fb52f4a319",
+    "terminal_summary_tier": "H",
+    "total_junit_entries": 22477,
+    "unique_test_identities": 11239
+  },
+  "independent_audit_baseline_run": {
+    "passed": 2,
+    "failed": 9,
+    "total": 11
+  }
+}

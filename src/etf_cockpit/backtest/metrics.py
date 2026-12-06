@@ -126,14 +126,41 @@ def _valid_segments(values: pd.Series) -> list[pd.Series]:
 
 
 def _worst_drawdown_window(values: pd.Series) -> tuple[object, object, int]:
-    valid = values.where(values > 0.0)
-    running_peak = valid.cummax()
-    drawdown = valid / running_peak - 1.0
-    if not drawdown.notna().any():
+    numeric = values.dropna()
+    if numeric.empty:
         return None, None, 0
-    end_position = int(np.nanargmin(drawdown.to_numpy(dtype=float)))
-    start_position = int(np.nanargmax(valid.iloc[: end_position + 1].to_numpy(dtype=float)))
-    return values.index[start_position], values.index[end_position], end_position - start_position + 1
+    positive_seen = False
+    peak = -np.inf
+    peak_pos = 0
+    worst_dd = 0.0
+    best_start = 0
+    best_end = 0
+    has_drawdown = False
+    arr = values.to_numpy(dtype=float)
+    for pos, val in enumerate(arr):
+        if not np.isfinite(val):
+            continue
+        if val > 0.0:
+            if not positive_seen or val > peak:
+                peak = val
+                peak_pos = pos
+                positive_seen = True
+            dd = val / peak - 1.0
+            if not has_drawdown or dd < worst_dd:
+                worst_dd = dd
+                best_start = peak_pos
+                best_end = pos
+                has_drawdown = True
+        elif positive_seen:
+            dd = -1.0
+            if not has_drawdown or dd < worst_dd:
+                worst_dd = dd
+                best_start = peak_pos
+                best_end = pos
+                has_drawdown = True
+    if not has_drawdown:
+        return None, None, 0
+    return values.index[best_start], values.index[best_end], best_end - best_start + 1
 
 
 def _window_return(returns: pd.Series, window: int) -> float | None:
@@ -378,13 +405,70 @@ def _calendar_years(raw_equity: pd.Series, valid_positions: np.ndarray) -> float
     return elapsed_days / _CALENDAR_DAYS_PER_YEAR if elapsed_days > 0 else None
 
 
+def _infer_periods_per_year(
+    raw_equity: pd.Series,
+    valid_positions: np.ndarray,
+    explicit: float | None = None,
+) -> tuple[float | None, str]:
+    """Resolve periodic annualisation factor without assuming 252 for weekly/monthly/irregular series."""
+
+    if explicit is not None:
+        if isinstance(explicit, bool) or not isinstance(explicit, (int, float, np.number)):
+            raise ValueError("periods_per_year must be a positive finite number")
+        value = float(explicit)
+        if not np.isfinite(value) or value <= 0.0:
+            raise ValueError("periods_per_year must be a positive finite number")
+        return value, "explicit"
+
+    index = raw_equity.index
+    if not isinstance(index, pd.DatetimeIndex) or len(valid_positions) < 2:
+        return float(TRADING_DAYS_PER_YEAR), "default_daily_sessions"
+
+    valid_index = index[valid_positions]
+    gaps = np.asarray((valid_index[1:] - valid_index[:-1]).total_seconds(), dtype=float) / 86_400.0
+    positive_gaps = gaps[gaps > 0.0]
+    if positive_gaps.size == 0:
+        return None, "non_positive_time_spacing"
+    median_gap = float(np.median(positive_gaps))
+    if median_gap <= _DAILY_SPACING_MAX_DAYS:
+        return float(TRADING_DAYS_PER_YEAR), "inferred_daily_sessions"
+    if 5.5 <= median_gap <= 8.5:
+        q25, q75 = np.percentile(positive_gaps, [25, 75])
+        if float(positive_gaps.max()) / max(float(positive_gaps.min()), 1e-9) <= 10.0 or (q75 - q25) <= 0.5 * median_gap:
+            return 52.0, "inferred_weekly"
+    if 26.0 <= median_gap <= 34.0:
+        q25, q75 = np.percentile(positive_gaps, [25, 75])
+        if float(positive_gaps.max()) / max(float(positive_gaps.min()), 1e-9) <= 10.0 or (q75 - q25) <= 0.5 * median_gap:
+            return 12.0, "inferred_monthly"
+    if 85.0 <= median_gap <= 96.0:
+        q25, q75 = np.percentile(positive_gaps, [25, 75])
+        if float(positive_gaps.max()) / max(float(positive_gaps.min()), 1e-9) <= 10.0 or (q75 - q25) <= 0.5 * median_gap:
+            return 4.0, "inferred_quarterly"
+    if 355.0 <= median_gap <= 375.0:
+        return 1.0, "inferred_annual"
+
+    q25, q75 = np.percentile(positive_gaps, [25, 75])
+    ratio = float(positive_gaps.max()) / max(float(positive_gaps.min()), 1e-9)
+    if ratio > 10.0 and (q75 - q25) > 0.5 * median_gap:
+        return None, "unknown_irregular_frequency"
+    return _CALENDAR_DAYS_PER_YEAR / median_gap, "inferred_calendar_spacing"
+
+
 def performance_metrics(
     equity: pd.Series,
     benchmark: pd.Series | None = None,
     turnover: float = 0.0,
     cost_drag: float = 0.0,
+    *,
+    periods_per_year: float | None = None,
 ) -> dict[str, object]:
     raw_equity = _normalise_series(equity)
+    observed = raw_equity.dropna()
+
+    # Detect insolvency / total loss before positive-only filtering can erase ruin.
+    if len(observed) >= 2 and float(observed.iloc[0]) > 0.0 and bool((observed <= 0.0).any()):
+        return _ruin_metrics(raw_equity, benchmark, turnover, cost_drag)
+
     equity = _clean_series(raw_equity)
     if len(equity) < 3:
         return _insufficient_metrics(raw_equity, benchmark, turnover, cost_drag)
@@ -393,25 +477,48 @@ def performance_metrics(
         return _insufficient_metrics(raw_equity, benchmark, turnover, cost_drag)
     # The annualisation span covers the elapsed sessions, gaps included.
     valid_positions = np.flatnonzero((raw_equity.notna() & (raw_equity > 0)).to_numpy())
+    inferred_periods, _ = _infer_periods_per_year(
+        raw_equity, valid_positions, explicit=periods_per_year
+    )
     years = max(int(valid_positions[-1] - valid_positions[0]), len(returns)) / TRADING_DAYS_PER_YEAR
     calendar_years = _calendar_years(raw_equity, valid_positions)
     if calendar_years is not None:
         years = calendar_years
-    cagr = float((equity.iloc[-1] / equity.iloc[0]) ** (1 / max(years, 1e-9)) - 1)
-    vol = float(returns.std() * np.sqrt(TRADING_DAYS_PER_YEAR))
-    sharpe = float((returns.mean() * TRADING_DAYS_PER_YEAR) / vol) if vol > 0 else 0.0
-    # Downside deviation against a zero target over ALL observations (root mean square of the shortfall).
-    downside = float(np.sqrt(np.mean(np.minimum(returns.to_numpy(dtype=float), 0.0) ** 2))) * np.sqrt(TRADING_DAYS_PER_YEAR)
-    sortino = float((returns.mean() * TRADING_DAYS_PER_YEAR) / downside) if downside > 0 else 0.0
+    elif periods_per_year is not None and inferred_periods is not None:
+        years = max(int(valid_positions[-1] - valid_positions[0]), len(returns)) / inferred_periods
+
+    cagr = float((equity.iloc[-1] / equity.iloc[0]) ** (1.0 / max(years, 1e-9)) - 1.0)
     mdd = max_drawdown(raw_equity)
     calmar = float(cagr / abs(mdd)) if mdd < 0 else 0.0
-    information = 0.0
-    if benchmark is not None and not benchmark.empty:
-        aligned = pd.concat([returns, np.log(benchmark / benchmark.shift(1))], axis=1, sort=False).dropna()
-        if not aligned.empty:
-            active = aligned.iloc[:, 0] - aligned.iloc[:, 1]
-            tracking_error = active.std() * np.sqrt(TRADING_DAYS_PER_YEAR)
-            information = float(active.mean() * TRADING_DAYS_PER_YEAR / tracking_error) if tracking_error > 0 else 0.0
+
+    if inferred_periods is None:
+        vol: float | None = None
+        sharpe: float | None = None
+        sortino: float | None = None
+        information: float | None = None
+    else:
+        scale = float(np.sqrt(inferred_periods))
+        vol = float(returns.std() * scale)
+        sharpe = float((returns.mean() * inferred_periods) / vol) if vol > 0 else 0.0
+        # Downside deviation against a zero target over ALL observations (root mean square of the shortfall).
+        downside = float(np.sqrt(np.mean(np.minimum(returns.to_numpy(dtype=float), 0.0) ** 2))) * scale
+        sortino = float((returns.mean() * inferred_periods) / downside) if downside > 0 else 0.0
+        information = 0.0
+        if benchmark is not None and not benchmark.empty:
+            bench_raw = _normalise_series(benchmark)
+            if not bench_raw.index.has_duplicates and not returns.index.has_duplicates:
+                bench_returns = _adjacent_log_returns(bench_raw)
+                aligned = pd.concat([returns, bench_returns], axis=1, sort=False).dropna()
+                if len(aligned) >= 2:
+                    active = aligned.iloc[:, 0] - aligned.iloc[:, 1]
+                    tracking_error = float(active.std() * scale)
+                    information = (
+                        float(active.mean() * inferred_periods / tracking_error)
+                        if tracking_error > 0
+                        else 0.0
+                    )
+            else:
+                information = None
     return {
         "cagr": cagr,
         "volatility": vol,
@@ -423,6 +530,27 @@ def performance_metrics(
         "cost_drag": cost_drag,
         "information_ratio": information,
         **_payoff_diagnostics(returns),
+        **tail_event_diagnostics(raw_equity, benchmark=benchmark),
+    }
+
+
+def _ruin_metrics(
+    raw_equity: pd.Series,
+    benchmark: pd.Series | None,
+    turnover: float,
+    cost_drag: float,
+) -> dict[str, object]:
+    return {
+        "cagr": -1.0,
+        "volatility": None,
+        "sharpe": None,
+        "sortino": None,
+        "max_drawdown": -1.0,
+        "calmar": -1.0,
+        "turnover": turnover,
+        "cost_drag": cost_drag,
+        "information_ratio": None,
+        **_payoff_diagnostics(pd.Series(dtype=float)),
         **tail_event_diagnostics(raw_equity, benchmark=benchmark),
     }
 
@@ -450,7 +578,10 @@ def _adjacent_log_returns(values: pd.Series) -> pd.Series:
 
     valid = values.notna() & (values > 0)
     adjacent = valid & valid.shift(1, fill_value=False)
-    return np.log(values / values.shift(1)).where(adjacent).replace([np.inf, -np.inf], np.nan).dropna()
+    clean = values.where(valid)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        log_prices = np.log(clean)
+    return (log_prices - log_prices.shift(1)).where(adjacent).replace([np.inf, -np.inf], np.nan).dropna()
 
 
 def _payoff_diagnostics(returns: pd.Series) -> dict[str, object]:

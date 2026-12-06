@@ -431,7 +431,7 @@ def valuation_analysis(
     bank_route = _classification_is_known(sector_value, classification_context) and _is_special_sector(sector_value, classification_context)
     projection_metrics = _financial_projection_metrics(financial_projection) if bank_route else {}
     if isinstance(assumption_values.get("wacc_inputs"), Mapping):  # the WACC build gets the resolved classification and the DCF cash-flow currency
-        statement_currencies = {_text(item).upper() for item in frame["currency"].dropna()} - {""} if "currency" in frame.columns else set()
+        statement_currencies = {_currency_key(item) for item in frame["currency"].dropna()} - {""} if "currency" in frame.columns else set()
         assumption_values["wacc_inputs"] = {**assumption_values["wacc_inputs"], "financial": bank_route, "cash_flow_currency": next(iter(statement_currencies)) if len(statement_currencies) == 1 else ""}  # type: ignore[dict-item]
     if bank_route:
         for projection_name, value_name in (("net_profit_attributable", "net_income"), ("closing_equity", "equity"), ("tangible_book_value", "tangible_book_value")):
@@ -644,7 +644,7 @@ def valuation_analysis(
             }
         )
     reverse["source_provenance"] = reverse_provenance
-    reverse_gap = _reverse_dcf_gap(reverse, assumption_values)
+    reverse_gap = _reverse_dcf_gap(reverse, assumption_values, cutoff=decision_cutoff)
     raw_scenarios = assumption_values.get("scenarios")
     margin_scenario = isinstance(raw_scenarios, Mapping) and any(isinstance(item, Mapping) and _float(item.get("margin")) is not None for item in raw_scenarios.values())
     bridge_inputs = _bridge_statement_metrics(frame, values, market)
@@ -857,7 +857,10 @@ def build_stock_research_report(
         if strict_comparability and not sector_known:
             _mark_capital_efficiency_unavailable(capital_efficiency, "Classification is unavailable or unresolved; industrial capital-efficiency applicability cannot be established.")
         _bind_capital_efficiency_source_provenance(
-            capital_efficiency, frame, assumption_values
+            capital_efficiency,
+            frame,
+            assumption_values,
+            cutoff=_parse_utc(as_known_at if as_known_at is not None else (market_inputs or {}).get("decision_time")),
         )
         return {
             "schema_version": STOCK_RESEARCH_SCHEMA_VERSION,
@@ -1042,7 +1045,12 @@ def _period_rows(frame: pd.DataFrame) -> list[dict[str, object]]:
         first = rows.iloc[0]
         fiscal_year = str(first.get("fiscal_year", "") or "")
         aliases = {str(period_key), str(period_end)}
-        if fiscal_year and fiscal_year not in {"nan", "None"}:
+        period_type_norm = str(period_type).casefold()
+        is_annual = period_type_norm in {"annual", "fy", "full_year", "year"} or (
+            period_type_norm == "unknown"
+            and not any(tag in str(period_key).upper() for tag in ("Q1", "Q2", "Q3", "Q4", "H1", "H2"))
+        )
+        if is_annual and fiscal_year and fiscal_year not in {"nan", "None"}:
             aliases.update({fiscal_year, f"FY{fiscal_year}"})
         flags: list[str] = []
         for column in ("acquisition_flag", "inorganic_flag", "divestiture_flag", "transaction_flag"):
@@ -1615,7 +1623,10 @@ def _latest_source_provenance(
 
 
 def _source_provenance_is_complete(
-    provenance: Sequence[Mapping[str, object]], source_metrics: Sequence[str]
+    provenance: Sequence[Mapping[str, object]],
+    source_metrics: Sequence[str],
+    *,
+    cutoff: pd.Timestamp | None = None,
 ) -> bool:
     if not provenance or {str(item.get("canonical_metric")) for item in provenance} != set(source_metrics):
         return False
@@ -1623,6 +1634,7 @@ def _source_provenance_is_complete(
         _text(item.get("source_id"))
         and _text(item.get("effective_at"))
         and _timezone_aware(_text(item.get("known_at")))
+        and (cutoff is None or _known_by(_text(item.get("known_at")), cutoff))
         for item in provenance
     )
 
@@ -2009,7 +2021,10 @@ def _margin_of_safety(
 
 
 def _reverse_dcf_gap(
-    reverse_dcf: Mapping[str, object], assumptions: Mapping[str, object]
+    reverse_dcf: Mapping[str, object],
+    assumptions: Mapping[str, object],
+    *,
+    cutoff: pd.Timestamp | None = None,
 ) -> dict[str, object]:
     reference = assumptions.get("reverse_dcf_reference")
     if not isinstance(reference, Mapping):
@@ -2031,9 +2046,9 @@ def _reverse_dcf_gap(
         reverse_dcf.get("status") != "available"
         or implied is None
         or reference_growth is None
-        or not _source_triplets_complete(reference_provenance)
+        or not _source_triplets_complete(reference_provenance, cutoff=cutoff)
         or not isinstance(model_provenance, (tuple, list))
-        or not _source_triplets_complete(model_provenance)
+        or not _source_triplets_complete(model_provenance, cutoff=cutoff)
     ):
         return {
             "status": "unavailable",
@@ -2078,6 +2093,8 @@ def _bind_capital_efficiency_source_provenance(
     output: dict[str, object],
     frame: pd.DataFrame,
     assumptions: Mapping[str, object],
+    *,
+    cutoff: pd.Timestamp | None = None,
 ) -> None:
     reported = output.get("reported")
     if not isinstance(reported, dict):
@@ -2130,7 +2147,7 @@ def _bind_capital_efficiency_source_provenance(
             bool(selected_periods)
             and required_statement_metrics <= actual_statement_metrics
             and assumptions_complete
-            and _source_triplets_complete(provenance)
+            and _source_triplets_complete(provenance, cutoff=cutoff)
         )
         metric["source_timing_status"] = "available" if complete else "unavailable"
         if not complete:
@@ -2159,7 +2176,7 @@ def _bind_capital_efficiency_source_provenance(
         )
         metric["source_timing_status"] = (
             "available"
-            if _source_provenance_is_complete(provenance, source_metrics)
+            if _source_provenance_is_complete(provenance, source_metrics, cutoff=cutoff)
             else "unavailable"
         )
     persistence = proxies.get("capital_return_persistence")
@@ -2178,7 +2195,7 @@ def _bind_capital_efficiency_source_provenance(
             len(history_rows) >= 3
             and set(persistence_metrics) <= actual_metrics
             and (tax_basis != "explicit_assumption" or any(item.get("canonical_metric") == "assumption:tax_rate" for item in provenance))
-            and _source_triplets_complete(provenance)
+            and _source_triplets_complete(provenance, cutoff=cutoff)
         )
         persistence["source_timing_status"] = "available" if complete else "unavailable"
 
@@ -3390,6 +3407,36 @@ def run_monte_carlo(
     }
 
 
+_MINOR_UNIT_CURRENCIES = frozenset({"GBp", "GBX", "ILA", "ZAc"})
+_FLOW_VALUATION_METRICS = frozenset({
+    "revenue",
+    "free_cash_flow",
+    "operating_income",
+    "ebitda",
+    "net_income",
+    "cash_from_operations",
+    "capex",
+})
+
+
+def _currency_key(value: object) -> str:
+    text = _text(value)
+    if not text:
+        return ""
+    return text if text in _MINOR_UNIT_CURRENCIES else text.upper()
+
+
+def _normalise_period_type(value: object) -> str:
+    key = _text(value).casefold()
+    if key in {"annual", "fy", "full_year", "year"}:
+        return "annual"
+    if key in {"quarter", "quarterly", "q1", "q2", "q3", "q4"}:
+        return "quarterly"
+    if key in {"half", "half_year", "semi_annual", "semiannual", "h1", "h2"}:
+        return "semi_annual"
+    return key
+
+
 def _valuation_inputs_comparable(
     frame: pd.DataFrame,
     metrics: tuple[str, ...],
@@ -3401,6 +3448,7 @@ def _valuation_inputs_comparable(
     if frame.empty or not {"canonical_metric", "period_end", "currency"}.issubset(frame.columns):
         return {"status": "unavailable", "reason": "Statement period, currency and accounting-scope lineage are required for comparable valuation."}
     periods: set[str] = set()
+    flow_period_types: set[str] = set()
     currencies: set[str] = set()
     scopes: set[str] = set()
     for metric in metrics:
@@ -3413,14 +3461,21 @@ def _valuation_inputs_comparable(
         selected = rows.loc[rows["period_end"].astype(str).eq(latest_period)]
         if selected["currency"].isna().any():
             return {"status": "unavailable", "reason": f"{metric} currency is unavailable; comparable valuation is withheld."}
-        currencies.update(str(value).strip().upper() for value in selected["currency"] if str(value).strip())
+        currencies.update(_currency_key(value) for value in selected["currency"] if _currency_key(value))
         scopes.update(_accounting_scope(row) for row in selected.to_dict("records") if _accounting_scope(row))
+        if metric in _FLOW_VALUATION_METRICS and "period_type" in selected.columns:
+            types = {_normalise_period_type(value) for value in selected["period_type"] if _normalise_period_type(value)}
+            if len(types) > 1:
+                return {"status": "unavailable", "reason": "Selected flow metrics mix different period types on the same period end."}
+            flow_period_types.update(types)
         periods.add(latest_period)
     if len(periods) != 1:
         return {"status": "unavailable", "reason": "Selected statement metrics do not share one reporting period."}
+    if len(flow_period_types) > 1:
+        return {"status": "unavailable", "reason": "Selected flow metrics do not share one period type (annual vs quarterly)."}
     if len(currencies) != 1 or len(scopes) != 1:
         return {"status": "unavailable", "reason": "Selected statement metrics have mixed or unavailable currency/accounting scope."}
-    reporting_currency = _text(market_inputs.get("reporting_currency")).upper()
+    reporting_currency = _currency_key(market_inputs.get("reporting_currency"))
     if reporting_currency and reporting_currency not in currencies:
         return {"status": "unavailable", "reason": "Market and statement reporting currencies do not match."}
     statement_period = next(iter(periods))
@@ -3440,7 +3495,7 @@ def _valuation_inputs_comparable(
         # A market-supplied bridge item must carry its own period, currency and scope. Net debt keeps its established
         # contract (period vintage above); its currency and scope are checked whenever they are supplied.
         supplied_scope = _text(_first_present(market_inputs.get(f"{alias}_accounting_scope"), market_inputs.get(f"{alias}_consolidation_scope"))).strip()
-        supplied_currency = _text(market_inputs.get(f"{alias}_currency")).strip().upper()
+        supplied_currency = _currency_key(market_inputs.get(f"{alias}_currency"))
         required = alias != "net_debt"
         if required and _text(market_inputs.get(f"{alias}_period_end")) != statement_period:
             return {"status": "unavailable", "reason": f"Market-supplied {alias} period is missing or does not match the selected statement period."}
@@ -3514,9 +3569,9 @@ def _peer_relative_valuation_metrics(
         facts = _statement_frame(peer_statements, peer_id, as_known_at=as_known_at)
         market = peer_market_inputs.get(peer_id)
         if not facts.empty and isinstance(market, Mapping) and market.get("status") in {"available", "available_with_warning"}:
-            currencies = {_text(item).upper() for item in facts.get("currency", pd.Series(dtype="object")).dropna() if _text(item)}
+            currencies = {_currency_key(item) for item in facts.get("currency", pd.Series(dtype="object")).dropna() if _currency_key(item)}
             scopes = {_accounting_scope(row) for row in facts.to_dict("records") if _accounting_scope(row)}
-            reporting_currency = _text(market.get("reporting_currency")).upper()
+            reporting_currency = _currency_key(market.get("reporting_currency"))
             if len(currencies) == 1 and reporting_currency in currencies and len(scopes) == 1:
                 values = _latest_values(facts)
                 for name in names:

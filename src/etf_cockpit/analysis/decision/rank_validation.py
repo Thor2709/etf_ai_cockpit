@@ -325,7 +325,12 @@ class ReplayInputs:
                 key = pd.to_datetime(self.prices["date"], errors="coerce")
                 close = pd.to_numeric(self.prices["adjusted_close"], errors="coerce")
                 ids = self.prices["instrument_id"]
-                usable = np.flatnonzero((known.notna() & dates.notna() & key.notna() & close.gt(0) & ids.notna()).to_numpy())
+                close_arr = close.to_numpy(dtype=float, na_value=np.nan)
+                usable = np.flatnonzero(
+                    (known.notna() & dates.notna() & key.notna() & ids.notna()).to_numpy()
+                    & np.isfinite(close_arr)
+                    & (close_arr > 0.0)
+                )
                 order = usable[np.argsort(pd.DatetimeIndex(key.iloc[usable]).asi8, kind="stable")]
                 codes, names = pd.factorize(ids.iloc[order], sort=True)
                 self._factor_prices = _FactorPrices(
@@ -1180,6 +1185,7 @@ def _rank_metrics(rows: pd.DataFrame, ranker: str, policy: RankValidationPolicy)
     turnovers = _turnover(sample, policy.top_n)
     decile_monotone = [all(left <= right + 1e-12 for left, right in zip(path, path[1:])) for path in decile_paths]
     quintile_monotone = [all(left <= right + 1e-12 for left, right in zip(path, path[1:])) for path in quintile_paths]
+    overlap_lag = _overlap_lag(daily_frame["decision_time"].tolist(), policy.holding_period_sessions)
     return {
         "status": "available" if len(ic_values) >= 2 else "insufficient_evidence",
         "decision_count": len(daily),
@@ -1188,7 +1194,9 @@ def _rank_metrics(rows: pd.DataFrame, ranker: str, policy: RankValidationPolicy)
         "cash_decision_count": len(paired_cash),
         "instrument_observation_count": len(score_values),
         "rank_ic_mean": fmean(ic_values) if ic_values else None,
-        "rank_ic_t": _t_stat(ic_values),
+        "rank_ic_t": _t_stat(ic_values, max_lag=overlap_lag),
+        "t_stat_method": "newey_west_hac" if overlap_lag > 0 else "classical_non_overlapping",
+        "t_stat_hac_lag": overlap_lag,
         # Smallest mean IC detectable at 80% power with the t haircut: (t + z_0.8) * sd / sqrt(T).
         "rank_ic_mde": (
             (policy.significance_t + NormalDist().inv_cdf(0.8)) * stdev(ic_values) / math.sqrt(len(ic_values))
@@ -1207,7 +1215,7 @@ def _rank_metrics(rows: pd.DataFrame, ranker: str, policy: RankValidationPolicy)
         "excess_vs_benchmark": excess_benchmark,
         "excess_vs_cash": excess_cash,
         "top_minus_bottom_mean": fmean(spread_values),
-        "top_minus_bottom_t": _t_stat(spread_values),
+        "top_minus_bottom_t": _t_stat(spread_values, max_lag=overlap_lag),
         # A long-short spread assumes free shorting; a long-only investor cannot earn it.
         "top_minus_bottom_status": "research_only_not_investable",
         "investable_long_only": {
@@ -1236,7 +1244,8 @@ def _neutral_metrics(rows: pd.DataFrame, group_column: str, policy: RankValidati
         return {"status": "unavailable", "reason": f"{group_column} point-in-time groups are missing"}
     daily_ics: list[float] = []
     daily_spreads: list[float] = []
-    for _, group in rows.groupby("decision_time", sort=True):
+    daily_times: list[object] = []
+    for dt_key, group in rows.groupby("decision_time", sort=True):
         valid = group.loc[
             group["score"].map(_finite)
             & group["net_return"].map(_finite)
@@ -1260,17 +1269,19 @@ def _neutral_metrics(rows: pd.DataFrame, group_column: str, policy: RankValidati
             top = ordered.head(min(policy.top_n, len(ordered)))
             bottom = ordered.tail(min(policy.bottom_n, len(ordered)))
             group_spreads.append(float(top["net_return"].mean() - bottom["net_return"].mean()))
+        daily_times.append(dt_key)
         daily_ics.append(float(ic))
         daily_spreads.append(fmean(group_spreads))
     if not daily_ics:
         return {"status": "unavailable", "reason": f"{group_column} neutral sample is too small"}
+    neutral_lag = _overlap_lag(daily_times, policy.holding_period_sessions)
     return {
         "status": "available",
         "decision_count": len(daily_ics),
         "rank_ic_mean": fmean(daily_ics),
-        "rank_ic_t": _t_stat(daily_ics),
+        "rank_ic_t": _t_stat(daily_ics, max_lag=neutral_lag),
         "top_minus_bottom_mean": fmean(daily_spreads),
-        "top_minus_bottom_t": _t_stat(daily_spreads),
+        "top_minus_bottom_t": _t_stat(daily_spreads, max_lag=neutral_lag),
     }
 
 
@@ -1848,13 +1859,56 @@ def _bucket_means(frame: pd.DataFrame, buckets: int) -> list[float]:
     return [float(value) for value in means]
 
 
-def _t_stat(values: Sequence[float]) -> float | None:
+def _overlap_lag(decision_times: Sequence[object], holding_period_sessions: int) -> int:
+    """Return Newey-West truncation lag when decision dates overlap within the holding period."""
+    if holding_period_sessions <= 1 or len(decision_times) < 3:
+        return 0
+    parsed = sorted(ts for ts in (_aware_timestamp(item) for item in decision_times) if ts is not None)
+    if len(parsed) < 3:
+        return 0
+    # Approximate calendar span of holding_period_sessions trading days (~7/5 calendar days per session).
+    horizon_days = max(1.0, holding_period_sessions * (7.0 / 5.0))
+    overlaps = 0
+    for idx, ts in enumerate(parsed):
+        limit = ts + pd.Timedelta(days=horizon_days)
+        j = idx + 1
+        while j < len(parsed) and parsed[j] < limit:
+            j += 1
+        overlaps = max(overlaps, j - idx - 1)
+    if overlaps <= 0:
+        return 0
+    return min(overlaps, max(0, holding_period_sessions - 1), len(parsed) - 2)
+
+
+def _t_stat(values: Sequence[float], *, max_lag: int = 0) -> float | None:
     if len(values) < 2:
         return None
-    scale = stdev(float(value) for value in values)
-    if not math.isfinite(scale) or scale <= 0:
+    xs = [float(value) for value in values]
+    if not all(math.isfinite(x) for x in xs):
         return None
-    value = fmean(float(item) for item in values) / (scale / math.sqrt(len(values)))
+    n = len(xs)
+    mean = fmean(xs)
+    if max_lag <= 0:
+        scale = stdev(xs)
+        if not math.isfinite(scale) or scale <= 0:
+            return None
+        value = mean / (scale / math.sqrt(n))
+        return value if math.isfinite(value) else None
+    centered = [x - mean for x in xs]
+    gamma0 = sum(c * c for c in centered) / n
+    if not math.isfinite(gamma0) or gamma0 <= 0.0:
+        return None
+    lags = min(max_lag, n - 1)
+    lrv = gamma0
+    for lag in range(1, lags + 1):
+        weight = 1.0 - lag / (lags + 1)
+        cov = sum(centered[idx] * centered[idx - lag] for idx in range(lag, n)) / n
+        lrv += 2.0 * weight * cov
+    # Finite-sample adjustment n / (n - 1); guard against negative spectral density estimates.
+    adjusted = lrv * (n / (n - 1))
+    if not math.isfinite(adjusted) or adjusted <= 0.0:
+        return None
+    value = mean / math.sqrt(adjusted / n)
     return value if math.isfinite(value) else None
 
 
@@ -2066,7 +2120,8 @@ def _unsorted_series_evidence(
     series = _latest_price_rows(known)
     if series is None:
         return "conflicting_price_rows"
-    if not series["_close"].gt(0).all():
+    close_vals = series["_close"].to_numpy(dtype=float, na_value=np.nan)
+    if not (np.isfinite(close_vals) & (close_vals > 0.0)).all():
         return "invalid_price_rows"
     if len(series) < needed:
         return "insufficient_price_history"

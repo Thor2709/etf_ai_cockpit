@@ -1,0 +1,184 @@
+{
+  "timestamp_utc": "2026-12-03T01:46:34.545939+00:00",
+  "repo": "Thor2709/etf_ai_cockpit",
+  "baseline_sha": "47b99b321d8e4369aabc6b2bef082ccfa6dff090",
+  "baseline_tree": "6470b0399c3e5b508c429063d86797f8062696b9",
+  "ci_tested_sha_be4cac30_in_git": false,
+  "ci_tested_sha_be4cac30_tree": null,
+  "tree_matches_be4cac30": null,
+  "worktree_branch": "audit/2026-12-03-hardening",
+  "worktree_clean_at_start": true,
+  "os": "Windows-11-10.0.26300-SP0",
+  "python": "3.13.14 (tags/v3.13.14:fd17997, Jun 10 2026, 13:03:48) [MSC v.1944 64 bit (AMD64)]",
+  "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+  "cargo": "cargo 1.100.0 (3acc79c0c 2026-11-05)",
+  "gh": "gh version 2.96.0 (2026-07-02)",
+  "cpu_count": 20,
+  "gpu": {
+    "available": true,
+    "torch_version": "2.12.1+cu130",
+    "device_name": "NVIDIA GeForce RTX 5070 Laptop GPU",
+    "vram_gib": 7.93
+  },
+  "lock_hashes_sha256": {
+    "requirements-dev.txt": "ebc9f822364d0a8f01d10e0e15d019200d9c21d2838dfbd924672299cdff2a19",
+    "requirements-documents.txt": "b07ae92ddba0f0c8d7e17ded73ebfb27035eedf724325db3a8269fe559b90cdd",
+    "requirements-github-mutation-runtime.txt": "9ece3e6673b0a9f49d66de5c2eb4a8360dec9380535fa9ec55094f5ea7ca004b",
+    "requirements-models.txt": "33a90b3db3add06c56d96eb8fb7cbc28de97a7cb8cf794784df7e0c3881843cc",
+    "requirements-parsers.txt": "e313a9406ac72ddc24dadb27e9596d2d1c724041cd862809ac3d2ea6ef58ba70",
+    "requirements-quant.txt": "9bdf64bc39ee025b3c378a739ab28131b972e80aa3bfd3cb43003ba1ac959d96",
+    "requirements-release-parsers.txt": "2ed7f5eb63a11553173049217eca0e4725e1d534835549f7d474f337e992df48",
+    "requirements-release.txt": "8aef919188e28f00a7fa82e4531797bc86ef2cc5cfb3f968564a37287b816296",
+    "requirements-retrieval.txt": "25939bce73e4a546e4e37fee358ef0f636e4e3a65eb0533e5b955bc92f8523a1",
+    "requirements-sec.txt": "b02f16976a86dc608aad3115d5b7fabe69635cc2b0011b2d7d0adde0c3a6821a",
+    "requirements.txt": "b51ec76c6a976384bc9a6953a83c9e5ac7e9391a3172fad0d8d63952c85b7fc7",
+    "pyproject.toml": "f9a90482bc73af8330a34be2f7d720ee537c2580ffb1ebc2c6d065137bfb4629",
+    "rust/etf_kernels/Cargo.toml": "f88c077af35a2bd169cb47ec0c5b3d369112377e786296bed65ffec4203a2d74",
+    "rust/etf_kernels/Cargo.lock": "bfc305615972b480d5a9ce9f4d5c1837805d34947db5c8b80023e580466e8057"
+  },
+  "installed_package_count": 228,
+  "key_packages": {
+    "etf-kernels": "0.1.0",
+    "pytest": "9.1.1",
+    "hypothesis": "6.156.4",
+    "mypy": "1.20.2",
+    "ruff": "0.15.21",
+    "numpy": "2.4.4",
+    "pandas": "2.3.3",
+    "scipy": "1.18.1",
+    "duckdb": "1.5.4",
+    "pyarrow": "25.0.0",
+    "flet": "0.85.3",
+    "fastapi": "0.142.1",
+    "mcp": "NOT_INSTALLED",
+    "torch": "2.12.1+cu130",
+    "timesfm": "3.0.2",
+    "toto-2": "2.0.0",
+    "chronos-forecasting": "2.3.2",
+    "docling-slim": "2.150.0",
+    "fastembed": "0.9.1",
+    "lightgbm": "4.7.0",
+    "skfolio": "1.12.9",
+    "arch": "9.0.0",
+    "statsmodels": "0.15.0",
+    "edgartools": "6.1.0",
+    "arelle-release": "2.41.7",
+    "pdfplumber": "0.11.10",
+    "pypdf": "NOT_INSTALLED",
+    "exchange-calendars": "NOT_INSTALLED",
+    "scikit-learn": "1.9.0",
+    "cryptography": "50.0.0",
+    "yfinance": "1.5.1"
+  },
+  "real_local_db_readonly": {
+    "exists": true,
+    "size_bytes": 212992,
+    "table_count": 14,
+    "tables": {
+      "analytical_generation_keys": 0,
+      "analytical_generations": 0,
+      "bitemporal_observations": 0,
+      "durable_job_dependencies": 0,
+      "durable_job_events": 0,
+      "durable_jobs": 0,
+      "ledger_accounts": 0,
+      "ledger_entries": 0,
+      "ledger_postings": 0,
+      "schema_migrations": 8,
+      "sqlite_sequence": 1,
+      "storage_operations": 1,
+      "transactional_records": 18,
+      "workflow_runs": 0
+    }
+  },
+  "local_models_readonly": {
+    "cached": {
+      "file_count": 1,
+      "total_bytes": 71,
+      "subdirs": []
+    },
+    "chronos": {
+      "file_count": 4,
+      "total_bytes": 477933553,
+      "subdirs": [
+        "chronos-2"
+      ]
+    },
+    "docling": {
+      "file_count": 8,
+      "total_bytes": 384429686,
+      "subdirs": [
+        "docling-layout-heron",
+        "docling-models"
+      ]
+    },
+    "fastembed": {
+      "file_count": 8,
+      "total_bytes": 67413388,
+      "subdirs": [
+        "bge-small-en-v1.5-onnx-Q"
+      ]
+    },
+    "lightgbm": {
+      "file_count": 1,
+      "total_bytes": 96,
+      "subdirs": []
+    },
+    "source_archives": {
+      "file_count": 360,
+      "total_bytes": 79023325,
+      "subdirs": [
+        "timesfm-2.0.1",
+        "toto-toto-models-v1.0.0"
+      ]
+    },
+    "timesfm": {
+      "file_count": 9,
+      "total_bytes": 3173287595,
+      "subdirs": [
+        "timesfm-2.5-200m-transformers",
+        "timesfm-3.0-pytorch"
+      ]
+    },
+    "toto": {
+      "file_count": 4,
+      "total_bytes": 16585467,
+      "subdirs": [
+        "Toto-2.0-1B",
+        "Toto-2.0-4m"
+      ]
+    }
+  },
+  "prior_ci_archive": {
+    "archive_found": true,
+    "archive_sha256": "11a2bb2e0bd606aca1af91c30a1d8ea6167256b50907bba0996403a74a966ac7",
+    "terminal_summary_head_sha": "fadfefc502b0511572ef2a814362efbe5caefc94",
+    "terminal_summary_tested_sha": "be4cac30043a99d1d1c23f11fb29a7fb52f4a319",
+    "terminal_summary_tier": "H",
+    "total_junit_entries": 22477,
+    "unique_test_identities": 11239
+  },
+  "canonical_registry_counts": {
+    "total": 235,
+    "by_status": {
+      "closed": 17,
+      "integrated": 213,
+      "research_only": 2,
+      "deferred": 2,
+      "planned": 1
+    },
+    "acceptance_matrix_rows": 55
+  },
+  "tracked_file_counts": {
+    "total": 4737,
+    "src_py": 613,
+    "tests_py": 834,
+    "scripts_py": 101,
+    "rust_rs": 6,
+    "workflows_yml": 5,
+    "configs": 63,
+    "docs": 2402,
+    "issues": 7,
+    "packaging": 2
+  }
+}

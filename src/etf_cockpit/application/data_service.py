@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import gc
 import hashlib
 import re
 import threading
@@ -176,6 +177,34 @@ def _read_clean_price_store() -> pd.DataFrame:
     except Exception:
         # An unreadable store cannot safely anchor a short-window merge.
         return pd.DataFrame()
+
+
+def _read_clean_price_columns(columns: Sequence[str]) -> pd.DataFrame:
+    """Read only the requested columns from the clean price store to avoid multi-GiB full loads."""
+
+    path = CLEAN_DIR / "prices.parquet"
+    if not path.is_file():
+        return pd.DataFrame()
+    try:
+        return pd.read_parquet(path, columns=list(columns))
+    except Exception:
+        return _read_clean_price_store()
+
+
+def _read_clean_price_subset(etf_ids: Sequence[str]) -> pd.DataFrame:
+    """Read rows for a small subset of instruments using parquet predicate pushdown."""
+
+    path = CLEAN_DIR / "prices.parquet"
+    ids = list(etf_ids)
+    if not ids or not path.is_file():
+        return pd.DataFrame()
+    try:
+        return pd.read_parquet(path, filters=[("etf_id", "in", ids)])
+    except Exception:
+        stored = _read_clean_price_store()
+        if "etf_id" not in stored.columns:
+            return stored.iloc[0:0]
+        return stored.loc[stored["etf_id"].astype(str).isin(set(ids))]
 
 
 def _history_start(end_date: date, years: int | None) -> date:
@@ -478,45 +507,46 @@ def _merge_incremental_price_result(
     start_date: date,
     end_date: date,
 ) -> tuple[ProviderResult, tuple[str, ...], pd.DataFrame | None]:
-    carried = _carry_forward_failed_instruments(window_result, expected_ids=expected_ids)
-    partial_missing = tuple(getattr(carried, "missing_ids", ()))
-    if partial_missing and carried.data is not None:
-        carried = dataclasses.replace(carried, status="ok")
-    if not carried.ok or carried.data is None:
+    if window_result.data is None or "etf_id" not in window_result.data.columns:
+        carried = _carry_forward_failed_instruments(window_result, expected_ids=expected_ids, stored=stored)
+        partial_missing = tuple(getattr(carried, "missing_ids", ()))
+        if partial_missing and carried.data is not None:
+            carried = dataclasses.replace(carried, status="ok")
         return carried, partial_missing, None
 
-    window_data = window_result.data.copy() if window_result.data is not None else pd.DataFrame()
-    if "etf_id" not in window_data.columns:
-        return carried, partial_missing, None
+    window_data = window_result.data.copy()
     window_data["date"] = _normalised_price_dates(window_data)
-    stored_data = stored.copy()
-    if "date" in stored_data.columns:
-        stored_data["date"] = _normalised_price_dates(stored_data)
     window_ids = set(window_data["etf_id"].astype(str))
     not_returned_ids = tuple(sorted(set(expected_ids or ()) - window_ids))
 
-    carried_data = carried.data.copy()
-    if "etf_id" in carried_data.columns:
-        preserved = carried_data[~carried_data["etf_id"].astype(str).isin(window_ids)].copy()
+    # Build carry-forward message/missing_ids without allocating a full carried DataFrame copy.
+    stored_id_series = stored["etf_id"].astype(str) if "etf_id" in stored.columns else pd.Series([], index=stored.index, dtype=object)
+    stored_ids = set(stored_id_series.unique())
+    kept_non_window_ids = sorted(stored_ids - window_ids)
+    if window_result.ok:
+        base_message = str(window_result.message)
+        partial_missing: tuple[str, ...] = ()
     else:
-        preserved = carried_data.iloc[0:0].copy()
-    # Keep the original stored rows for every instrument omitted by the window fetch.
-    preserved_ids = set(preserved["etf_id"].astype(str)) if "etf_id" in preserved.columns else set()
-    if "etf_id" in stored_data.columns:
-        missing_from_carry = stored_data[
-            ~stored_data["etf_id"].astype(str).isin(window_ids | preserved_ids)
-        ]
-        if not missing_from_carry.empty:
-            preserved = pd.concat([preserved, missing_from_carry], ignore_index=True)
+        wanted = set(expected_ids) if expected_ids is not None else set(_FAILED_SYMBOL.findall(str(window_result.message)))
+        partial_missing = tuple(sorted(wanted - window_ids - stored_ids))
+        base_message = (
+            f"Downloaded fresh prices for {len(window_ids)} instruments. Not refreshed, stored history kept: "
+            + (", ".join(kept_non_window_ids) if kept_non_window_ids else "none (no stored history)")
+            + ". Provider detail: "
+            + str(window_result.message).replace("Partial refresh rejected; no incomplete Yahoo Finance price set was committed. ", "")
+        )
 
-    stored_rows = _rows_by_instrument(stored_data)
+    stored_dates = _normalised_price_dates(stored) if "date" in stored.columns else pd.Series(pd.NaT, index=stored.index, dtype=object)
+    stored_positions = stored.groupby(stored_id_series.to_numpy(), sort=False).indices if "etf_id" in stored.columns else {}
     window_rows = _rows_by_instrument(window_data)
+
     incremental_ids: list[str] = []
     full_ids: list[str] = []
     full_reason_counts = {"no overlap": 0, "adjusted mismatch": 0, "currency mismatch": 0}
     for instrument_id in sorted(window_ids):
-        old_rows = stored_rows(instrument_id).copy()
-        new_rows = window_rows(instrument_id).copy()
+        pos = stored_positions.get(instrument_id)
+        old_rows = stored.iloc[pos] if pos is not None else stored.iloc[0:0]
+        new_rows = window_rows(instrument_id)
         full_reason = _incremental_full_reason(old_rows, new_rows)
         if full_reason is None:
             incremental_ids.append(instrument_id)
@@ -548,31 +578,59 @@ def _merge_incremental_price_result(
                     failed_full_ids = set(full_ids)
                 full_data = full_data[~full_data["etf_id"].astype(str).isin(failed_full_ids)]
 
-    parts = [preserved] if not preserved.empty else []
-    full_rows = _rows_by_instrument(full_data)
-    short_ids = _short_refetch_ids(stored_data, full_data)
-    for instrument_id in sorted(window_ids):
-        old_rows = stored_rows(instrument_id).copy()
-        new_rows = window_rows(instrument_id).copy()
-        if instrument_id in incremental_ids:
-            old_dates = _normalised_price_dates(old_rows)
-            new_dates = set(_normalised_price_dates(new_rows).dropna())
-            keep_old = old_dates.isna() | old_dates.lt(window_start) | (
-                old_dates.ge(window_start) & ~old_dates.isin(new_dates)
-            )
-            old_rows = old_rows.loc[keep_old]
-            parts.extend((old_rows, new_rows))
+    short_ids = _short_refetch_ids(stored, full_data)
+    if short_ids:
+        failed_full_ids.update(short_ids)
+        if not full_data.empty and "etf_id" in full_data.columns:
+            full_data = full_data[~full_data["etf_id"].astype(str).isin(short_ids)]
+
+    if "etf_id" in full_data.columns:
+        succeeded_full_ids = set(full_data["etf_id"].astype(str))
+        failed_full_ids.update(set(full_ids) - succeeded_full_ids)
+    else:
+        succeeded_full_ids = set()
+        failed_full_ids.update(full_ids)
+
+    # Single boolean mask over `stored` avoids per-instrument copies and multi-GiB peak duplication.
+    keep_mask = np.ones(len(stored), dtype=bool)
+    for instrument_id in succeeded_full_ids:
+        pos = stored_positions.get(instrument_id)
+        if pos is not None:
+            keep_mask[pos] = False
+    stored_dates_arr = stored_dates.to_numpy()
+    for instrument_id in incremental_ids:
+        pos = stored_positions.get(instrument_id)
+        if pos is None:
             continue
+        new_dates = set(_normalised_price_dates(window_rows(instrument_id)).dropna())
+        if not new_dates:
+            continue
+        for idx in pos:
+            d = stored_dates_arr[idx]
+            if d is not None and not pd.isna(d) and d >= window_start and d in new_dates:
+                keep_mask[idx] = False
 
-        refreshed_rows = full_rows(instrument_id)
-        if instrument_id in short_ids:
-            # A refetch that does not reach the oldest stored session would erase history: it failed (D1).
-            refreshed_rows = refreshed_rows.iloc[0:0]
-            failed_full_ids.add(instrument_id)
-        # A failed full refetch must not mix its window rows with the stored adjustment basis.
-        parts.append(refreshed_rows if not refreshed_rows.empty else old_rows)
+    del stored_positions, stored_id_series, stored_dates_arr
 
-    merged = pd.concat(parts, ignore_index=True) if parts else window_data.iloc[0:0].copy()
+    parts: list[pd.DataFrame] = []
+    if len(stored) > 0 and keep_mask.any():
+        kept_stored = stored.iloc[np.flatnonzero(keep_mask)]
+        if "date" in kept_stored.columns:
+            kept_stored = kept_stored.assign(date=stored_dates.iloc[np.flatnonzero(keep_mask)])
+        parts.append(kept_stored)
+    del stored_dates, keep_mask
+    if incremental_ids:
+        inc_set = set(incremental_ids)
+        inc_window = window_data.loc[window_data["etf_id"].astype(str).isin(inc_set)]
+        if not inc_window.empty:
+            parts.append(inc_window)
+    if not full_data.empty:
+        parts.append(full_data)
+
+    del window_data, full_data
+    merged = pd.concat(parts, ignore_index=True) if parts else window_result.data.iloc[0:0].copy()
+    del parts
+    gc.collect()
     if "date" in merged.columns:
         # Stored bars older than the fetch span are kept: the merge never cuts history (D1).
         merged["date"] = _normalised_price_dates(merged)
@@ -586,20 +644,15 @@ def _merge_incremental_price_result(
         f"{full_reason_counts['adjusted mismatch']} adjusted mismatch, "
         f"{full_reason_counts['currency mismatch']} currency mismatch."
     )
-    if "etf_id" in full_data.columns:
-        failed_full_ids.update(set(full_ids) - set(full_data["etf_id"].astype(str)))
-    else:
-        failed_full_ids.update(full_ids)
     if failed_full_ids:
         summary += " Full refetch unavailable for: " + ", ".join(sorted(failed_full_ids)) + "."
-    stored_ids = set(stored_data["etf_id"].astype(str)) if "etf_id" in stored_data.columns else set()
     missing_after_full = tuple(sorted(set(partial_missing) | (failed_full_ids - stored_ids)))
-    metadata = carried.metadata  # the one caller hashes the frame it commits, just before the commit
-    message = f"{carried.message} {summary}"
+    metadata = window_result.metadata  # the one caller hashes the frame it commits, just before the commit
+    message = f"{base_message} {summary}"
     if missing_after_full:
         result = PartialProviderResult(
-            carried.provider_name,
-            carried.dataset_type,
+            window_result.provider_name,
+            window_result.dataset_type,
             "ok",
             message,
             merged,
@@ -607,7 +660,7 @@ def _merge_incremental_price_result(
             missing_ids=missing_after_full,
         )
     else:
-        result = dataclasses.replace(carried, status="ok", message=message, data=merged, metadata=metadata)
+        result = dataclasses.replace(window_result, status="ok", message=message, data=merged, metadata=metadata)
     return result, missing_after_full, full_quarantined
 
 
@@ -743,15 +796,16 @@ class DataService:
         staged = _read_staged_prices(staging_path, start_date=start_date, incremental=incremental)
         if staged is None:
             if incremental:
-                stored_snapshot = _read_clean_price_store()
-                if not stored_snapshot.empty and "date" in stored_snapshot.columns:
-                    valid_dates = _normalised_price_dates(stored_snapshot).dropna()
+                stored_dates_only = _read_clean_price_columns(("date",))
+                if not stored_dates_only.empty and "date" in stored_dates_only.columns:
+                    valid_dates = _normalised_price_dates(stored_dates_only).dropna()
                     if not valid_dates.empty:
                         latest_stored_date = max(valid_dates)
                         incremental_window_start = max(
                             start_date,
                             latest_stored_date - timedelta(days=INCREMENTAL_OVERLAP_DAYS),
                         )
+                stored_dates_only = None
             result = provider.fetch_prices([], incremental_window_start or start_date, end_date)
             fetched_at = datetime.now(timezone.utc).isoformat()
         # Merge-with-stored and commit are one critical section: two concurrent partial refreshes
@@ -791,6 +845,8 @@ class DataService:
                     start_date=start_date,
                     end_date=end_date,
                 )
+                stored = None
+                gc.collect()
             if incremental_window_start is None:
                 result = _carry_forward_failed_instruments(result, expected_ids=expected_ids)
                 partial_missing = tuple(getattr(result, "missing_ids", ()))
@@ -840,14 +896,15 @@ class DataService:
             # The same holds for an instrument that got no new bar this run: its stored history is kept
             # unchanged and the downstream staleness gates exclude it. Stale new bars still block.
             commit_tolerated = {"insufficient_history"}
-            stored_now = _read_clean_price_store()
-            no_new_bar_ids = _ids_without_new_bar(result.data, stored_now, as_of=end_date)
+            stored_meta = _read_clean_price_columns(("etf_id", "date"))
+            no_new_bar_ids = _ids_without_new_bar(result.data, stored_meta, as_of=end_date)
             stale_kept = sorted({
                 str(issue.etf_id) for issue in report.issues
                 if issue.severity == "block" and issue.code == "stale_data" and str(issue.etf_id) in no_new_bar_ids
             })
             # A new instrument (no stored rows) with only stale bars is left out: stale bars never enter the store.
-            stored_ids = set(stored_now["etf_id"].astype(str)) if "etf_id" in stored_now.columns else set()
+            stored_ids = set(stored_meta["etf_id"].astype(str)) if "etf_id" in stored_meta.columns else set()
+            stored_meta = None
             new_stale = sorted({
                 str(issue.etf_id) for issue in report.issues
                 if issue.severity == "block" and issue.code == "stale_data" and str(issue.etf_id) not in stored_ids
@@ -868,16 +925,16 @@ class DataService:
                 if result.data.empty:
                     block_issues.append("ALL: No price rows remain to commit.")
             if stale_kept:
-                # A tolerated instrument commits exactly its stored rows: no gap fill, revision or deletion.
+                # A tolerated instrument commits exactly its stored rows: read only those instruments, not all 21M rows.
                 tolerated = result.data["etf_id"].astype(str).isin(stale_kept)
-                kept = stored_now.loc[stored_now["etf_id"].astype(str).isin(stale_kept)]
+                kept = _read_clean_price_subset(stale_kept)
                 kept = kept.assign(date=_normalised_price_dates(kept))
                 data = result.data.loc[~tolerated]
                 result = dataclasses.replace(result, data=None)  # free the full frame before the concat copy
                 data = pd.concat([data, kept], ignore_index=True)
                 result = dataclasses.replace(result, data=data)
                 stale_checksum = True
-            stored_now = None  # the commit reads the store itself: hold no second copy of it
+            gc.collect()
             if block_issues and not from_staging and not result.data.empty:
                 # A blocked batch is kept: the next refresh for the same end date validates it again without fetching.
                 try:
@@ -1481,6 +1538,7 @@ def _carry_forward_failed_instruments(
     *,
     clean_path: Path | None = None,
     expected_ids: tuple[str, ...] | None = None,
+    stored: pd.DataFrame | None = None,
 ) -> ProviderResult:
     """One instrument the provider could not return must not block every other refresh.
 
@@ -1493,7 +1551,8 @@ def _carry_forward_failed_instruments(
         return result
     path = clean_path or CLEAN_DIR / "prices.parquet"
     fetched = set(result.data["etf_id"].astype(str))
-    stored = pd.read_parquet(path) if path.is_file() else pd.DataFrame(columns=["etf_id"])
+    if stored is None:
+        stored = pd.read_parquet(path) if path.is_file() else pd.DataFrame(columns=["etf_id"])
     stored_ids = set(stored["etf_id"].astype(str))
     kept = stored[~stored["etf_id"].astype(str).isin(fetched)]
     data = pd.concat([result.data, kept], ignore_index=True) if not kept.empty else result.data

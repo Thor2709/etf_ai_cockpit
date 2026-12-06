@@ -113,12 +113,18 @@ def _text(value: object, field_name: str) -> str:
     return result
 
 
+_MINOR_UNIT_CURRENCIES = frozenset({"GBp", "GBX", "ILA", "ZAc"})
+
+
 def _currency(value: str | None, *, required: bool = False) -> str | None:
     if value is None or str(value).strip() == "":
         if required:
             raise MarketAdjustmentError("currency is required")
         return None
-    result = str(value).strip().upper()
+    raw = str(value).strip()
+    if raw in _MINOR_UNIT_CURRENCIES:
+        raise MarketAdjustmentError(f"minor-unit currency code requires major-unit conversion: {raw}")
+    result = raw.upper()
     if not _CURRENCY_RE.fullmatch(result):
         raise MarketAdjustmentError(f"invalid currency code: {value}")
     return result
@@ -773,7 +779,11 @@ def _price_currency_of(raw_prices: pd.DataFrame, explicit: str | None) -> tuple[
     """Return (currency, mixed); mixed rows never get a single guessed currency."""
 
     values = (
-        {str(item).strip().upper() for item in raw_prices["currency"].dropna() if str(item).strip()}
+        {
+            (text if text in _MINOR_UNIT_CURRENCIES else text.upper())
+            for item in raw_prices["currency"].dropna()
+            if (text := str(item).strip())
+        }
         if "currency" in raw_prices.columns
         else set()
     )

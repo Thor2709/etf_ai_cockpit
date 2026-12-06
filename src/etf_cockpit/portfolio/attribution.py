@@ -766,29 +766,10 @@ def _money_weighted_return(wealth: pd.Series, dates: Iterable[object], cashflows
 
 
 def _xirr(cashflows: list[tuple[pd.Timestamp, float]]) -> float | None:
-    if not cashflows or not any(value < 0 for _, value in cashflows) or not any(value > 0 for _, value in cashflows):
-        return None
-    origin = cashflows[0][0]
+    """Delegate to the single canonical ACT/365F XIRR solver in portfolio.valuation."""
+    from etf_cockpit.portfolio.valuation import _xirr as canonical_xirr
 
-    def npv(rate: float) -> float:
-        return sum(value / (1.0 + rate) ** ((date - origin).days / 365.25) for date, value in cashflows)
-
-    tolerance = 1e-13 * max(sum(abs(value) for _, value in cashflows), 1e-300)
-    low, high = -0.9999, 10.0
-    while npv(low) * npv(high) > 0 and high < 1_000_000.0:
-        high = min(high * 2.0, 1_000_000.0)
-    if npv(low) * npv(high) > 0:
-        return None
-    for _ in range(100):
-        middle = (low + high) / 2.0
-        value = npv(middle)
-        if abs(value) < tolerance:
-            return float(middle)
-        if npv(low) * value <= 0:
-            high = middle
-        else:
-            low = middle
-    return float((low + high) / 2.0)
+    return canonical_xirr(cashflows)
 
 
 def _decision_attribution(decisions: pd.DataFrame | None, returns: pd.DataFrame, weights: pd.Series) -> pd.DataFrame:

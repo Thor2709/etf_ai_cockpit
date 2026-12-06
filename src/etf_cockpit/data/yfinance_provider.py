@@ -13,7 +13,7 @@ from etf_cockpit.core.config import AppConfig, ETFConfig, ProviderSection
 from etf_cockpit.core.paths import RAW_DIR as RAW_DIR
 from etf_cockpit.core.session_log import redact_text
 from etf_cockpit.core.values import dict_or_empty as _safe_dict, years_before
-from etf_cockpit.data.fx_data import stamp_fx_availability
+from etf_cockpit.data.fx_data import MINOR_UNIT_MAJOR_CURRENCY, stamp_fx_availability
 from etf_cockpit.data.providers import DataProvider, PriceProvider, ProviderResult
 from etf_cockpit.data.provenance import metadata_from_frame
 from etf_cockpit.data.retrieval_batch import BatchRetriever, provider_rate_limiter
@@ -416,10 +416,11 @@ class YFinanceProvider(DataProvider, PriceProvider):
             raise ValueError("Adjusted close is missing or non-positive.")
         if not require_actions:
             out = out.dropna(subset=["open", "high", "low", "close", "adjusted_close"])
-        divisor = _minor_unit_divisor(yf, symbol, session=self.session)
-        if divisor != 1:
+        major_currency = _major_currency_for_minor_quote(yf, symbol, session=self.session)
+        if major_currency is not None:
             for column in ("open", "high", "low", "close", "adjusted_close", "dividends", "capital_gains"):
-                out[column] = out[column] / divisor
+                out[column] = out[column] / 100.0
+            out["currency"] = major_currency
         return out
 
     def _quote_currency(self, symbol: str, etf_id: str) -> str | None:
@@ -658,17 +659,16 @@ def _single_or_mixed(series: pd.Series | None) -> str | None:
     return values[0] if len(values) == 1 else "mixed"
 
 
-# Yahoo quotes some venues in minor units (London in pence). Prices are stored in
-# the major currency the instrument is configured with, so they are scaled once here.
-_MINOR_UNIT_CURRENCIES = {"GBp": 100.0, "GBX": 100.0, "ILA": 100.0, "ZAc": 100.0}
+# Yahoo quotes some venues in minor units (London in pence). Normalize the
+# prices and their label together when the provider identifies a minor quote.
 _MINOR_UNIT_SUFFIXES = (".L", ".IL", ".TA", ".JO")
 
 
-def _minor_unit_divisor(yf: Any, symbol: str, *, session: Any = None) -> float:
+def _major_currency_for_minor_quote(yf: Any, symbol: str, *, session: Any = None) -> str | None:
     if not str(symbol).upper().endswith(_MINOR_UNIT_SUFFIXES) or not hasattr(yf, "Ticker"):
-        return 1.0
+        return None
     try:
         currency = yf.Ticker(symbol, **({"session": session} if session is not None else {})).fast_info["currency"]
     except Exception:  # pragma: no cover - provider metadata is best effort
         currency = None
-    return _MINOR_UNIT_CURRENCIES.get(str(currency), 1.0)
+    return MINOR_UNIT_MAJOR_CURRENCY.get(str(currency))

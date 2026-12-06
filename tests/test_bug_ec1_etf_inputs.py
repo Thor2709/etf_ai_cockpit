@@ -101,8 +101,8 @@ def _quote(timestamp: pd.Timestamp, **extra: object) -> pd.DataFrame:
 def test_stale_quote_cannot_set_spread_premium_or_cost() -> None:
     config, prices = load_config(), _prices()
     latest = prices["date"].max()
-    fresh = calculate_etf_liquidity(config, prices, "VWCE", quote_evidence=_quote(latest + pd.Timedelta(hours=20)), as_of=latest)
-    stale = calculate_etf_liquidity(config, prices, "VWCE", quote_evidence=_quote(latest - pd.Timedelta(days=3)), as_of=latest)
+    fresh = calculate_etf_liquidity(config, prices, "VWCE", quote_evidence=_quote(latest + pd.Timedelta(hours=20)), as_of=latest.date())
+    stale = calculate_etf_liquidity(config, prices, "VWCE", quote_evidence=_quote(latest - pd.Timedelta(days=3)), as_of=latest.date())
     assert fresh.quote_status == "available" and fresh.spread_source == "quoted_bid_ask"
     assert stale.stale_quote is True and stale.quote_freshness == "stale"
     assert stale.quote_status == "unavailable"
@@ -332,11 +332,11 @@ def test_conflicting_quote_identity_columns_are_rejected(identity: dict[str, str
     quote = _quote(latest + pd.Timedelta(hours=20)).drop(columns="instrument_id")
     for key, value in identity.items():
         quote[key] = value
-    report = calculate_etf_liquidity(config, prices, "VWCE", quote_evidence=quote, as_of=latest)
+    report = calculate_etf_liquidity(config, prices, "VWCE", quote_evidence=quote, as_of=latest.date())
     assert report.quote_status == "unavailable" and report.quoted_spread_bps is None
     assert "quote_identity" in report.missing_evidence
     agreeing = quote.assign(**{key: "VWCE" for key in identity})
-    assert calculate_etf_liquidity(config, prices, "VWCE", quote_evidence=agreeing, as_of=latest).quote_status == "available"
+    assert calculate_etf_liquidity(config, prices, "VWCE", quote_evidence=agreeing, as_of=latest.date()).quote_status == "available"
 
 
 # --- B024-N002 -----------------------------------------------------------------------------------

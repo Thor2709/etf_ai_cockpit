@@ -1,0 +1,241 @@
+{
+  "schema_version": "audit-paper-readiness.v1",
+  "generated_utc": "2026-12-03T02:57:53.462973+00:00",
+  "issue_id": "ISSUE-0214",
+  "data_root_audited_read_only": "C:\\dev\\queues\\DATA\\work2",
+  "execution_allowed": false,
+  "controls_paper_enabled_in_work2": false,
+  "f23_live_db_audit": {
+    "prices_parquet_rows": 21674344,
+    "unique_instruments": 4122,
+    "date_span": [
+      "1962-01-02",
+      "2026-12-01"
+    ],
+    "null_known_at_rows": 24997,
+    "null_available_at_rows": 24997,
+    "null_currency_rows": 0,
+    "availability_basis_counts": {},
+    "actions_evidenced_true": 21641949,
+    "actions_evidenced_not_true": 32395,
+    "multi_currency_instruments_count": 0,
+    "multi_currency_sample": {},
+    "minor_unit_currency_instruments_count": 0,
+    "minor_unit_currency_sample": {},
+    "membership_files": [
+      "index_coverage.parquet",
+      "membership.sqlite"
+    ],
+    "index_coverage": {
+      "rows": 6539,
+      "columns": [
+        "scope",
+        "source_ticker",
+        "instrument_id",
+        "valid_from",
+        "valid_to",
+        "member_known_at",
+        "identity_known_at",
+        "binding_status",
+        "reason"
+      ],
+      "tail": [
+        {
+          "scope": "listing:sp500:all",
+          "source_ticker": "XYL",
+          "instrument_id": "XYL",
+          "valid_from": "2026-12-02",
+          "valid_to": "2026-12-03",
+          "member_known_at": "2026-12-02T21:30:06.320553Z",
+          "identity_known_at": "2026-12-02T21:30:06.320553Z",
+          "binding_status": "bound",
+          "reason": null
+        },
+        {
+          "scope": "listing:sp500:all",
+          "source_ticker": "YUM",
+          "instrument_id": "YUM",
+          "valid_from": "2026-12-02",
+          "valid_to": "2026-12-03",
+          "member_known_at": "2026-12-02T21:30:06.320553Z",
+          "identity_known_at": "2026-12-02T21:30:06.320553Z",
+          "binding_status": "bound",
+          "reason": null
+        },
+        {
+          "scope": "listing:sp500:all",
+          "source_ticker": "ZBRA",
+          "instrument_id": "ZBRA",
+          "valid_from": "2026-12-02",
+          "valid_to": "2026-12-03",
+          "member_known_at": "2026-12-02T21:30:06.320553Z",
+          "identity_known_at": "2026-12-02T21:30:06.320553Z",
+          "binding_status": "bound",
+          "reason": null
+        },
+        {
+          "scope": "listing:sp500:all",
+          "source_ticker": "ZBH",
+          "instrument_id": "ZBH",
+          "valid_from": "2026-12-02",
+          "valid_to": "2026-12-03",
+          "member_known_at": "2026-12-02T21:30:06.320553Z",
+          "identity_known_at": "2026-12-02T21:30:06.320553Z",
+          "binding_status": "bound",
+          "reason": null
+        },
+        {
+          "scope": "listing:sp500:all",
+          "source_ticker": "ZTS",
+          "instrument_id": "ZTS",
+          "valid_from": "2026-12-02",
+          "valid_to": "2026-12-03",
+          "member_known_at": "2026-12-02T21:30:06.320553Z",
+          "identity_known_at": "2026-12-02T21:30:06.320553Z",
+          "binding_status": "bound",
+          "reason": null
+        }
+      ]
+    }
+  },
+  "f24_scoreboard_vs_backfill_audit": {
+    "scoreboard_rows": 4260,
+    "backfill_total_rows": 36170,
+    "backfill_unique_dates": 261,
+    "backfill_first_date": "2021-11-22",
+    "backfill_latest_date": "2026-11-27",
+    "backfill_latest_rows": 662,
+    "overlap_instruments": 662,
+    "score_spearman_corr": 0.895642,
+    "score_max_abs_diff": 2.6,
+    "score_median_abs_diff": 0.3,
+    "scoreboard_promotable_count": 0,
+    "backfill_latest_promotable_count": 8
+  },
+  "issue_0214_readiness_gates": {
+    "scoreable_stocks": {
+      "actual": 496,
+      "threshold": ">= 200",
+      "passed": true
+    },
+    "scoreable_etfs": {
+      "actual": 166,
+      "threshold": ">= 10",
+      "passed": true
+    },
+    "price_coverage_10d_fresh": {
+      "actual": 0.985929,
+      "threshold": ">= 0.99",
+      "passed": false,
+      "numerator": 4064,
+      "denominator": 4122
+    },
+    "family_completeness_latest_backfill": {
+      "actual": 0.569486,
+      "threshold": ">= 0.90",
+      "passed": false
+    },
+    "gate_wiring_failures": {
+      "actual": 0,
+      "threshold": "== 0",
+      "passed": true
+    },
+    "consecutive_clean_shadow_nights": {
+      "actual": 1,
+      "threshold": ">= 2",
+      "passed": false,
+      "recent_nights": [
+        {
+          "log": "Daily-20261126-2230.log",
+          "exit_code": 0,
+          "status": "recorded",
+          "error": ""
+        },
+        {
+          "log": "Daily-20261127-2230.log",
+          "exit_code": 1,
+          "status": "recorded",
+          "error": ""
+        },
+        {
+          "log": "Daily-20261128-2230.log",
+          "exit_code": 1,
+          "status": "recorded",
+          "error": ""
+        },
+        {
+          "log": "Daily-20261129-2230.log",
+          "exit_code": 1,
+          "status": "recorded",
+          "error": ""
+        },
+        {
+          "log": "Daily-20261201-2230.log",
+          "exit_code": 1,
+          "status": "recorded",
+          "error": "MemoryError: Unable to allocate 1.29 GiB for an array with shape (8, 21671563) and data type float64"
+        },
+        {
+          "log": "Daily-20261202-2230.log",
+          "exit_code": 0,
+          "status": "recorded",
+          "error": ""
+        }
+      ]
+    },
+    "paper_bots_ledger_files_present": [
+      "ledger\\configs\\pre_trade_limits_v1.source-digest",
+      "ledger\\configs\\pre_trade_limits_v1.yaml"
+    ]
+  },
+  "accelerated_clock_simulation_isolated": {
+    "note": "Isolated accelerated-clock replay on real work2 prices (NOT observed forward runtime); zero writes to work2.",
+    "window": [
+      "2024-01-02",
+      "2026-12-01"
+    ],
+    "trading_sessions": 711,
+    "all_ledger_events_reconciled": true,
+    "total_ledger_events": 59,
+    "bots": [
+      {
+        "bot_id": "B0_VWCE_BUYHOLD",
+        "rebalances": 1,
+        "ending_nav_eur": 63345.61,
+        "total_return": 0.5836,
+        "cum_costs_eur": 29.98,
+        "max_residual": 0.0
+      },
+      {
+        "bot_id": "B1_MONTHLY_TOP10",
+        "rebalances": 36,
+        "ending_nav_eur": 55283.92,
+        "total_return": 0.3821,
+        "cum_costs_eur": 575.94,
+        "max_residual": 2.1827872842550278e-11
+      },
+      {
+        "bot_id": "B2_80VWCE_QTR_TOP5",
+        "rebalances": 12,
+        "ending_nav_eur": 62614.34,
+        "total_return": 0.5654,
+        "cum_costs_eur": 153.77,
+        "max_residual": 2.1827872842550278e-11
+      },
+      {
+        "bot_id": "B3_80VWCE_SEMI_TOP5",
+        "rebalances": 6,
+        "ending_nav_eur": 62656.53,
+        "total_return": 0.5664,
+        "cum_costs_eur": 80.67,
+        "max_residual": 7.275957614183426e-12
+      }
+    ]
+  },
+  "overall_paper_readiness_verdict": "BLOCKED",
+  "blockers": [
+    "Consecutive clean scheduled shadow nights = 1 (< 2 required): Daily-20261201-2230.log failed exit=1 with MemoryError allocating 1.29 GiB for (8, 21671563) float64 array.",
+    "Price coverage 10d fresh = 0.9859 (4064/4122) < 0.99 threshold (stale/delisted Yahoo tickers).",
+    "controls.paper.enabled=false and owner activation approval not granted; B1-r / B2-o challengers remain research/shadow only."
+  ]
+}

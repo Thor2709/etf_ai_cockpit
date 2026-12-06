@@ -227,3 +227,23 @@ class _FakeTicker:
 def _fake_ticker(symbol: str) -> _FakeTicker:
     assert symbol == "VWCE.DE"
     return _FakeTicker()
+
+def test_yfinance_scales_pence_and_labels_the_result_as_pounds(monkeypatch) -> None:
+    quotes = pd.DataFrame(
+        {"Open": [4900.0], "High": [5100.0], "Low": [4800.0], "Close": [5000.0],
+         "Adj Close": [5000.0], "Dividends": [25.0], "Stock Splits": [0.0]},
+        index=pd.to_datetime(["2026-06-25"]),
+    )
+    monkeypatch.setitem(sys.modules, "yfinance", SimpleNamespace(
+        download=lambda *args, **kwargs: quotes,
+        Ticker=lambda *args, **kwargs: SimpleNamespace(fast_info={"currency": "GBp"}),
+    ))
+    provider = YFinanceProvider(
+        ProviderSection(symbols_map={"UK": "UK.L"}),
+        instrument_metadata={"UK": {"currency": "GBp"}},
+    )
+    result = provider.fetch_prices(["UK"], date(2026, 6, 1), date(2026, 6, 30))
+
+    assert result.ok
+    assert result.data is not None
+    assert result.data.iloc[0][["close", "dividends", "currency"]].tolist() == [50.0, 0.25, "GBP"]

@@ -208,24 +208,49 @@ def _fiscal_rows(periods: list[Any], currency: str | None) -> list[dict[str, str
     rows = []
     for period in sorted((p for p in periods if p.period_type == "FY"), key=lambda p: p.period_end, reverse=True)[:6]:
         values = period.values
-        cfo, capex = values.get("cfo"), values.get("capex")
-        fcf = sm.free_cash_flow(cfo, capex)
+        usable_fn = getattr(period, "usable", None)
+        blocked_fn = getattr(period, "blocked_state", None)
 
-        def cell(name: str, value: object) -> str:
+        def usable_value(field: str) -> tuple[object | None, str | None]:
+            blocked = blocked_fn(field) if callable(blocked_fn) else None
+            if blocked is not None:
+                return None, str(blocked)
+            if callable(usable_fn) and not usable_fn(field):
+                return None, None
+            return values.get(field), None
+
+        cfo, cfo_blocked = usable_value("cfo")
+        capex, capex_blocked = usable_value("capex")
+        fcf = sm.free_cash_flow(cfo, capex) if cfo_blocked is None and capex_blocked is None else None
+
+        def cell(label: str, field: str) -> str:
+            value, blocked = usable_value(field)
+            if blocked is not None:
+                return f"— · {label} is {blocked}"
             shown = tx.money(value, None)
-            return shown if value is not None else f"{shown} · {name} is not reported in this fiscal year"
+            return shown if value is not None else f"{shown} · {label} is not reported in this fiscal year"
 
-        missing_fcf = [name for name, value in (("cash from operations", cfo), ("capital expenditure", capex)) if value is None]
-        fcf_cell = tx.money(fcf, None) if fcf is not None else f"— · needs {' and '.join(missing_fcf)}"
+        if fcf is not None:
+            fcf_cell = tx.money(fcf, None)
+        else:
+            fcf_issues = [
+                f"{label} is {blocked}" if blocked is not None else f"needs {label}"
+                for label, value, blocked in (
+                    ("cash from operations", cfo, cfo_blocked),
+                    ("capital expenditure", capex, capex_blocked),
+                )
+                if value is None or blocked is not None
+            ]
+            fcf_cell = f"— · {'; '.join(fcf_issues)}"
         row_currency = period.currency or (currency or "")
         rows.append(
             {
                 "period": f"FY {period.period_end.isoformat()}",
-                "revenue": cell("revenue", values.get("revenue")),
-                "ebit": cell("EBIT", values.get("ebit")),
-                "net_income": cell("net income", values.get("net_income_parent")),
+                "revenue": cell("revenue", "revenue"),
+                "ebit": cell("EBIT", "ebit"),
+                "net_income": cell("net income", "net_income_parent"),
                 "fcf": fcf_cell,
-                "equity": cell("parent equity", values.get("equity_parent")),
+                "equity": cell("parent equity", "equity_parent"),
                 "source": period.source,
                 "currency": row_currency or "— · reporting currency is not available",
             }

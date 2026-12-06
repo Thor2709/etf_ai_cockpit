@@ -26,6 +26,7 @@ from etf_cockpit.data.classification import (
 PEER_COHORT_CONTRACT = "peer-cohort.v1"
 PEER_COHORT_SCHEMA_VERSION = 1
 PEER_RULE_VERSION = "peer-rules.v1"
+_FUND_PEER_RULE_VERSION = "fund-peer-rules.v2"
 BROAD_STOCK_ADAPTER = "stock:broad"
 
 
@@ -230,12 +231,7 @@ def construct_cohort(
             exclusions[item.instrument_id] = "invalid_timestamp"
             continue
         eligible_by_instrument.setdefault(item.instrument_id, []).append(item)
-    eligible_items = (
-        eligible_by_instrument.items()
-        if scope == "FUND_PEERS"
-        else sorted(eligible_by_instrument.items())
-    )
-    for instrument_id, revisions in eligible_items:
+    for instrument_id, revisions in sorted(eligible_by_instrument.items()):
         selected_revision = max(
             revisions,
             key=lambda row: (
@@ -252,6 +248,12 @@ def construct_cohort(
             reason = "classification_identity_mismatch"
         elif selected_revision.instrument_id == target.instrument_id:
             reason = "target_instrument"
+        elif (
+            target.entity_id
+            and selected_revision.context.entity_id
+            and selected_revision.context.entity_id == target.entity_id
+        ):
+            reason = "target_entity"
         if reason is None:
             candidates.append(selected_revision)
         else:
@@ -371,7 +373,7 @@ def construct_cohort(
             item.instrument_id: item.context.score_invalidation_token
             for item in selected
         },
-        "rule_version": PEER_RULE_VERSION,
+        "rule_version": _FUND_PEER_RULE_VERSION if scope == "FUND_PEERS" else PEER_RULE_VERSION,
     }
     if scope is not None:
         payload["comparison_scope"] = scope
@@ -913,23 +915,28 @@ def _cohort_levels(
                 raise PeerCohortError(
                     "FUND_PEERS dimensions must be a non-empty ordered list"
                 )
-            prefix_length = 0
-            for dimension in order:
-                value = target_dimensions.get(dimension)
-                if not isinstance(value, str) or not value.strip():
-                    break
-                prefix_length += 1
-            if prefix_length == 0:
+            first_value = target_dimensions.get(order[0])
+            if not isinstance(first_value, str) or not first_value.strip():
                 raise PeerCohortError(
                     "FUND_PEERS requires a known first cohort dimension"
                 )
-            return tuple(
-                (
-                    "FUND_PEERS:" + "+".join(order[:length]),
-                    tuple(f"__fund_dimension:{name}" for name in order[:length]),
-                )
-                for length in range(prefix_length, 0, -1)
+            present = tuple(
+                dimension
+                for dimension in order
+                if isinstance(target_dimensions.get(dimension), str)
+                and target_dimensions[dimension].strip()
             )
+            required = {order[0], "asset_class"}
+            optional = tuple(name for name in present if name not in required)
+            fund_levels = []
+            for length in range(len(optional), -1, -1):
+                keep = required.union(optional[:length])
+                names = tuple(name for name in present if name in keep)
+                fund_levels.append((
+                    "FUND_PEERS:" + "+".join(names),
+                    tuple(f"__fund_dimension:{name}" for name in names),
+                ))
+            return tuple(fund_levels)
         if comparison_scope not in scope_levels:
             raise PeerCohortError(
                 f"unsupported comparison scope: {comparison_scope!r}"
@@ -1014,6 +1021,7 @@ def _deduplicate(
             observations,
             key=lambda row: (
                 row.economic_strategy_id or row.context.entity_id or row.instrument_id,
+                row.instrument_id,
             ),
         )
     else:

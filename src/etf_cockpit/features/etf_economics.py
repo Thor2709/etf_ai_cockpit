@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 from collections.abc import Callable, Mapping
+from datetime import date, datetime
 
 import numpy as np
 import pandas as pd
@@ -43,15 +44,34 @@ def _latest_timestamp(value: object) -> pd.Timestamp | None:
     return parsed if isinstance(parsed, pd.Timestamp) and not pd.isna(parsed) else None
 
 
+_MINOR_UNIT_CURRENCIES = frozenset({"GBp", "GBX", "ILA", "ZAc"})
+
+
+def _currency_key(value: str) -> str:
+    text = value.strip()
+    return text if text in _MINOR_UNIT_CURRENCIES else text.upper()
+
+
+def _is_date_only(value: object) -> bool:
+    if isinstance(value, date) and not isinstance(value, datetime):
+        return True
+    if isinstance(value, str):
+        text = value.strip()
+        return len(text) == 10 and "T" not in text and " " not in text and ":" not in text
+    return False
+
+
 def _as_of_timestamp(value: object, fallback: object) -> pd.Timestamp | None:
+    chosen = value
     parsed = _latest_timestamp(value)
     if parsed is None:
+        chosen = fallback
         parsed = _latest_timestamp(fallback)
     if parsed is None:
         return None
-    # A date-only as-of value represents the end of that observed day for the
-    # purpose of quote freshness, without inventing a timezone or exchange.
-    if parsed.hour == 0 and parsed.minute == 0 and parsed.second == 0:
+    # Only a date-only as-of value represents the end of that observed day for
+    # quote freshness; explicit midnight timestamps (e.g. 00:00:00Z) stay exact.
+    if _is_date_only(chosen):
         return parsed + pd.Timedelta(hours=23, minutes=59, seconds=59)
     return parsed
 
@@ -62,11 +82,11 @@ def _native_currency(config: AppConfig, frame: pd.DataFrame, instrument_id: str)
     currencies: set[str] = set()
     configured = config.universe.find(instrument_id)
     if configured is not None and _text(configured.currency):
-        currencies.add(str(configured.currency).strip().upper())
+        currencies.add(_currency_key(str(configured.currency)))
     if "currency" in frame.columns:
         observed = frame["currency"].dropna().map(_text).dropna()
-        if not observed.empty:
-            currencies.add(str(observed.iloc[-1]).upper())
+        for value in observed:
+            currencies.add(_currency_key(str(value)))
     return next(iter(currencies)) if len(currencies) == 1 else None
 
 
@@ -462,8 +482,9 @@ def calculate_etf_liquidity(
     # currency evidence leaves euro turnover unavailable.
     native_currency = _native_currency(config, frame, instrument)
     latest_date = frame["_date"].iloc[-1]
-    # End-of-day cutoff (as for the price rows): same-day FX stamped after 00:00 UTC is knowable.
-    decision_time = _as_of_timestamp(as_of, latest_date)
+    # Without an explicit cutoff, the latest observed session is a date-only input.
+    latest_session = latest_date.date()
+    decision_time = _as_of_timestamp(as_of, latest_session)
     fx = _fx_context(fx_evidence, native_currency, decision_time)
     turnover_is_eur = fx["fx_rate_to_eur"] is not None
     fx_rate_to_eur = fx["fx_rate_to_eur"]
@@ -492,7 +513,7 @@ def calculate_etf_liquidity(
     zero_days = int(recent_volume.eq(0).sum())
     observed_volume_days = int(recent_volume.count())
     zero_rate = zero_days / observed_volume_days if observed_volume_days else None
-    quote = _quote_context(quote_evidence, instrument, as_of, latest_date, _native_currency(config, frame, instrument))
+    quote = _quote_context(quote_evidence, instrument, as_of, latest_session, native_currency)
     effective_spread = quote.get("quoted_spread_bps") if quote.get("quoted_spread_bps") is not None else spread_bps
     spread_source = "quoted_bid_ask" if quote.get("quoted_spread_bps") is not None else "high_low_proxy" if spread_bps is not None else "unavailable"
     order = max(0.0, _finite(order_value_eur) or 0.0)

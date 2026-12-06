@@ -427,6 +427,16 @@ def load_fixed_income_screener(
                         and saved_valuation.terms_version_id == terms.version_id
                         and _fixed_income_age_days(decision, saved_valuation.decision_time)
                         <= config.maximum_observation_age_days
+                        and (
+                            saved_valuation.observed_price is None
+                            or _fixed_income_age_days(decision, saved_valuation.observed_price.as_of)
+                            <= config.maximum_observation_age_days
+                        )
+                        and (
+                            saved_valuation.curve is None
+                            or _fixed_income_age_days(decision, saved_valuation.curve.as_of)
+                            <= config.maximum_observation_age_days
+                        )
                     ):
                         valuation = saved_valuation
                     elif saved_valuation is not None:

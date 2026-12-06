@@ -137,12 +137,17 @@ def test_s1_03_posting_recorded_after_known_at_does_not_satisfy_match(tmp_path: 
 
 def test_s1_04_mapping_recorded_after_known_at_is_not_selected(tmp_path: Path) -> None:
     app, event_id = _application_with_trade(tmp_path)
-    before_mapping = _cutoff()
-    _map_account(app)
+    before_mapping = "2100-01-01T00:00:00Z"
+    mapping_recorded_at = "2100-01-01T00:00:00.000001Z"
+    with patch("etf_cockpit.data.local_storage._utc_now", return_value=mapping_recorded_at):
+        _map_account(app)
     report = app.reconcile(authority="broker", as_of=_AS_OF, known_at=before_mapping)
     assert report.account_mappings == ()
     with pytest.raises(ValueError, match="mapping"):
         app.apply_adjustment(event_id, authority="broker", as_of=_AS_OF, known_at=before_mapping, reviewer="operator", reason="Post")
+
+    at_mapping = app.reconcile(authority="broker", as_of=_AS_OF, known_at=mapping_recorded_at)
+    assert len(at_mapping.account_mappings) == 1
 
 
 def test_s1_08_lot_rounding_below_minimum_is_deferred() -> None:

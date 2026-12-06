@@ -451,6 +451,12 @@ def build_cash_comparison(
         checksum = str(cash_evidence["source_checksum"])
         if len(checksum) != 64 or any(character not in "0123456789abcdefABCDEF" for character in checksum):
             return _unavailable("cash evidence checksum is malformed", currency=currency)
+        if isinstance(adjusted_prices, pd.DataFrame):
+            for column in ("etf_id", "instrument_id"):
+                if column in adjusted_prices and not adjusted_prices[column].map(
+                    lambda value: _has_nonblank_text(value) and value.strip() == identity
+                ).all():
+                    raise ValueError("adjusted price instrument identity does not match the comparison")
         instrument_return = exact_adjusted_total_return(adjusted_prices, start, end)
         cash_rate = _finite_float(cash_evidence.get("rate"), "rate")
         cash_return = total_return_from_rate(

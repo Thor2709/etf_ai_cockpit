@@ -12,8 +12,10 @@ known to be usable by that decision. Each row carries the definition hash and
 a deterministic vintage hash. Missing values are visible or rejected by the
 declared policy; they are never silently forward-filled.
 
-Targets are registered separately and materialised from adjusted prices. They
-carry maturity and embargo timestamps, so validation can reject overlapping
+Targets are registered separately and materialised from adjusted prices. A
+session keeps its place in the horizon when its selected price revision is
+missing, non-finite or non-positive. The affected target is unavailable.
+Targets carry maturity and embargo timestamps, so validation can reject overlapping
 outcomes before fitting. Forward return, excess return, drawdown, tail and
 threshold event labels are bounded local diagnostics. No target column is
 copied into an inference matrix, and no target or model result grants order or

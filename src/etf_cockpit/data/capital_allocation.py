@@ -702,7 +702,9 @@ def _split_factor(
     if coverage_known is None or coverage_through is None or end is None or coverage_known > decision_time or coverage_through < end:
         return {"status": "unavailable", "split_factor": None, "source_ids": (), "source_provenance": (), "reason": "corporate_action_coverage_not_known_through_period_end"}
     start = _timestamp(previous_end) if previous_end else None
-    eligible: list[CorporateAction] = []
+    start_date_only = isinstance(previous_end, str) and len(previous_end.strip()) == 10
+    end_date_only = isinstance(period_end, str) and len(period_end.strip()) == 10
+    eligible: list[tuple[CorporateAction, pd.Timestamp]] = []
     for action in actions:
         if action.action_type not in {"split", "stock_dividend"}:
             continue
@@ -710,7 +712,15 @@ def _split_factor(
             continue
         known = _timestamp(action.known_at)
         event = _timestamp(action.event_at)
-        if known is None or event is None or known > decision_time or event > end or (start is not None and event <= start):
+        if known is None or event is None or known > decision_time:
+            continue
+        after_end = (event.date() > end.date()) if end_date_only else (event > end)
+        on_or_before_start = (
+            False
+            if start is None
+            else ((event.date() <= start.date()) if start_date_only else (event <= start))
+        )
+        if after_end or on_or_before_start:
             continue
         # Do not resurrect an older active observation when supplied lineage
         # contains a decision-known retraction or other unresolved status.
@@ -722,10 +732,16 @@ def _split_factor(
                 raise ValueError("explicit_positive_quantity_ratio_required")
         except (TypeError, ValueError):
             return {"status": "quarantined", "split_factor": None, "source_ids": (action.source_id,), "source_provenance": (), "reason": "invalid_split_action"}
-        eligible.append(action)
-    by_action: dict[tuple[str, str], list[CorporateAction]] = defaultdict(list)
-    for action in eligible:
-        by_action[(action.action_id, action.action_type)].append(action)
+        eligible.append((action, event))
+    by_action: dict[tuple[str, ...], list[CorporateAction]] = defaultdict(list)
+    for action, event in eligible:
+        # Group cross-provider observations of the same economic split by (instrument, action_type, event_date).
+        key = (
+            (action.instrument_id, action.action_type, event.date().isoformat())
+            if action.action_type == "split"
+            else (action.action_id, action.action_type)
+        )
+        by_action[key].append(action)
     selected: list[CorporateAction] = []
     for candidates in by_action.values():
         reconciliation = reconcile_provider_observations(tuple(candidates))
@@ -1420,8 +1436,14 @@ def _date_text(value: object) -> str:
     return parsed.date().isoformat() if parsed is not None else ""
 
 
+_MINOR_UNIT_CURRENCIES = frozenset({"GBp", "GBX", "ILA", "ZAc"})
+
+
 def _currency_text(value: object) -> str | None:
-    text = str(value or "").strip().upper()
+    raw = str(value or "").strip()
+    if not raw or raw in _MINOR_UNIT_CURRENCIES:
+        return None
+    text = raw.upper()
     return text if len(text) == 3 and set(text) <= _CURRENCY_PATTERN else None
 
 

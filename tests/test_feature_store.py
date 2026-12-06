@@ -127,6 +127,24 @@ def test_leakage_check_detects_target_overlap_and_coverage_drift(tmp_path) -> No
     assert drift["feature_count"] == 1
 
 
+@pytest.mark.parametrize("invalid", [-50.0, 0.0, float("inf"), None])
+def test_invalid_price_revision_does_not_create_or_shift_a_target(tmp_path, invalid) -> None:
+    store = LocalFeatureStore(tmp_path)
+    store.register_target(TargetDefinition("forward_one", 1))
+    prices = pd.DataFrame({
+        "etf_id": ["AAA"] * 4,
+        "date": ["2026-01-01", "2026-01-02", "2026-01-02", "2026-01-03"],
+        "adjusted_close": [100.0, 101.0, invalid, 110.0],
+        "known_at": ["2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z",
+                     "2026-01-03T00:00:00Z", "2026-01-03T00:00:00Z"],
+    })
+
+    targets = store.build_targets(prices, ["2026-01-01"])
+
+    assert targets.loc[0, "forward_one"] is None
+    assert targets.loc[0, "forward_one__end_time"] is None
+
+
 def test_registry_survives_restart_and_inference_modes_share_contract(tmp_path) -> None:
     store = LocalFeatureStore(tmp_path)
     definition = FeatureDefinition("signal", "signal")
