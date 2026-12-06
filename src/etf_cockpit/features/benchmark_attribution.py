@@ -305,11 +305,20 @@ def _alpha(instrument_return: float | None, benchmark_return: float | None, beta
 def _alpha_t_stat(instrument: pd.Series, benchmark: pd.Series, beta: float | None) -> float | None:
     if beta is None or len(instrument) < 3:
         return None
-    residual = instrument - beta * benchmark
-    standard_deviation = float(residual.std())
-    if not isfinite(standard_deviation) or standard_deviation <= 0:
+    count = len(instrument)
+    mean_benchmark = float(benchmark.mean())
+    centered_benchmark = benchmark - mean_benchmark
+    slope_variation = float((centered_benchmark ** 2).sum())
+    if not isfinite(slope_variation) or slope_variation <= 0:
         return None
-    return float(residual.mean() / standard_deviation * (len(residual) ** 0.5))
+    intercept = float(instrument.mean()) - beta * mean_benchmark
+    residuals = (instrument - instrument.mean()) - beta * centered_benchmark
+    residual_variance = float((residuals ** 2).sum()) / (count - 2)
+    intercept_variance = residual_variance * (1.0 / count + (mean_benchmark * mean_benchmark) / slope_variation)
+    if not isfinite(intercept_variance) or intercept_variance <= 0:
+        return None
+    statistic = intercept / (intercept_variance ** 0.5)
+    return statistic if isfinite(statistic) else None
 
 
 def _as_of(index: pd.Index) -> str | None:
