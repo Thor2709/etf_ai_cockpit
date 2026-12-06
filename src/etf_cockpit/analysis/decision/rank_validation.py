@@ -1440,8 +1440,8 @@ def _forward_return_with_revisions(
     if not delisted.empty:
         terminal = delisted.loc[delisted["_date"].eq(delisted["_date"].min())].iloc[-1]
         return _terminal_return(
-            terminal.get("delisting_return"), terminal["_close"], terminal.get("currency"), terminal["_date"], entry,
-            outcome_known_by, price_multiplier,
+            terminal.get("delisting_return"), terminal["_close"], entry,
+            require_verified_payoff=price_multiplier is not None,
         )
     target = future.loc[future["_date"].eq(target_session)]
     if len(target) != 1 or not _finite(target.iloc[0]["_close"]) or float(target.iloc[0]["_close"]) <= 0:
@@ -1467,18 +1467,14 @@ def _target_return(
 
 
 def _terminal_return(
-    reported: object, price: object, currency: object, day: date, entry: float, outcome_known_by: pd.Timestamp | None,
-    multiplier: PriceMultiplier | None,
+    reported: object, price: object, entry: float, *, require_verified_payoff: bool,
 ) -> tuple[float | None, str]:
-    if multiplier is not None:
-        if pd.notna(reported):
-            if reported != -1 and str(currency).strip().upper() != "EUR":
-                return None, "delisting_return_currency_basis_unverified"
-        elif _finite(price) and float(price) > 0:
-            price = _price_in_return_currency(float(price), currency, day, _outcome_fx_cutoff(day, outcome_known_by), multiplier)
-            if price is None:
-                return None, "delisting_fx_unavailable"
-    return _delisting_outcome(reported, price, entry)
+    if require_verified_payoff and pd.isna(reported):
+        return None, "delisting_terminal_payoff_unverified"
+    value, status = _delisting_outcome(reported, price, entry)
+    if require_verified_payoff and value is not None and value != -1.0:
+        return None, "delisting_return_holding_period_basis_unverified"
+    return value, status
 
 
 def _delisting_outcome(reported_return: object, terminal_price: object, entry: float) -> tuple[float | None, str]:
@@ -1551,8 +1547,8 @@ def _forward_returns(
             terminal_day = days[flagged[first]]
             terminal = flagged[np.searchsorted(days[flagged], terminal_day, "right") - 1]
             results.append(_terminal_return(
-                None if reported is None else reported[terminal], float(close[terminal]), None if currencies is None else currencies[terminal],
-                pd.Timestamp(int(terminal_day), unit="D").date(), entry, None, price_multiplier,
+                None if reported is None else reported[terminal], float(close[terminal]), entry,
+                require_verified_payoff=price_multiplier is not None,
             ))
         elif end - low != 1 or not (np.isfinite(close[low]) and close[low] > 0):
             results.append((None, "target_price_unavailable"))

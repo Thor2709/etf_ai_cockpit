@@ -132,6 +132,29 @@ def test_forward_return_accepts_identical_ties_and_rejects_conflicting_ones() ->
     assert rv._forward_returns(duplicates, [first], [end.date()]) == [(None, "forward_price_evidence_ambiguous")]
 
 
+def test_eur_forward_returns_withhold_unqualified_delisting_payoffs() -> None:
+    first = pd.Timestamp("2024-01-02T22:00:00Z")
+    last = pd.Timestamp("2024-01-04T22:00:00Z")
+    rows = pd.DataFrame({
+        "instrument_id": "A", "date": [first.date(), last.date()], "known_at": [first, last],
+        "currency": "EUR", "adjusted_close": [100.0, 50.0], "delisted": [False, True],
+        "delisting_return": [math.nan, -0.2],
+    })
+
+    def outcomes(frame):
+        return rv._forward_returns(frame, [first], [last.date()], price_multiplier=lambda *_: 1.0)
+
+    for terminal_return, result in (
+        (-0.2, (None, "delisting_return_holding_period_basis_unverified")),
+        (math.nan, (None, "delisting_terminal_payoff_unverified")),
+        (-1.0, (-1.0, "available_delisting_return")),
+        (-1.2, (None, "delisting_terminal_return_invalid")),
+    ):
+        rows.loc[1, "delisting_return"] = terminal_return
+        assert outcomes(rows) == [result]
+        assert outcomes(pd.concat([rows, rows], ignore_index=True)) == [result]
+
+
 def _messy_prices(seed: int) -> pd.DataFrame:
     """Prices with revisions, unknown and late knowledge times, bad closes, delistings and missing sessions."""
     rng = np.random.default_rng(seed)
