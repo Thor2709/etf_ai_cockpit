@@ -47,7 +47,7 @@ def preliminary_action(
             hard_band=hard_band,
             trend_200=trend_200,
         )
-    if total_score is None:
+    if total_score is None or not math.isfinite(total_score):
         return "hold"
     limits = config.risks.signal_limits
     if drift > hard_band and total_score <= 0.35 and confidence >= limits.min_confidence_for_trim:
@@ -94,9 +94,12 @@ def _distribution_action(
     try:
         if any(value is None or not math.isfinite(float(value)) for value in required):
             return "hold"
-        if float(forecast_weight) < 0 or (float(forecast_weight) > 0 and expected_return is None):
+        weight = float(forecast_weight)
+        if weight < 0:
             return "hold"
-        if expected_return is not None and not math.isfinite(float(expected_return)):
+        if weight == 0:
+            expected_return = None
+        elif expected_return is None or not math.isfinite(float(expected_return)):
             return "hold"
     except (TypeError, ValueError):
         return "hold"
