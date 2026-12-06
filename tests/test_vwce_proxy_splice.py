@@ -211,12 +211,12 @@ def _rank_inputs(tmp_path: Path, vwce_id: str = "VWCE", own_known: str | None = 
 
     days = [day.date().isoformat() for day in pd.bdate_range("2018-04-02", "2020-01-31")]
     rows = [
-        {"instrument_id": f"I{i}", "date": day, "adjusted_close": 100.0 + i + 0.1 * t * (1 + i % 3) + (t % (5 + i)),
+        {"instrument_id": f"I{i}", "date": day, "currency": "EUR", "adjusted_close": 100.0 + i + 0.1 * t * (1 + i % 3) + (t % (5 + i)),
          "known_at": f"{day}T23:59:59Z"}
         for i in range(5) for t, day in enumerate(days)
     ]
     rows += [
-        {"instrument_id": vwce_id, "date": day, "adjusted_close": 70.0 + 0.05 * t,
+        {"instrument_id": vwce_id, "date": day, "currency": "EUR", "adjusted_close": 70.0 + 0.05 * t,
          "known_at": own_known or f"{day}T23:59:59Z"}
         for t, day in enumerate(day for day in days if day >= "2019-07-29")
     ]
@@ -243,6 +243,55 @@ def _rank_report(root: Path, benchmark_id: str, inputs: dict[str, Path]) -> dict
 
 def _text(report: dict[str, object]) -> str:
     return json.dumps(report, sort_keys=True, default=str)
+
+
+@pytest.mark.parametrize("endpoint_known", (True, False))
+def test_stored_rank_report_uses_eur_for_stock_and_benchmark(tmp_path, monkeypatch, endpoint_known) -> None:
+    from etf_cockpit.analysis.decision.rank_validation import window_decision_times
+    from etf_cockpit.application import rank_validation_service as service
+
+    inputs = _rank_inputs(tmp_path)
+    path = inputs["prices_path"]
+    prices = pd.read_parquet(path)
+    times, _ = window_decision_times(prices, 1, step_sessions=21, holding_period_sessions=21)
+    first = times[0]
+    session = first[:10]
+    target = sorted(set(prices.loc[prices["date"].gt(session), "date"]))[20]
+    prices.loc[prices["instrument_id"].eq("I1"), "currency"] = "USD"
+    for instrument, entry, exit_ in (("I0", 100.0, 105.0), ("I1", 100.0, 110.0)):
+        prices.loc[prices["instrument_id"].eq(instrument) & prices["date"].eq(session), "adjusted_close"] = entry
+        prices.loc[prices["instrument_id"].eq(instrument) & prices["date"].eq(target), "adjusted_close"] = exit_
+    prices.to_parquet(path)
+
+    fx_path = tmp_path / "data" / "clean" / "fx.parquet"
+    fx_path.parent.mkdir(parents=True)
+    pd.DataFrame([
+        {"as_of_date": session, "base_currency": "USD", "quote_currency": "EUR", "rate": 0.90, "ingested_at": first},
+        {"as_of_date": target, "base_currency": "EUR", "quote_currency": "USD", "rate": 1.0 / 0.75,
+         "ingested_at": f"{target}T23:59:59Z" if endpoint_known else "2020-12-31T00:00:00Z"},
+    ]).to_parquet(fx_path)
+
+    original = service.run_stored_rank_validation
+    seen = []
+
+    def capture(evidence, memberships, prices, costs, benchmark, *args, **kwargs):
+        cut = pd.Timestamp(first)
+        end = date.fromisoformat(target)
+        outcome = kwargs["inputs"].forward_returns([("I1", first, cut, end)])
+        seen.append((outcome[("I1", first, end)], benchmark.set_index("decision_date").loc[session, "net_return"]))
+        return original(evidence, memberships, prices, costs, benchmark, *args, **kwargs)
+
+    monkeypatch.setattr(service, "run_stored_rank_validation", capture)
+    report = _rank_report(tmp_path, "I0", inputs)
+    assert report["forward_return_currency"] == "EUR"
+    assert report["forward_return_basis"] == "close_to_close_research"
+    (outcome, reason), benchmark = seen[0]
+    assert benchmark == pytest.approx(0.05)
+    if endpoint_known:
+        assert reason == "available"
+        assert outcome - benchmark == pytest.approx(-0.1333333333333333)
+    else:
+        assert (outcome, reason) == (None, "target_fx_unavailable")
 
 
 def test_rank_validation_vwce_comparator_uses_the_proxy_and_fails_closed_to_stored_rows(tmp_path: Path) -> None:

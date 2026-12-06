@@ -29,8 +29,8 @@ def _python_bootstrap(values, weights, target, *, parent_percentile, shrinkage_s
     n = pc.effective_sample_size(probabilities)
     draws = []
     for _ in range(samples):
-        indices = rng.choices(population, weights=probabilities, k=len(pairs))
-        rank = pc.weighted_empirical_cdf([pairs[index][0] for index in indices], [1.0] * len(indices), target)
+        indices = rng.choices(population, k=len(pairs))
+        rank = pc.weighted_empirical_cdf([pairs[index][0] for index in indices], [probabilities[index] for index in indices], target)
         draws.append((n * rank + shrinkage_strength * parent_percentile) / (n + shrinkage_strength))
     draws.sort()
     return draws[int(lower_quantile * (samples - 1))], draws[int(upper_quantile * (samples - 1))]

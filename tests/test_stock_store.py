@@ -7,6 +7,7 @@ from datetime import date, datetime, timezone
 import pandas as pd
 import pytest
 
+from etf_cockpit.analysis import stock_metrics as sm
 from etf_cockpit.analysis import stock_universe as su
 from etf_cockpit.analysis.stock_evidence import MarketInputs, build_stock_evidence
 from etf_cockpit.analysis.stock_peers import PeerProfile, auto_peers, effective_peers
@@ -45,6 +46,70 @@ def test_merge_prefers_filings_fills_gaps_and_never_leaks_later_values() -> None
     assert late.values["da"] == 5.0 and late.field_sources["da"] == "yfinance"  # gap filled, source recorded
 
 
+def test_statement_restatement_waits_for_availability_in_direct_and_merged_reads() -> None:
+    first_known = datetime(2026, 2, 1, tzinfo=UTC)
+    revision_known = datetime(2026, 2, 10, tzinfo=UTC)
+    revision_public = datetime(2026, 3, 10, tzinfo=UTC)
+    end = date(2025, 12, 31)
+    direct = [
+        sm.Period(end, "FY", first_known, "EUR", "sec_edgar", {"revenue": 100.0}),
+        sm.Period(end, "FY", revision_known, "EUR", "sec_edgar", {"revenue": 120.0}, available_at=revision_public),
+    ]
+    rows = pd.DataFrame([
+        {"instrument_id": "AAA", **_row("sec_edgar", first_known.isoformat(), 100.0)},
+        {"instrument_id": "AAA", **_row("sec_edgar", revision_known.isoformat(), 120.0),
+         "available_at": revision_public.isoformat()},
+    ])
+    merged = store.periods_for("AAA", rows, ["sec_edgar"])
+    before_public = datetime(2026, 3, 1, tzinfo=UTC)
+    for periods in (direct, merged):
+        assert sm.known_periods(periods, before_public)[0].values["revenue"] == 100.0
+        assert sm.known_periods(periods, revision_public)[0].values["revenue"] == 120.0
+    assert merged[-1].known_at == revision_public
+
+
+@pytest.mark.parametrize(("filed", "published"), [
+    ("2026-02-10", "2026-02-11T04:59:59.999999+00:00"),
+    ("2026-07-10", "2026-07-11T03:59:59.999999+00:00"),
+])
+def test_sec_date_only_evidence_uses_eastern_filing_day(filed, published) -> None:
+    rows = pd.DataFrame([{"instrument_id": "AAA", **_row("sec_edgar", filed, 100.0)}])
+    periods = store.periods_for("AAA", rows, ["sec_edgar"])
+    assert periods[0].known_at == datetime.fromisoformat(published)
+    early = datetime.fromisoformat(f"{filed}T23:59:59+00:00")
+    assert sm.known_periods(periods, early) == []
+    explicit = {"instrument_id": "AAA", **_row("sec_edgar", f"{filed}T18:00:00-05:00", 110.0)}
+    periods = store.periods_for("AAA", pd.DataFrame([explicit]), ["sec_edgar"])
+    assert sm.known_periods(periods, early)[0].values["revenue"] == 110.0
+
+
+def test_out_of_order_filing_preserves_earlier_equal_value_and_remains_idempotent() -> None:
+    may = _row("sec_edgar", "2026-05-01T00:00:00+00:00", 100.0)
+    june = _row("sec_edgar", "2026-06-01T00:00:00+00:00", 100.0)
+    frame, _ = store.append_period_rows(pd.DataFrame(columns=store.PERIOD_COLUMNS), "AAA", [june])
+    frame, added = store.append_period_rows(frame, "AAA", [may, june])
+    assert added == 1
+    assert store.append_period_rows(frame, "AAA", [june, may])[1] == 0
+    versions = store.periods_for("AAA", frame, ["sec_edgar"])
+    cutoff = datetime(2026, 5, 15, tzinfo=UTC)
+    assert sm.known_periods(versions, cutoff)[0].values["revenue"] == 100.0
+
+
+def test_same_value_source_upgrade_retains_original_and_official_lineage() -> None:
+    verified = {"reporting_standard": "us-gaap", "consolidation_scope": "consolidated",
+                "share_class": "all_classes", "period_days": 365}
+    rows = pd.DataFrame([
+        {"instrument_id": "AAA", **_row("yfinance", "2026-05-01T00:00:00+00:00", 100.0), **verified},
+        {"instrument_id": "AAA", **_row("sec_edgar", "2026-06-01T00:00:00+00:00", 100.0), **verified},
+    ])
+    versions = store.periods_for("AAA", rows, ["sec_edgar", "yfinance"])
+    early = sm.known_periods(versions, datetime(2026, 5, 15, tzinfo=UTC))[0]
+    late = sm.known_periods(versions, datetime(2026, 6, 1, tzinfo=UTC))[0]
+    assert early.values["revenue"] == late.values["revenue"] == 100.0
+    assert early.field_sources["revenue"] == "yfinance"
+    assert late.field_sources["revenue"] == "sec_edgar"
+
+
 def test_merge_does_not_mix_currencies_and_snaps_period_ends() -> None:
     frame = pd.DataFrame(columns=store.PERIOD_COLUMNS)
     frame, _ = store.append_period_rows(frame, "AAA", [_row("sec_edgar", "2026-02-10T00:00:00+00:00", 100.0, end="2025-12-31", currency="USD")])
@@ -72,6 +137,43 @@ def test_fx_rate_rejects_an_observation_not_yet_known_at_the_decision_time() -> 
     fx = pd.DataFrame({"pair": ["GBPEUR"], "date": ["2026-09-30"], "rate": [1.18], "known_at": ["2026-10-02T08:00:00+00:00"]})
     decision = datetime(2026, 9, 30, 23, 0, tzinfo=UTC)
     assert store.fx_rate("GBPEUR", date(2026, 9, 30), fx, decision_time=decision) == (None, None)
+
+
+def test_stock_fx_refresh_preserves_original_and_corrected_rates(tmp_path) -> None:
+    target = store.StockTarget("AAA", "A", "A")
+    session = date(2026, 10, 8)
+
+    def refresh(day: int, rate: float) -> None:
+        now = datetime(2026, 10, day, tzinfo=UTC)
+        store.refresh_stock_fundamentals(
+            [target], root=tmp_path, now=now, config={**CONFIG, "sources": {"chain": ["yfinance"]}},
+            environ={}, yfinance_fetch=lambda _symbol, _config, now: src.FetchResult(
+                "yfinance", status="ok", snapshot={"quote_currency": "USD", "financial_currency": "EUR",
+                                                    "known_at": now.isoformat(), "status": "ok"},
+            ),
+            fx_fetch=lambda *_: [(session.isoformat(), rate)],
+        )
+
+    refresh(9, 0.90)
+    refresh(10, 0.95)
+    refresh(11, 0.95)
+    fx = store.read_fx(tmp_path, include_canonical=False)
+    assert list(fx["rate"]) == [0.90, 0.95]
+    assert store.fx_rate("USDEUR", session, fx, decision_time=datetime(2026, 10, 9, tzinfo=UTC))[0] == 0.90
+    assert store.fx_rate("USDEUR", session, fx, decision_time=datetime(2026, 10, 10, tzinfo=UTC))[0] == 0.95
+
+
+def test_fx_rate_blocks_conflicts_at_the_latest_stamp() -> None:
+    session = date(2026, 10, 8)
+    latest = datetime(2026, 10, 10, tzinfo=UTC)
+    fx = pd.DataFrame({
+        "pair": "USDEUR",
+        "date": session.isoformat(),
+        "rate": [0.90, 0.95, 0.96],
+        "known_at": [datetime(2026, 10, 9, tzinfo=UTC), latest, latest],
+    })
+    assert store.fx_rate("USDEUR", session, fx, decision_time=latest) == (None, None)
+    assert store.fx_rate("USDEUR", session, fx.iloc[::-1], decision_time=latest) == (None, None)
 
 
 def test_no_data_reason_names_the_last_fetch_outcome() -> None:

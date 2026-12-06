@@ -357,6 +357,7 @@ def _aggregate_view(
         quantile_key="gross_quantiles",
         positions=prepared,
         total_weight=total_weight,
+        cash_weight=cash_weight,
         covariance_ids=covariance_ids,
         covariance=covariance,
         horizon_days=horizon_days,
@@ -377,6 +378,7 @@ def _aggregate_view(
         quantile_key="net_quantiles",
         positions=prepared,
         total_weight=total_weight,
+        cash_weight=cash_weight,
         covariance_ids=covariance_ids,
         covariance=covariance,
         horizon_days=horizon_days,
@@ -436,6 +438,7 @@ def _aggregate_basis(
     quantile_key: str,
     positions: Mapping[str, Mapping[str, object]],
     total_weight: float,
+    cash_weight: float | None,
     covariance_ids: Sequence[str],
     covariance: np.ndarray,
     horizon_days: int,
@@ -482,6 +485,12 @@ def _aggregate_basis(
     known_weights = math.fsum(float(value) for value in weights)
     portfolio_returns = returns @ weights
     stress_portfolio_returns = stress_returns @ weights
+    # The cash leg earns the saved horizon cash return; without one it stays uncovered (status partial).
+    cash_rate = _finite(cash_return)
+    cash_covered = float(cash_weight) if cash_weight is not None and cash_weight > 0 and cash_rate is not None else 0.0
+    if cash_covered:
+        portfolio_returns = portfolio_returns + cash_covered * cash_rate
+        stress_portfolio_returns = stress_portfolio_returns + cash_covered * cash_rate
     notionals = [_finite(positions[item].get("market_value")) for item in available_ids]
     gain_scenarios = (
         returns @ np.asarray(notionals, dtype=float)
@@ -502,7 +511,7 @@ def _aggregate_basis(
         float(positions[item]["weight"])
         * (float(positions[item]["coverage"]) if isinstance(positions[item]["coverage"], float) else 0.0)
         for item in available_ids
-    )
+    ) + cash_covered
     coverage = coverage_weight / total_weight if total_weight > 0 else 0.0
     status = "available" if coverage >= 1.0 and variance_cell["status"] == "available" else "partial"
     stats = _scenario_stats(portfolio_returns, gain_scenarios, output_currency)
@@ -621,11 +630,11 @@ def _correlation_matrix(covariance: np.ndarray) -> np.ndarray | None:
     scale = np.sqrt(diagonal)
     correlation = covariance / np.outer(scale, scale)
     np.fill_diagonal(correlation, 1.0)
-    if not np.isfinite(correlation).all() or np.any(np.abs(correlation) > 1.0):
+    if not np.isfinite(correlation).all() or np.any(np.abs(correlation) > 1.0 + 1e-12):
         return None
-    if not np.array_equal(correlation, correlation.T):
+    if not np.allclose(correlation, correlation.T, rtol=0.0, atol=1e-12):
         return None
-    return correlation
+    return np.clip((correlation + correlation.T) / 2.0, -1.0, 1.0)  # remove float rounding only
 
 
 def _correlation_root(correlation: np.ndarray) -> np.ndarray | None:

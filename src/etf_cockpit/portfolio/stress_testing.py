@@ -136,7 +136,9 @@ def run_stress_scenario(
             source = "historical_adjusted_return_unavailable"
         else:
             applicable = _applicable_shocks(scenario.shocks, row, base)
-            common_components = _common_shock_components(scenario.shocks, row, base)
+            # A factor beta for a shock carries that shock for this holding; the asset-class default would count it twice.
+            factor_shocks = {_scenario_factor_name(factor, scenario.shocks) for factor in exposures.get(instrument_id, {})}
+            common_components = {name: value for name, value in _common_shock_components(scenario.shocks, row, base).items() if name not in factor_shocks}
             shock = math.fsum(common_components.values())
             components = dict(common_components)
             source = "hypothetical_explicit_shock"
@@ -200,14 +202,13 @@ def reverse_stress(
     if upper_bound <= 0 or iterations < 8:
         raise StressScenarioError("reverse stress bounds are invalid.")
     baseline = StressScenario("reverse-stress", "Reverse stress", {shock_name: 0.0})
-    shock_direction = 1.0 if shock_name == "liquidity" else -1.0
 
-    def run(magnitude: float) -> StressResult:
+    def run(magnitude: float, direction: float) -> StressResult:
         return run_stress_scenario(
             StressScenario(
                 baseline.scenario_id,
                 baseline.name,
-                {shock_name: shock_direction * magnitude},
+                {shock_name: direction * magnitude},
                 baseline.horizon_days,
             ),
             allocation,
@@ -216,16 +217,21 @@ def reverse_stress(
             base_currency=base_currency,
         )
 
+    # The loss direction comes from the portfolio's sensitivity (a short-duration bond loses on a rate rise);
+    # liquidity is a cost, so only a positive shock exists.
+    probes = {direction: run(upper_bound, direction) for direction in ((1.0,) if shock_name == "liquidity" else (-1.0, 1.0))}
+    priced = {direction: result for direction, result in probes.items() if result.total_pnl is not None}
+    if not priced:
+        # No PnL at all (no applicable exposure / unavailable stress) is not "limit never reached".
+        return {"status": "unavailable", "reason": "stress_unavailable: no holding has an applicable exposure to this shock", "shock_name": shock_name, "threshold": None, "shock": None, "loss_limit": loss_limit, "binding_exposure": None, "execution_allowed": False}
+    shock_direction = min(priced, key=lambda direction: (float(priced[direction].total_pnl), direction))  # type: ignore[arg-type]
+    if float(priced[shock_direction].total_pnl) > -loss_limit:  # type: ignore[arg-type]
+        return {"status": "not_reached", "shock_name": shock_name, "threshold": None, "shock": None, "loss_limit": loss_limit, "binding_exposure": None, "execution_allowed": False}
+
     def breached(magnitude: float) -> bool:
-        result = run(magnitude)
+        result = run(magnitude, shock_direction)
         return result.total_pnl is not None and result.total_pnl <= -loss_limit
 
-    probe = run(upper_bound)
-    if probe.total_pnl is None:
-        # No PnL at all (no applicable exposure / unavailable stress) is not "limit never reached".
-        return {"status": "unavailable", "reason": "stress_unavailable: no holding has an applicable exposure to this shock", "shock_name": shock_name, "threshold": None, "loss_limit": loss_limit, "binding_exposure": None, "execution_allowed": False}
-    if probe.total_pnl > -loss_limit:
-        return {"status": "not_reached", "shock_name": shock_name, "threshold": None, "loss_limit": loss_limit, "binding_exposure": None, "execution_allowed": False}
     low, high = 0.0, upper_bound
     for _ in range(iterations):
         midpoint = (low + high) / 2.0
@@ -234,7 +240,7 @@ def reverse_stress(
         else:
             low = midpoint
     exposure = _binding_exposure(allocation, shock_name, factor_exposures, base_currency)
-    return {"status": "available", "shock_name": shock_name, "threshold": high, "loss_limit": loss_limit, "binding_exposure": exposure, "execution_allowed": False}
+    return {"status": "available", "shock_name": shock_name, "threshold": high, "shock": shock_direction * high, "loss_limit": loss_limit, "binding_exposure": exposure, "execution_allowed": False}
 
 
 def _allocation(frame: pd.DataFrame | None) -> pd.DataFrame:

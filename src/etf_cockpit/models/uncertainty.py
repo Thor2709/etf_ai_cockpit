@@ -68,7 +68,7 @@ def decompose_forecast_uncertainty(
     q90 = _finite(distribution.get("q90_return"))
     if q10 is None or q90 is None:
         q10, q90 = _finite(band.get("q10_return")), _finite(band.get("q90_return"))
-    aleatoric = q90 - q10 if q10 is not None and q90 is not None and q90 >= q10 else None
+    aleatoric = (q90 - q10) / (2.0 * _Z90) if q10 is not None and q90 is not None and q90 >= q10 else None
 
     coverage = _probability(distribution.get("coverage_ratio"))
     freshness = _freshness_age_days(distribution, models)
@@ -151,11 +151,15 @@ def uncertainty_gate_reasons(
     return reasons
 
 
+_Z90 = 1.2815515655446004  # standard normal 90% quantile
+_SCENARIO_METHODS = {"triangular_q10_q50_q90_v1", "piecewise_linear_q10_q50_q90_v2"}
+
+
 def generate_scenarios(
     distribution: Mapping[str, object] | None,
     settings: object | None,
 ) -> dict[str, object]:
-    """Create a replayable, seeded triangular scenario set from stored returns."""
+    """Create a replayable, seeded scenario set from stored q10/q50/q90 returns."""
 
     if settings is None:
         return {"status": "unavailable", "reason": "forecast_uncertainty configuration is missing."}
@@ -172,7 +176,7 @@ def generate_scenarios(
         return {"status": "unavailable", "reason": "Per-model scenario inputs are unavailable."}
     independent = _independent_models(models, tolerance)
     inputs = {
-        "method": "triangular_q10_q50_q90_v1",
+        "method": "piecewise_linear_q10_q50_q90_v2",
         "scenario_count": count,
         "independent_models": independent,
     }
@@ -189,7 +193,7 @@ def replay_scenarios(record: Mapping[str, object]) -> list[float]:
 
     seed = _integer(record.get("scenario_seed"))
     inputs = record.get("scenario_inputs")
-    if seed is None or not isinstance(inputs, Mapping) or inputs.get("method") != "triangular_q10_q50_q90_v1":
+    if seed is None or not isinstance(inputs, Mapping) or inputs.get("method") not in _SCENARIO_METHODS:
         raise ValueError("A supported scenario seed and input record are required.")
     count = _positive(inputs.get("scenario_count"))
     models = _model_records(inputs.get("independent_models"))
@@ -202,6 +206,13 @@ def replay_scenarios(record: Mapping[str, object]) -> list[float]:
         model = models[generator.randrange(len(models))]
         lower, mode, upper = model["q10_return"], model["q50_return"], model["q90_return"]
         uniform = generator.random()
+        if inputs["method"] == "piecewise_linear_q10_q50_q90_v2":
+            # Quantile p maps linearly between (0.1, q10), (0.5, q50) and (0.9, q90); tails extend each slope.
+            if uniform < 0.5:
+                output.append(mode + (uniform - 0.5) / 0.4 * (mode - lower))
+            else:
+                output.append(mode + (uniform - 0.5) / 0.4 * (upper - mode))
+            continue
         split = (mode - lower) / (upper - lower) if upper > lower else 0.0
         if upper == lower:
             value = lower

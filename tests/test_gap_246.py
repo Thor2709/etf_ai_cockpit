@@ -28,7 +28,7 @@ def test_quote_nav_with_matching_identity_and_fresh_nav_are_available() -> None:
         load_config(),
         prices,
         "VWCE",
-        as_of=latest,
+        as_of=latest.date(),
         quote_evidence={
             "instrument_id": "VWCE",
             "quote_timestamp": latest + pd.Timedelta(hours=15),
@@ -54,7 +54,7 @@ def test_nav_for_another_instrument_is_unavailable_without_a_value() -> None:
         load_config(),
         prices,
         "VWCE",
-        as_of=latest,
+        as_of=latest.date(),
         quote_evidence={
             "instrument_id": "VWCE",
             "quote_timestamp": latest + pd.Timedelta(hours=15),
@@ -80,7 +80,7 @@ def test_nav_more_than_one_day_older_than_quote_is_unavailable() -> None:
         load_config(),
         prices,
         "VWCE",
-        as_of=latest,
+        as_of=latest.date(),
         quote_evidence={
             "instrument_id": "VWCE",
             "quote_timestamp": quote_timestamp,
@@ -105,7 +105,7 @@ def test_quote_without_instrument_identity_is_unavailable() -> None:
         load_config(),
         prices,
         "VWCE",
-        as_of=latest,
+        as_of=latest.date(),
         quote_evidence={
             "quote_timestamp": latest + pd.Timedelta(hours=15),
             "bid_eur": 100.0,

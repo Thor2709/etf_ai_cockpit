@@ -65,7 +65,7 @@ def test_ranked_weights_publish_top_concentration_and_cluster_risk_contribution(
     assert report.ranked_instrument_count == 3
     assert report.top_ranked_concentration == 0.8
     assert rows["A"].cluster_weight == 0.8
-    assert rows["A"].cluster_risk_contribution == 0.8
+    assert rows["A"].cluster_risk_contribution > 0.99  # Euler share: the near-constant C carries almost no variance (audit CALC-041)
     assert rows["A"].ranking_coverage == 1.0
     contributions = {
         row.cluster_id: row.cluster_risk_contribution

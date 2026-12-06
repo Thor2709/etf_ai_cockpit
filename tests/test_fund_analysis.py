@@ -69,7 +69,8 @@ def test_accumulating_return_matches_hand_calculated_values() -> None:
     assert result.nav_change_return == Decimal("0.04")
     assert result.reinvested_distributions_return == Decimal("0")
     assert result.class_fee_return == Decimal("-0.0004657534246575342465753424658")
-    assert result.total_return == Decimal("0.039534246575342465753424658")
+    # Fee drag compounds (audit NEW-14): 1.04 * (1 - 50 / 10000 * 34 / 365) - 1.
+    assert result.total_return == Decimal("0.039515616438356164383561644")
     # (104 / 100 - 1 - 50 / 10000 * 34 / 365) -
     # (0.04 + 0 - 50 / 10000 * 34 / 365) = 0.
     assert result.residual == Decimal("0")
@@ -100,7 +101,7 @@ def test_distributing_return_matches_hand_calculated_values() -> None:
     assert result.nav_change_return == Decimal("0.02")
     assert result.reinvested_distributions_return == Decimal("0.02019801980198019801980198")
     assert result.class_fee_return == Decimal("-0.0004657534246575342465753424658")
-    assert result.total_return == Decimal("0.039732266377322663773226638")
+    assert result.total_return == Decimal("0.039713544011935440119354401")  # fee drag compounds (audit NEW-14)
     # Both (1 + 2 / 101) * 102 / 100 - 1 and
     # 0.02 + (((1 + 2 / 101) * 102 / 100 - 1) - 0.02) give the same gross
     # return, so after subtracting 50 / 10000 * 34 / 365 on each side the residual is 0.

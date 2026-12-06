@@ -73,6 +73,33 @@ def test_kernel_matches_the_python_close_on_path(name) -> None:
         assert (prepared is None) == (want.price_date is None), (name, end, when)
 
 
+@pytest.mark.parametrize("late_column", ("known_at", "available_at"))
+def test_stamped_valuation_waits_for_both_price_timestamps(late_column: str) -> None:
+    frame = _bars(2)
+    early = datetime(2022, 1, 4, tzinfo=timezone.utc)
+    decision = datetime(2022, 1, 5, tzinfo=timezone.utc)
+    late = datetime(2022, 1, 10, tzinfo=timezone.utc)
+    for column in ("known_at", "available_at"):
+        frame[column] = [early, late if column == late_column else decision]
+
+    assert as_traded_kernel_ready(frame)
+    config = load_stock_config()
+    versions = [(len(frame), decision), (len(frame), late)]
+    for (_, cutoff), expected_index, prepared in zip(versions, (0, 1), as_traded_prefixes(frame, versions), strict=True):
+        scalar = market_inputs(frame, None, "USD", cutoff, pd.DataFrame(), config)
+        assert scalar.price == frame["close"].iloc[expected_index]
+        assert market_inputs(frame, None, "USD", cutoff, pd.DataFrame(), config, prepared) == scalar
+
+
+def test_stamped_valuation_rejects_missing_timestamps_without_losing_earlier_bar() -> None:
+    frame = _bars(2)
+    frame["known_at"] = [datetime(2022, 1, 4, tzinfo=timezone.utc), None]
+    decision = datetime(2022, 1, 10, tzinfo=timezone.utc)
+    market = market_inputs(frame, None, "USD", decision, pd.DataFrame(), load_stock_config())
+    assert market.price == frame["close"].iloc[0]
+    assert not as_traded_kernel_ready(frame)
+
+
 def test_kernel_reads_stated_split_values() -> None:
     frame = CASES["split_on_month_end"]
     (price, reason), series = as_traded_prefixes(frame, [(len(frame), datetime(2022, 9, 1, tzinfo=timezone.utc))])[0]
@@ -128,7 +155,7 @@ def _shadow_prices() -> pd.DataFrame:
 
 
 def _oracle_shadow_rows(service, root, prices) -> pd.DataFrame:
-    """The per-version loop of main f3edc23b (Python close_on path for every version): the parity oracle."""
+    """The scalar close-on path preserves split evidence and selects only price rows visible at each version."""
 
     frame = store.read_periods(root)
     config = store.load_stock_config(root)
@@ -136,7 +163,6 @@ def _oracle_shadow_rows(service, root, prices) -> pd.DataFrame:
     snapshots, fx = store.read_snapshots(root), store.read_fx(root)
     dates = pd.to_datetime(prices["date"], errors="coerce")
     traded = prices.assign(date=dates.dt.normalize()).dropna(subset=["date"])
-    traded["_known"] = pd.to_datetime(traded["known_at"], errors="coerce", utc=True)
     rows = []
     for instrument in sorted(frame["instrument_id"].astype(str).unique()):
         periods = store.periods_for(instrument, frame[frame["instrument_id"].astype(str) == instrument], chain)
@@ -145,13 +171,13 @@ def _oracle_shadow_rows(service, root, prices) -> pd.DataFrame:
             visible = sm.known_periods(periods, known)
             if not visible:
                 continue
-            bars = history.loc[history["_known"] <= known].drop(columns="_known")
-            market = market_inputs(bars, store.latest_snapshot(instrument, snapshots, known), visible[-1].currency, known, fx, config)
+            market = market_inputs(history, store.latest_snapshot(instrument, snapshots, known), visible[-1].currency, known, fx, config)
             metrics = build_stock_evidence(instrument, periods, known, market, None, config).metrics
             row = {"instrument_id": instrument, "effective_at": visible[-1].period_end.isoformat(), "known_at": known.isoformat()}
             for key, column, sign in service._SHADOW_METRICS:
                 metric = metrics.get(key)
                 row[column] = sign * float(metric.value) if metric is not None and metric.available else float("nan")
+                row[f"{column}_as_of"] = metric.as_of if metric is not None else None
             latest = sm.latest_balance(visible, ["total_assets"])
             prior = sm.opening_balance(visible, latest.period_end, ["total_assets"]) if latest is not None else None
             row["asset_growth_neg"] = (
@@ -159,6 +185,7 @@ def _oracle_shadow_rows(service, root, prices) -> pd.DataFrame:
                 if prior is not None and prior.currency == latest.currency and prior.values["total_assets"] > 0
                 else float("nan")
             )
+            row["asset_growth_neg_as_of"] = latest.period_end.isoformat() if latest is not None else None
             rows.append(row)
     return pd.DataFrame(rows, columns=service._SHADOW_COLUMNS)
 
@@ -171,6 +198,36 @@ def test_shadow_rows_equal_the_per_version_python_loop(tmp_path) -> None:
     want = _oracle_shadow_rows(service, root, prices)
     assert got["shareholder_yield"].notna().any()  # the price-dependent challenger is exercised
     pd.testing.assert_frame_equal(got, want, check_exact=True)
+
+
+@pytest.mark.parametrize("nonmonotonic", (False, True))
+def test_shadow_restores_a_pre_split_close_without_using_future_prices(tmp_path, monkeypatch, nonmonotonic) -> None:
+    import etf_cockpit.application.rank_validation_service as service
+    from etf_cockpit.analysis import stock_universe
+
+    prices = pd.DataFrame({
+        "instrument_id": "I0",
+        "date": ["2024-02-13", "2024-02-14", "2024-02-16"],
+        "known_at": ["2024-02-20T22:00:00Z" if nonmonotonic else "2024-02-13T22:00:00Z",
+                     "2024-02-14T22:00:00Z", "2024-02-16T22:00:00Z"],
+        "close": [49.0, 50.0, 121.0],
+        "currency": "EUR",
+        "stock_splits": [0.0, 0.0, 2.0],
+        "actions_evidenced": True,
+    })
+    seen = []
+    cutoff = pd.Timestamp("2024-02-15T12:00:00Z")
+    original = stock_universe.market_inputs
+
+    def capture(frame, snapshot, currency, decision_time, fx, config, prepared=None):
+        market = original(frame, snapshot, currency, decision_time, fx, config, prepared)
+        if not frame.empty and decision_time == cutoff:
+            seen.append((market.price_date, market.price, prepared is not None))
+        return market
+
+    monkeypatch.setattr(stock_universe, "market_inputs", capture)
+    service._shadow_rows(_store_root(tmp_path), prices, cache=False)
+    assert seen == [(pd.Timestamp("2024-02-14").date(), 100.0, not nonmonotonic)]
 
 
 def _cached(root) -> list:

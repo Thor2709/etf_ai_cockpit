@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from decimal import Decimal, InvalidOperation
 _BOND_ASSET_TYPES = frozenset(
-    {"bond", "fixed_income", "fixed income", "government_bond", "corporate_bond"}
+    {"bond", "fixed_income", "fixed income", "fixed_rate_bond", "government_bond", "corporate_bond"}
 )
 _FLOW_TYPES = frozenset({"income", "maturity_proceeds"})
 
@@ -30,7 +30,8 @@ def build_portfolio_maturity_ladder(
         instrument_id = str(row.get("instrument_id", row.get("etf_id", "")) or "").strip()
         asset_type = str(row.get("asset_type", "") or "").strip().casefold()
         if instrument_id and asset_type in _BOND_ASSET_TYPES:
-            bond_positions[instrument_id] = dict(row)
+            lots = bond_positions.setdefault(instrument_id, {"lots": []})["lots"]
+            lots.append(row)  # several lots of one bond are one position
 
     decision_time = projection.get("decision_time")
     currency = str(projection.get("currency") or "") or None
@@ -182,8 +183,8 @@ def build_portfolio_maturity_ladder(
         position_rows.append(
             {
                 "instrument_id": instrument_id,
-                "quantity": _decimal(holding.get("quantity", holding.get("units"))),
-                "market_value_eur": _decimal(holding.get("market_value_eur", holding.get("value_eur"))),
+                "quantity": _lot_sum(holding["lots"], "quantity", "units"),
+                "market_value_eur": _lot_sum(holding["lots"], "market_value_eur", "value_eur"),
                 "terms_status": str(term_projection.get("status") or "unavailable"),
                 "maturity_date": term.get("maturity_date"),
                 "issuer_id": term.get("issuer_id"),
@@ -273,6 +274,11 @@ def _categorical_exposure(
     if status != "available":
         reason = "bond_terms_or_position_market_value_unavailable"
     return {"status": status, "rows": rows, "uncovered_positions": missing, "reason": reason}
+
+
+def _lot_sum(lots: Sequence[Mapping[str, object]], key: str, alias: str) -> Decimal | None:
+    values = [_decimal(lot.get(key, lot.get(alias))) for lot in lots]
+    return None if any(value is None for value in values) else sum(values, Decimal("0"))  # type: ignore[arg-type]
 
 
 def _decimal(value: object) -> Decimal | None:

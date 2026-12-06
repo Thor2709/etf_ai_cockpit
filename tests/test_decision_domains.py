@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -333,6 +334,19 @@ def test_configured_absolute_anchor_records_pass_and_fail() -> None:
     assert passed.passed is True
     assert failed.status == "AVAILABLE"
     assert failed.passed is False
+
+
+@pytest.mark.parametrize(("status", "freshness", "reason"), [
+    ("AVAILABLE", 0.0, "STALE_EVIDENCE"),
+    ("BLOCKED", 0.9, "BLOCKED_INPUT"),
+    ("ERROR", 0.9, "BLOCKED_INPUT"),
+    ("MISSING", 0.9, "BLOCKED_INPUT"),
+])
+def test_absolute_gate_blocks_stale_or_unusable_numeric_evidence(status, freshness, reason) -> None:
+    definition = next(item for item in load_domain_registry().metrics if item.metric_id == "economic_profit_spread")
+    evidence = replace(_scored_metric(definition, 0.02, status=status, reason_code="BLOCKED_INPUT"), freshness=freshness)
+    gate = _assessment((definition,), metrics=(evidence,)).gate_results[0]
+    assert (gate.status, gate.passed, gate.raw_value, gate.reason_code) == ("BLOCKED", False, None, reason)
 
 
 def test_family_dedup_equal_voting() -> None:

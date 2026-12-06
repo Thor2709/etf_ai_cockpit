@@ -188,8 +188,7 @@ def test_c_c2_s12_n003_verifier_sums_contributions_exactly_like_the_builder() ->
     for value in values:
         naive += value
     assert naive != pytest.approx(component_sum, abs=1e-15)  # naive accumulation drifts
-    other = [item.contribution for dimension in report.dimensions[1:] for item in dimension.contributions]
-    total = math.fsum([*values, *other])
+    total = component_sum  # the worst-reconciling dimension is now the first (audit NEW-72)
     gap = report.relative_return - total - (report.residual or 0.0)
     rebuilt = replace(
         report,

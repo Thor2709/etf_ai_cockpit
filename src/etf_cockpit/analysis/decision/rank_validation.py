@@ -12,7 +12,7 @@ explicit ``known_at`` is no later than that cutoff.
 from __future__ import annotations
 
 from bisect import bisect_right
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -261,6 +261,9 @@ class _FactorPrices:
         return np.log(frame).dropna(axis=1, how="all")
 
 
+PriceMultiplier = Callable[[object, date, pd.Timestamp], float | None]
+
+
 class ReplayInputs:
     """Membership, price and cost frames shared by the replays and factor fits of one report (its window threads too).
 
@@ -271,10 +274,12 @@ class ReplayInputs:
     """
 
     def __init__(
-        self, memberships: pd.DataFrame, prices: pd.DataFrame, costs: pd.DataFrame, *, licensed_intervals: bool = False
+        self, memberships: pd.DataFrame, prices: pd.DataFrame, costs: pd.DataFrame, *,
+        licensed_intervals: bool = False, price_multiplier: PriceMultiplier | None = None,
     ) -> None:
         self.memberships, self.prices, self.costs = memberships, prices, costs
         self.licensed_intervals = licensed_intervals
+        self.price_multiplier = price_multiplier
         self._snapshots: tuple[pd.DataFrame, dict[object, np.ndarray]] | None = None
         self._price_stamps: tuple[pd.Series, pd.Series] | None = None
         self._sessions: list[date] | None = None
@@ -320,7 +325,12 @@ class ReplayInputs:
                 key = pd.to_datetime(self.prices["date"], errors="coerce")
                 close = pd.to_numeric(self.prices["adjusted_close"], errors="coerce")
                 ids = self.prices["instrument_id"]
-                usable = np.flatnonzero((known.notna() & dates.notna() & key.notna() & close.gt(0) & ids.notna()).to_numpy())
+                close_arr = close.to_numpy(dtype=float, na_value=np.nan)
+                usable = np.flatnonzero(
+                    (known.notna() & dates.notna() & key.notna() & ids.notna()).to_numpy()
+                    & np.isfinite(close_arr)
+                    & (close_arr > 0.0)
+                )
                 order = usable[np.argsort(pd.DatetimeIndex(key.iloc[usable]).asi8, kind="stable")]
                 codes, names = pd.factorize(ids.iloc[order], sort=True)
                 self._factor_prices = _FactorPrices(
@@ -352,7 +362,10 @@ class ReplayInputs:
                 rows = self.prices.iloc[positions].assign(
                     _known_at=known.iloc[positions].to_numpy(), _date=dates.iloc[positions].to_numpy()
                 )
-                results = _forward_returns(rows, [wanted[key] for key in keys], [target for _, target in keys])
+                results = _forward_returns(
+                    rows, [wanted[key] for key in keys], [target for _, target in keys],
+                    price_multiplier=self.price_multiplier,
+                )
                 self._forward.update(((instrument, text, target), result) for (text, target), result in zip(keys, results))
             # only the requested keys: other window threads add to the shared cache meanwhile
             return {(instrument, text, target): self._forward[(instrument, text, target)]
@@ -1127,11 +1140,9 @@ def _rank_metrics(rows: pd.DataFrame, ranker: str, policy: RankValidationPolicy)
         top_mean = float(top["net_return"].mean())
         bottom_mean = float(bottom["net_return"].mean())
         ic = _spearman(valid["score"], valid["net_return"])
-        if not _finite(ic):
-            continue
         entry: dict[str, object] = {
             "decision_time": str(decision_time),
-            "rank_ic": float(ic),
+            "rank_ic": float(ic) if _finite(ic) else None,
             "top_net_return": top_mean,
             "bottom_net_return": bottom_mean,
             "top_minus_bottom": top_mean - bottom_mean,
@@ -1157,23 +1168,35 @@ def _rank_metrics(rows: pd.DataFrame, ranker: str, policy: RankValidationPolicy)
             quintile_paths.append(quintile)
     if not daily:
         return {"status": "unavailable", "reason": "no decision date has a complete cross-section"}
-    daily_frame = pd.DataFrame(daily)
-    ic_values = daily_frame["rank_ic"].astype(float).tolist()
-    spread_values = daily_frame["top_minus_bottom"].astype(float).tolist()
-    top_values = daily_frame["top_net_return"].astype(float).tolist()
-    bench_values = daily_frame["benchmark_net_return"].dropna().astype(float).tolist()
-    cash_values = daily_frame["cash_net_return"].dropna().astype(float).tolist()
+    daily_frame = pd.DataFrame(daily).astype({
+        "rank_ic": float, "benchmark_net_return": float, "cash_net_return": float,
+    })
+    ic_values = daily_frame["rank_ic"].dropna().tolist()
+    spread_values = daily_frame["top_minus_bottom"].tolist()
+    top_values = daily_frame["top_net_return"].tolist()
+    bench_values = daily_frame["benchmark_net_return"].dropna().tolist()
+    cash_values = daily_frame["cash_net_return"].dropna().tolist()
+    paired_benchmark = daily_frame["top_net_return"].sub(daily_frame["benchmark_net_return"]).dropna()
+    paired_cash = daily_frame["top_net_return"].sub(daily_frame["cash_net_return"]).dropna()
+    excess_benchmark = fmean(paired_benchmark) if len(paired_benchmark) else None
+    excess_cash = fmean(paired_cash) if len(paired_cash) else None
     sector_neutral = _neutral_metrics(sample, "sector", policy)
     size_neutral = _neutral_metrics(sample, "size_bucket", policy)
     turnovers = _turnover(sample, policy.top_n)
     decile_monotone = [all(left <= right + 1e-12 for left, right in zip(path, path[1:])) for path in decile_paths]
     quintile_monotone = [all(left <= right + 1e-12 for left, right in zip(path, path[1:])) for path in quintile_paths]
+    overlap_lag = _overlap_lag(daily_frame["decision_time"].tolist(), policy.holding_period_sessions)
     return {
-        "status": "available" if len(daily) >= 2 else "insufficient_evidence",
+        "status": "available" if len(ic_values) >= 2 else "insufficient_evidence",
         "decision_count": len(daily),
+        "rank_ic_count": len(ic_values),
+        "benchmark_decision_count": len(paired_benchmark),
+        "cash_decision_count": len(paired_cash),
         "instrument_observation_count": len(score_values),
-        "rank_ic_mean": fmean(ic_values),
-        "rank_ic_t": _t_stat(ic_values),
+        "rank_ic_mean": fmean(ic_values) if ic_values else None,
+        "rank_ic_t": _t_stat(ic_values, max_lag=overlap_lag),
+        "t_stat_method": "newey_west_hac" if overlap_lag > 0 else "classical_non_overlapping",
+        "t_stat_hac_lag": overlap_lag,
         # Smallest mean IC detectable at 80% power with the t haircut: (t + z_0.8) * sd / sqrt(T).
         "rank_ic_mde": (
             (policy.significance_t + NormalDist().inv_cdf(0.8)) * stdev(ic_values) / math.sqrt(len(ic_values))
@@ -1183,23 +1206,23 @@ def _rank_metrics(rows: pd.DataFrame, ranker: str, policy: RankValidationPolicy)
         "rank_ic_ci": _paired_block_bootstrap(
             np.asarray(ic_values, dtype=float), ValidationSpec(horizon=policy.holding_period_sessions), paired_with="zero"
         ),
-        "rank_ic_positive_fraction": sum(value > 0 for value in ic_values) / len(ic_values),
+        "rank_ic_positive_fraction": sum(value > 0 for value in ic_values) / len(ic_values) if ic_values else None,
         "top_net_return_mean": fmean(top_values),
         "bottom_net_return_mean": fmean(float(item["bottom_net_return"]) for item in daily),
         "net_return_mean": fmean(top_values),
         "benchmark_net_mean": fmean(bench_values) if bench_values else None,
         "cash_net_mean": fmean(cash_values) if cash_values else None,
-        "excess_vs_benchmark": fmean(top_values) - fmean(bench_values) if bench_values else None,
-        "excess_vs_cash": fmean(top_values) - fmean(cash_values) if cash_values else None,
+        "excess_vs_benchmark": excess_benchmark,
+        "excess_vs_cash": excess_cash,
         "top_minus_bottom_mean": fmean(spread_values),
-        "top_minus_bottom_t": _t_stat(spread_values),
+        "top_minus_bottom_t": _t_stat(spread_values, max_lag=overlap_lag),
         # A long-short spread assumes free shorting; a long-only investor cannot earn it.
         "top_minus_bottom_status": "research_only_not_investable",
         "investable_long_only": {
             "portfolio": "top_n_long_only",
             "top_net_return_mean": fmean(top_values),
-            "excess_vs_benchmark": fmean(top_values) - fmean(bench_values) if bench_values else None,
-            "excess_vs_cash": fmean(top_values) - fmean(cash_values) if cash_values else None,
+            "excess_vs_benchmark": excess_benchmark,
+            "excess_vs_cash": excess_cash,
             "short_leg_included": False,
             # True only when derived from the data above; None means the evidence is not established.
             "same_universe_dates_costs": True if all(comparators_verified) else None,
@@ -1221,7 +1244,8 @@ def _neutral_metrics(rows: pd.DataFrame, group_column: str, policy: RankValidati
         return {"status": "unavailable", "reason": f"{group_column} point-in-time groups are missing"}
     daily_ics: list[float] = []
     daily_spreads: list[float] = []
-    for _, group in rows.groupby("decision_time", sort=True):
+    daily_times: list[object] = []
+    for dt_key, group in rows.groupby("decision_time", sort=True):
         valid = group.loc[
             group["score"].map(_finite)
             & group["net_return"].map(_finite)
@@ -1245,17 +1269,19 @@ def _neutral_metrics(rows: pd.DataFrame, group_column: str, policy: RankValidati
             top = ordered.head(min(policy.top_n, len(ordered)))
             bottom = ordered.tail(min(policy.bottom_n, len(ordered)))
             group_spreads.append(float(top["net_return"].mean() - bottom["net_return"].mean()))
+        daily_times.append(dt_key)
         daily_ics.append(float(ic))
         daily_spreads.append(fmean(group_spreads))
     if not daily_ics:
         return {"status": "unavailable", "reason": f"{group_column} neutral sample is too small"}
+    neutral_lag = _overlap_lag(daily_times, policy.holding_period_sessions)
     return {
         "status": "available",
         "decision_count": len(daily_ics),
         "rank_ic_mean": fmean(daily_ics),
-        "rank_ic_t": _t_stat(daily_ics),
+        "rank_ic_t": _t_stat(daily_ics, max_lag=neutral_lag),
         "top_minus_bottom_mean": fmean(daily_spreads),
-        "top_minus_bottom_t": _t_stat(daily_spreads),
+        "top_minus_bottom_t": _t_stat(daily_spreads, max_lag=neutral_lag),
     }
 
 
@@ -1283,10 +1309,10 @@ def _factor_attribution(
         returns = inputs.factor_prices().log_returns(cutoff, set(valid["instrument_id"].astype(str)), 252)
         allocation = pd.DataFrame(
             {
-                "etf_id": selected["instrument_id"].astype(str),
-                "current_weight": 1.0 / len(selected),
-                "market_value_eur": selected["size_value"].map(_float_or_none).astype(float).fillna(1.0)
-                if "size_value" in selected
+                "etf_id": valid["instrument_id"].astype(str),
+                "current_weight": valid["instrument_id"].isin(selected["instrument_id"]).astype(float) / len(selected),
+                "market_value_eur": valid["size_value"].map(_float_or_none).astype(float).fillna(1.0)
+                if "size_value" in valid
                 else 1.0,
             }
         )
@@ -1299,10 +1325,6 @@ def _factor_attribution(
                 "momentum_120d": valid["momentum_score"],
             }
         )
-        # ``factor_risk._specific_risk`` covers every return column, but residuals exist only for allocation ids: a
-        # return column outside the selection gives no specific risk, so the report would be unavailable (no contributions)
-        if not set(map(str, returns.columns)) <= set(allocation["etf_id"].str.strip()):
-            continue
         try:
             report = build_factor_risk_report(
                 None,
@@ -1378,35 +1400,49 @@ def _forward_return(
         )
         if len(all_sessions) >= holding_period_sessions:
             target_session = all_sessions[holding_period_sessions - 1]
-    frame = prices.loc[prices["instrument_id"].astype(str).eq(instrument_id)].copy()
-    if outcome_known_by is None:
-        return _forward_returns(frame, [cutoff], [target_session])[0]
-    frame["_known"] = frame["known_at"].map(_aware_timestamp)
-    if "_date" not in frame:
-        frame["_date"] = frame["date"].map(_date_value)
-    frame["_close"] = pd.to_numeric(frame["adjusted_close"], errors="coerce")
-    frame = frame.loc[frame["_date"].notna()]
-    frame = frame.sort_values(["_date", "_known"], kind="stable")
+    frame = prices.loc[prices["instrument_id"].astype(str).eq(instrument_id)]
+    return _forward_returns(frame, [cutoff], [target_session], outcome_known_by=outcome_known_by)[0]
+
+
+def _price_in_return_currency(
+    price: float, currency: object, day: date, cutoff: pd.Timestamp, multiplier: PriceMultiplier | None,
+) -> float | None:
+    if multiplier is None:
+        return price
+    rate = multiplier(currency, day, cutoff)
+    value = price * rate if rate is not None else math.nan
+    return value if math.isfinite(value) and (value > 0 or price == 0) else None
+
+
+def _forward_return_with_revisions(
+    frame: pd.DataFrame, cutoff: pd.Timestamp, target_session: date | None, outcome_known_by: pd.Timestamp | None,
+    price_multiplier: PriceMultiplier | None,
+) -> tuple[float | None, str]:
+    """Resolve dated price revisions after selecting the eligible evidence."""
+    frame = frame.assign(_close=pd.to_numeric(frame["adjusted_close"], errors="coerce"))
     entry_rows = frame.loc[
         frame["_date"].map(lambda value: value <= cutoff.date())
-        & frame["_known"].notna()
         & frame["_known"].le(cutoff)
-        & frame["_close"].map(_finite)
-        & frame["_close"].gt(0)
     ]
     if entry_rows.empty:
         return None, "entry_price_unavailable_at_decision_time"
     entry_date = entry_rows["_date"].max()
-    entry_candidates = entry_rows.loc[entry_rows["_date"].eq(entry_date)]
-    entry_candidates = entry_candidates.loc[entry_candidates["_known"].eq(entry_candidates["_known"].max())]
-    if len(entry_candidates) != 1:
+    entry_columns = tuple(column for column in ("_close", "currency") if column in frame)
+    entry_candidates = _latest_price_rows(entry_rows.loc[entry_rows["_date"].eq(entry_date)], entry_columns)
+    if entry_candidates is None:
         return None, "entry_price_ambiguous"
-    entry = float(entry_candidates.iloc[0]["_close"])
+    entry_value = entry_candidates.iloc[0]["_close"]
+    if not _finite(entry_value) or float(entry_value) <= 0:
+        return None, "entry_price_unavailable_at_decision_time"
+    entry = _price_in_return_currency(float(entry_value), entry_candidates.iloc[0].get("currency"), entry_date, cutoff, price_multiplier)
+    if entry is None:
+        return None, "entry_fx_unavailable"
     if target_session is None:
         return None, "forward_price_window_not_matured"
     future = frame.loc[frame["_date"].map(lambda value: cutoff.date() < value <= target_session)]
-    future = future.loc[future["_known"].notna() & future["_known"].le(outcome_known_by)]
-    outcome_columns = tuple(column for column in ("_close", "delisted", "delisting_return") if column in future)
+    if outcome_known_by is not None:
+        future = future.loc[future["_known"].le(outcome_known_by)]
+    outcome_columns = tuple(column for column in ("_close", "delisted", "delisting_return", "currency") if column in future)
     known_outcomes = _latest_price_rows(future, outcome_columns)
     if known_outcomes is None:
         return None, "forward_price_evidence_ambiguous"
@@ -1417,11 +1453,42 @@ def _forward_return(
         delisted = future.iloc[0:0]
     if not delisted.empty:
         terminal = delisted.loc[delisted["_date"].eq(delisted["_date"].min())].iloc[-1]
-        return _delisting_outcome(terminal.get("delisting_return"), terminal["_close"], entry)
+        return _terminal_return(
+            terminal.get("delisting_return"), terminal["_close"], entry,
+            require_verified_payoff=price_multiplier is not None,
+        )
     target = future.loc[future["_date"].eq(target_session)]
     if len(target) != 1 or not _finite(target.iloc[0]["_close"]) or float(target.iloc[0]["_close"]) <= 0:
         return None, "target_price_unavailable"
-    return float(target.iloc[0]["_close"]) / entry - 1.0, "available"
+    return _target_return(float(target.iloc[0]["_close"]), target.iloc[0].get("currency"), target_session, entry,
+                          outcome_known_by, price_multiplier)
+
+
+def _outcome_fx_cutoff(day: date, cutoff: pd.Timestamp | None) -> pd.Timestamp:
+    close = _session_end(day)
+    assert close is not None  # selected price sessions have valid dates
+    return close if cutoff is None else min(close, cutoff)
+
+
+def _target_return(
+    price: float, currency: object, day: date, entry: float, outcome_known_by: pd.Timestamp | None,
+    multiplier: PriceMultiplier | None,
+) -> tuple[float | None, str]:
+    value = price if multiplier is None else _price_in_return_currency(
+        price, currency, day, _outcome_fx_cutoff(day, outcome_known_by), multiplier,
+    )
+    return (None, "target_fx_unavailable") if value is None else (value / entry - 1.0, "available")
+
+
+def _terminal_return(
+    reported: object, price: object, entry: float, *, require_verified_payoff: bool,
+) -> tuple[float | None, str]:
+    if require_verified_payoff and pd.isna(reported):
+        return None, "delisting_terminal_payoff_unverified"
+    value, status = _delisting_outcome(reported, price, entry)
+    if require_verified_payoff and value is not None and value != -1.0:
+        return None, "delisting_return_holding_period_basis_unverified"
+    return value, status
 
 
 def _delisting_outcome(reported_return: object, terminal_price: object, entry: float) -> tuple[float | None, str]:
@@ -1438,46 +1505,53 @@ def _delisting_outcome(reported_return: object, terminal_price: object, entry: f
 
 def _forward_returns(
     frame: pd.DataFrame, cutoffs: Sequence[pd.Timestamp], targets: Sequence[date | None],
+    *, outcome_known_by: pd.Timestamp | None = None, price_multiplier: PriceMultiplier | None = None,
 ) -> list[tuple[float | None, str]]:
-    """Forward returns of one instrument at many cut-offs (no outcome-knowledge bound), all in one 2-D mask.
-
-    ``frame`` holds one instrument's price rows; ``targets[j]`` is the target session of ``cutoffs[j]`` (``None``:
-    the window has not matured).  Rows sort by session, then knowledge time with unknown times last.
-    """
+    """Resolve stamped forward returns for one instrument, batching the unique-session case."""
     dates = frame["_date"] if "_date" in frame else frame["date"].map(_date_value)
     frame, dates = frame.loc[dates.notna()], dates.loc[dates.notna()]
     known = pd.to_datetime(
         frame["_known_at"] if "_known_at" in frame else frame["known_at"].map(_aware_timestamp), utc=True
     ).to_numpy(dtype="datetime64[ns]")
-    stamps = known.view(np.int64)
-    known_ok = ~np.isnat(known)
+    stamped = ~np.isnat(known)
+    frame, dates, known = frame.iloc[stamped], dates.iloc[stamped], known[stamped]
+    if outcome_known_by is not None or dates.duplicated().any():
+        evidence = frame.assign(_date=dates.to_numpy(), _known=pd.to_datetime(known, utc=True))
+        return [
+            _forward_return_with_revisions(evidence, cutoff, target, outcome_known_by, price_multiplier)
+            for cutoff, target in zip(cutoffs, targets, strict=True)
+        ]
     days = pd.to_datetime(dates).to_numpy(dtype="datetime64[D]").view(np.int64)
-    order = np.lexsort((np.where(known_ok, stamps, np.iinfo(np.int64).max), days))
-    days, stamps, known_ok = days[order], stamps[order], known_ok[order]
+    order = np.argsort(days, kind="stable")
+    days, stamps = days[order], known.view(np.int64)[order]
     close = pd.to_numeric(frame["adjusted_close"], errors="coerce").to_numpy(dtype=float, na_value=np.nan)[order]
     flagged = np.flatnonzero(frame["delisted"].map(_true_flag).to_numpy(dtype=bool)[order]) if "delisted" in frame else np.empty(0, np.int64)
     reported = frame["delisting_return"].to_numpy(dtype=object)[order] if "delisting_return" in frame else None
+    currencies = frame["currency"].to_numpy(dtype=object)[order] if "currency" in frame else None
 
     cut_days = np.array([cutoff.date() for cutoff in cutoffs], dtype="datetime64[D]").view(np.int64)
     cut_stamps = np.array([cutoff.value for cutoff in cutoffs], dtype=np.int64)
-    usable = (known_ok & np.isfinite(close) & (close > 0))[None, :] & (days[None, :] <= cut_days[:, None]) & (stamps[None, :] <= cut_stamps[:, None])
-    entry_days = np.where(usable, days[None, :], np.iinfo(np.int64).min).max(axis=1, initial=np.iinfo(np.int64).min)
-    at_entry = usable & (days[None, :] == entry_days[:, None])
-    entry_counts = at_entry.sum(axis=1)
-    entry_rows = at_entry.argmax(axis=1) if len(days) else np.zeros(len(cutoffs), np.int64)
+    usable = (days[None, :] <= cut_days[:, None]) & (stamps[None, :] <= cut_stamps[:, None])
+    entry_rows = np.where(usable, np.arange(len(days)), -1).max(axis=1, initial=-1)
     future_starts = np.searchsorted(days, cut_days, "right")
     results: list[tuple[float | None, str]] = []
     for position, target in enumerate(targets):
-        if entry_counts[position] == 0:
+        entry_row = entry_rows[position]
+        if entry_row < 0 or not np.isfinite(close[entry_row]) or close[entry_row] <= 0:
             results.append((None, "entry_price_unavailable_at_decision_time"))
-            continue
-        if entry_counts[position] != 1:
-            results.append((None, "entry_price_ambiguous"))
             continue
         if target is None:
             results.append((None, "forward_price_window_not_matured"))
             continue
-        entry = float(close[entry_rows[position]])
+        entry = float(close[entry_row])
+        if price_multiplier is not None:
+            entry = _price_in_return_currency(
+                entry, None if currencies is None else currencies[entry_row],
+                pd.Timestamp(int(days[entry_row]), unit="D").date(), cutoffs[position], price_multiplier,
+            )
+        if entry is None:
+            results.append((None, "entry_fx_unavailable"))
+            continue
         target_day = np.datetime64(target, "D").astype(np.int64)
         start = future_starts[position]
         low = max(int(np.searchsorted(days, target_day, "left")), start)
@@ -1486,11 +1560,16 @@ def _forward_returns(
         if first < len(flagged) and flagged[first] < end:  # delisted inside the window
             terminal_day = days[flagged[first]]
             terminal = flagged[np.searchsorted(days[flagged], terminal_day, "right") - 1]
-            results.append(_delisting_outcome(None if reported is None else reported[terminal], float(close[terminal]), entry))
+            results.append(_terminal_return(
+                None if reported is None else reported[terminal], float(close[terminal]), entry,
+                require_verified_payoff=price_multiplier is not None,
+            ))
         elif end - low != 1 or not (np.isfinite(close[low]) and close[low] > 0):
             results.append((None, "target_price_unavailable"))
         else:
-            results.append((float(close[low]) / entry - 1.0, "available"))
+            results.append(_target_return(
+                float(close[low]), None if currencies is None else currencies[low], target, entry, None, price_multiplier,
+            ))
     return results
 
 
@@ -1763,7 +1842,7 @@ def _mean_column(frame: pd.DataFrame, column: str) -> float | None:
     if column not in frame.columns:
         return None
     values = [float(value) for value in frame[column] if _finite(value)]
-    return fmean(values) if values else None
+    return fmean(values) if values and len(values) == len(frame) else None
 
 
 def _bucket_means(frame: pd.DataFrame, buckets: int) -> list[float]:
@@ -1780,13 +1859,56 @@ def _bucket_means(frame: pd.DataFrame, buckets: int) -> list[float]:
     return [float(value) for value in means]
 
 
-def _t_stat(values: Sequence[float]) -> float | None:
+def _overlap_lag(decision_times: Sequence[object], holding_period_sessions: int) -> int:
+    """Return Newey-West truncation lag when decision dates overlap within the holding period."""
+    if holding_period_sessions <= 1 or len(decision_times) < 3:
+        return 0
+    parsed = sorted(ts for ts in (_aware_timestamp(item) for item in decision_times) if ts is not None)
+    if len(parsed) < 3:
+        return 0
+    # Approximate calendar span of holding_period_sessions trading days (~7/5 calendar days per session).
+    horizon_days = max(1.0, holding_period_sessions * (7.0 / 5.0))
+    overlaps = 0
+    for idx, ts in enumerate(parsed):
+        limit = ts + pd.Timedelta(days=horizon_days)
+        j = idx + 1
+        while j < len(parsed) and parsed[j] < limit:
+            j += 1
+        overlaps = max(overlaps, j - idx - 1)
+    if overlaps <= 0:
+        return 0
+    return min(overlaps, max(0, holding_period_sessions - 1), len(parsed) - 2)
+
+
+def _t_stat(values: Sequence[float], *, max_lag: int = 0) -> float | None:
     if len(values) < 2:
         return None
-    scale = stdev(float(value) for value in values)
-    if not math.isfinite(scale) or scale <= 0:
+    xs = [float(value) for value in values]
+    if not all(math.isfinite(x) for x in xs):
         return None
-    value = fmean(float(item) for item in values) / (scale / math.sqrt(len(values)))
+    n = len(xs)
+    mean = fmean(xs)
+    if max_lag <= 0:
+        scale = stdev(xs)
+        if not math.isfinite(scale) or scale <= 0:
+            return None
+        value = mean / (scale / math.sqrt(n))
+        return value if math.isfinite(value) else None
+    centered = [x - mean for x in xs]
+    gamma0 = sum(c * c for c in centered) / n
+    if not math.isfinite(gamma0) or gamma0 <= 0.0:
+        return None
+    lags = min(max_lag, n - 1)
+    lrv = gamma0
+    for lag in range(1, lags + 1):
+        weight = 1.0 - lag / (lags + 1)
+        cov = sum(centered[idx] * centered[idx - lag] for idx in range(lag, n)) / n
+        lrv += 2.0 * weight * cov
+    # Finite-sample adjustment n / (n - 1); guard against negative spectral density estimates.
+    adjusted = lrv * (n / (n - 1))
+    if not math.isfinite(adjusted) or adjusted <= 0.0:
+        return None
+    value = mean / math.sqrt(adjusted / n)
     return value if math.isfinite(value) else None
 
 
@@ -1998,7 +2120,8 @@ def _unsorted_series_evidence(
     series = _latest_price_rows(known)
     if series is None:
         return "conflicting_price_rows"
-    if not series["_close"].gt(0).all():
+    close_vals = series["_close"].to_numpy(dtype=float, na_value=np.nan)
+    if not (np.isfinite(close_vals) & (close_vals > 0.0)).all():
         return "invalid_price_rows"
     if len(series) < needed:
         return "insufficient_price_history"
@@ -2130,6 +2253,8 @@ def attach_fundamental_evidence(
     price_evidence: pd.DataFrame,
     fundamentals: pd.DataFrame,
     score_columns: Sequence[str] = ("quality_score", "value_score", "v3_score"),
+    *,
+    max_age_days: int | None = None,
 ) -> pd.DataFrame:
     """Attach supplied quality/value/v3 scores to each cutoff using only rows known by it.
 
@@ -2139,6 +2264,8 @@ def attach_fundamental_evidence(
     fundamental rankers report that date as insufficient.  Tied latest rows
     that disagree are a conflict: the instrument keeps NaN and is listed per
     cutoff in ``result.attrs["fundamental_conflicts"]``; agreeing ties collapse.
+    When a maximum age is supplied, each score expires using its own
+    ``<score>_as_of`` date when present, else the row's effective date.
     """
 
     score_columns = list(score_columns)
@@ -2156,23 +2283,34 @@ def attach_fundamental_evidence(
         funds["instrument_id"], funds["effective_at"], funds["known_at"], [cutoff for _, _, cutoff in groups]
     )
     conflicts: dict[str, list[str]] = {}
-    for position, (cutoff_text, group, _) in enumerate(groups):
+    compare_columns = score_columns + [
+        f"{column}_as_of" for column in score_columns
+        if max_age_days is not None and f"{column}_as_of" in funds
+    ]
+    for position, (cutoff_text, group, cutoff) in enumerate(groups):
         found = np.flatnonzero(last[:, position] >= 0)
         if not len(found):
             continue
         chosen: list[int] = []
         for code in found:  # sorted by instrument
             start, end = first[code, position], last[code, position]
-            tied = funds.iloc[rows[start:end + 1]][score_columns] if start < end else None
-            if tied is not None and len(tied.apply(pd.to_numeric, errors="coerce").drop_duplicates()) > 1:
+            tied = funds.iloc[rows[start:end + 1]][compare_columns] if start < end else None
+            if tied is not None:
+                tied = tied.assign(**{column: pd.to_numeric(tied[column], errors="coerce") for column in score_columns})
+            if tied is not None and len(tied.drop_duplicates()) > 1:
                 conflicts.setdefault(str(cutoff_text), []).append(str(names[code]))
                 continue
             chosen.append(rows[end])
         by_instrument = funds.iloc[chosen].set_index("instrument_id")
+        instrument_ids = group["instrument_id"].astype(str)
         for column in score_columns:
-            result.loc[group.index, column] = pd.to_numeric(
-                group["instrument_id"].astype(str).map(by_instrument[column]), errors="coerce"
-            )
+            values = pd.to_numeric(instrument_ids.map(by_instrument[column]), errors="coerce")
+            if max_age_days is not None:
+                date_column = f"{column}_as_of" if f"{column}_as_of" in by_instrument else "effective_at"
+                as_of = pd.to_datetime(instrument_ids.map(by_instrument[date_column]), errors="coerce", utc=True, format="mixed")
+                age = (cutoff.normalize() - as_of.dt.normalize()).dt.days
+                values = values.where(age.between(0, max_age_days))
+            result.loc[group.index, column] = values
     result.attrs["fundamental_conflicts"] = conflicts
     return result
 
@@ -2194,6 +2332,8 @@ def forward_comparator_frame(
     instrument_id: str,
     decision_times: Sequence[datetime | date | str],
     holding_period_sessions: int,
+    *,
+    price_multiplier: PriceMultiplier | None = None,
 ) -> pd.DataFrame:
     """Forward holding-period returns of one stored instrument (benchmark comparator)."""
 
@@ -2208,7 +2348,8 @@ def forward_comparator_frame(
             targets.append(sessions[position] if position < len(sessions) else None)
         own = prices["instrument_id"].astype(str).eq(str(instrument_id)).to_numpy()
         frame = with_price_stamps(prices.loc[own]).assign(_date=dates.to_numpy()[own])
-        for cutoff, (value, status) in zip(cutoffs, _forward_returns(frame, cutoffs, targets)):
+        returns = _forward_returns(frame, cutoffs, targets, price_multiplier=price_multiplier)
+        for cutoff, (value, status) in zip(cutoffs, returns):
             if value is not None and status.startswith("available"):
                 rows.append({"decision_date": cutoff.date().isoformat(), "net_return": float(value)})
     return pd.DataFrame(rows, columns=["decision_date", "net_return"])
@@ -2340,7 +2481,8 @@ def cutover_consumer_evidence(
 
 
 _REPORT_METRIC_KEYS = (
-    "status", "reason", "decision_count", "instrument_observation_count", "rank_ic_mean", "rank_ic_t",
+    "status", "reason", "decision_count", "rank_ic_count", "benchmark_decision_count", "cash_decision_count",
+    "instrument_observation_count", "rank_ic_mean", "rank_ic_t",
     "rank_ic_mde", "rank_ic_ci", "rank_ic_positive_fraction", "top_net_return_mean", "bottom_net_return_mean", "benchmark_net_mean",
     "cash_net_mean", "excess_vs_benchmark", "excess_vs_cash", "top_minus_bottom_mean", "top_minus_bottom_t",
     "top_minus_bottom_status", "investable_long_only",

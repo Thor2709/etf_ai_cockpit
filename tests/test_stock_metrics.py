@@ -69,6 +69,21 @@ def test_market_cap_ev_and_multiples_never_negative() -> None:
     assert sm.dividend_yield(1.2, 48.0).value == pytest.approx(0.025)
 
 
+def test_market_cap_and_enterprise_value_withhold_invalid_totals() -> None:
+    assert sm.market_cap(1e200, 1e200) is None
+    assert sm.market_cap(True, 5.0) is None
+    assert sm.market_cap(5.0, float("inf")) is None
+    assert sm.enterprise_value(1e308, 1e308, 0.0) is None
+    assert sm.enterprise_value(500.0, 200.0, True) is None
+    assert sm.enterprise_value(500.0, -100.0, None) == 400.0
+
+    large_cap = _evidence([_period(2025, shares_outstanding=1e200)], _market(1e200))
+    assert large_cap.metrics["market_cap"].status == sm.UNAVAILABLE
+    large_ev = _evidence([_period(2025, ib_debt=1e308)], _market(1e307))
+    assert large_ev.metrics["market_cap"].value == 1e308
+    assert large_ev.metrics["ev"].status == sm.UNAVAILABLE
+
+
 def test_cagr_percentile_median_and_currency() -> None:
     assert sm.cagr(100.0, 133.1, 3.0, key="g", label="g").value == pytest.approx(0.10)
     assert sm.cagr(-5.0, 20.0, 3.0, key="g", label="g").status == sm.NOT_MEANINGFUL

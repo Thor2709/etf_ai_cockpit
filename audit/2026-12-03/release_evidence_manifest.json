@@ -1,0 +1,386 @@
+{
+  "schema_version": "audit-release-evidence-manifest.v1",
+  "generated_utc": "2026-12-05T11:37:48+00:00",
+  "repository": "Thor2709/etf_ai_cockpit",
+  "branch": "audit/2026-12-03-hardening",
+  "baseline_commit": "47b99b321d8e4369aabc6b2bef082ccfa6dff090",
+  "baseline_tree": "6470b0399c3e5b508c429063d86797f8062696b9",
+  "evaluated_code_commit": "5de1f725a2416cb5f3084f3cce8d087a726a949c",
+  "evaluated_code_tree": "1ed3779b33a33b3155dc2c040d771867f4c30a25",
+  "verified_code_commit": "5de1f725a2416cb5f3084f3cce8d087a726a949c",
+  "verified_code_tree": "1ed3779b33a33b3155dc2c040d771867f4c30a25",
+  "audit_artifact_hash_basis": "Git index blob bytes",
+  "evidence_locator": "Codex worktree etf-audit-final-5de1f725/evidence",
+  "previous_evidence": {
+    "audit_commit": "19b80db5",
+    "code_commit": "38a7d9c1855f095a96290c71c71a052cf91b8fb7",
+    "code_tree": "c5c77653949da8bc7f1669c4c64bd960398a93db",
+    "applies_to": "3 December financial, performance, optional runtime and work2 evidence unless specifically rerun"
+  },
+  "safety_invariants": {
+    "execution_allowed": false,
+    "controls_paper_enabled": false,
+    "rank_authority": false,
+    "promotion_applied": false,
+    "work2_writes": 0,
+    "root_repo_modified": false
+  },
+  "signature_verification": {
+    "status": "unsigned_blocked",
+    "reason": "Local verification ran without a signing key. Protected release and intake evidence remain open."
+  },
+  "independent_review": {
+    "status": "pending",
+    "reason": "Self-review completed. A separate authorised human reviewer has not supplied a verdict."
+  },
+  "platform_and_profile_statuses": {
+    "windows_source_core": {
+      "status": "passed",
+      "python": "3.12.10",
+      "parallel": 11296,
+      "serial": 23,
+      "collected": 11319,
+      "outcomes": {
+        "passed": 11256,
+        "skipped": 61,
+        "xfailed": 2
+      }
+    },
+    "windows_packaged_local": {
+      "build": "passed",
+      "parity": "passed",
+      "smoke": "passed"
+    },
+    "windows_packaged_hosted": {
+      "status": "pending"
+    },
+    "linux_packaged_hosted": {
+      "status": "pending"
+    },
+    "certification": {
+      "status": "blocked"
+    }
+  },
+  "local_windows_gate_exit_code": 0,
+  "gate_command_outcomes": {
+    "pinned_environment": {
+      "status": "passed",
+      "exit_code": 0,
+      "reason": ""
+    },
+    "full_tests": {
+      "status": "passed",
+      "exit_code": 0,
+      "reason": ""
+    },
+    "package_build": {
+      "status": "passed",
+      "exit_code": 0,
+      "reason": ""
+    },
+    "package_artifacts": {
+      "status": "passed",
+      "exit_code": null,
+      "reason": ""
+    },
+    "source_package_parity": {
+      "status": "passed",
+      "exit_code": null,
+      "reason": ""
+    },
+    "package_smoke": {
+      "status": "passed",
+      "exit_code": 0,
+      "reason": ""
+    },
+    "performance_budgets": {
+      "status": "passed",
+      "exit_code": 0,
+      "reason": ""
+    },
+    "source_policy": {
+      "status": "passed",
+      "exit_code": 0,
+      "reason": ""
+    },
+    "bulk_cache": {
+      "status": "passed",
+      "exit_code": 0,
+      "reason": ""
+    },
+    "security_policy": {
+      "status": "passed",
+      "exit_code": 0,
+      "reason": ""
+    },
+    "privacy_backup": {
+      "status": "passed",
+      "exit_code": 0,
+      "reason": ""
+    },
+    "legal_terms": {
+      "status": "passed",
+      "exit_code": 0,
+      "reason": ""
+    },
+    "sbom": {
+      "status": "passed",
+      "exit_code": null,
+      "reason": ""
+    },
+    "signature": {
+      "status": "skipped",
+      "exit_code": null,
+      "reason": "no protected signing key supplied"
+    },
+    "mandatory_checks": {
+      "status": "passed",
+      "exit_code": null,
+      "reason": ""
+    }
+  },
+  "prior_failed_candidate": {
+    "code_commit": "999a3f323d59207e3c373e364101c300c7c5940b",
+    "parallel_failures": 25,
+    "superseded_by": "5de1f725a2416cb5f3084f3cce8d087a726a949c"
+  },
+  "external_test_artifacts": [
+    {
+      "path": "junit-parallel.xml",
+      "bytes": 1621399,
+      "sha256": "d8a1066270ef2876a60ae6829066dc09da1981a44efe08c61da42ab80a60450b"
+    },
+    {
+      "path": "junit-serial.xml",
+      "bytes": 3308,
+      "sha256": "a8ca4c301299cf94e021117908385a07ca4284fb7393d0742e2cecfc76c38cfc"
+    },
+    {
+      "path": "junit-full.xml",
+      "bytes": 1624657,
+      "sha256": "e55ae589454670d6f39dbbb2fec8fb45488244dc30189048c955ccda979d2438"
+    },
+    {
+      "path": "full_tests.log",
+      "bytes": 1192743,
+      "sha256": "f8ed2cc92dc42f88692c749db46c7af0999471debdf1491e2f7e1b25fb62f10e"
+    },
+    {
+      "path": "static-checks.json",
+      "bytes": 248,
+      "sha256": "564c86a5aa4b71a92448686312e9fe0da481c66e381a525e40adfcc1cb027dfb"
+    },
+    {
+      "path": "local-run.json",
+      "bytes": 249,
+      "sha256": "8bf1bee077daa7f3b21d8d81047f1cb3c9f46dfda6b3ef39a450dc8a57ad7d32"
+    },
+    {
+      "path": "release-manifest.final.json",
+      "bytes": 1228414,
+      "sha256": "889af3b0923d62ca17de211b83384c3b0859d91d99f243000d9d6eb2c8ac41b8"
+    },
+    {
+      "path": "source-manifest.json",
+      "bytes": 770114,
+      "sha256": "a56c5cdf2cbf204dd2272d69f9df041d7bf02ab433f8cb54b806e93497d2334c"
+    },
+    {
+      "path": "validation-classification.json",
+      "bytes": 11500,
+      "sha256": "56a73f9a1f9845e28357b9f07eb0b5e0fcaad05410f9f435432a589c46a6dc80"
+    },
+    {
+      "path": "package_build.log",
+      "bytes": 22776,
+      "sha256": "32529b3e1a1b2de092985534f53034f1f7f1df7eba90917a5a939f39f1feadd2"
+    },
+    {
+      "path": "package_smoke.log",
+      "bytes": 118,
+      "sha256": "376a77f2e0ff142835cb86138fcd564eb21af7bd5a16a4e6161e57d62faa5820"
+    },
+    {
+      "path": "pinned-environment.json",
+      "bytes": 7280,
+      "sha256": "dc774b3a3f93e009542500ef535fc004df19e121deb333e69947c0f962fd3ef6"
+    },
+    {
+      "path": "stable-certification/release-certification.json",
+      "bytes": 2654,
+      "sha256": "48e91c2471347b58ec9562f186e3aa0f9a1f3e0ca77307dd96d1a7f9d4612fc3"
+    },
+    {
+      "path": "artifact-manifest.json",
+      "bytes": 180148,
+      "sha256": "4adeecbc2d6b8eae8d1d475ed8152ea6dd04672e650a8a6ee5e7793dd427a6fb"
+    },
+    {
+      "path": "performance-strict/performance.json",
+      "bytes": 2179,
+      "sha256": "63af5bcd3bacbb5920412b9f5cff20d247fc7abfe64062de98c9f29cc4bfcc81"
+    },
+    {
+      "path": "supporting/rag-offline-rerun.csv",
+      "bytes": 5195,
+      "sha256": "25be76422ed0903051491fb37c31bb70cb900887b41e8004132958693f856a51"
+    },
+    {
+      "path": "supporting/route-release-readiness.json",
+      "bytes": 152,
+      "sha256": "eb3d2c2ecf5df763a32bdeb853aa31345f480a696d4c3d9fbad70dd3cfef0728"
+    },
+    {
+      "path": "supporting/route-roadmap.json",
+      "bytes": 132,
+      "sha256": "17174b7cc8de4c87a8bb3b40d08eb96ae37f8af391b299a2cc5c38dc5b8a137f"
+    },
+    {
+      "path": "supporting/route-screener.json",
+      "bytes": 134,
+      "sha256": "fb363b35ae2f7883fc44d43e32a987d0c58b3ebec6cda05254c8dbdf5720a720"
+    },
+    {
+      "path": "supporting/route-sectors.json",
+      "bytes": 132,
+      "sha256": "510738821a9743d15ed7c5513d6d567e437790687027e1148e842524a25b7668"
+    },
+    {
+      "path": "supporting/routes-shared-session.json",
+      "bytes": 5921,
+      "sha256": "a43430c5614083e6178fab5ee00d1fcc8e7760f8278650dd41025e65f363b03e"
+    },
+    {
+      "path": "supporting/wave2-junit.xml",
+      "bytes": 104449,
+      "sha256": "f3d878a617c8c72a50812a99960e22e26b033ae6c49c979e6eb50b861e30fbc6"
+    },
+    {
+      "path": "supporting/wave3-junit.xml",
+      "bytes": 41318,
+      "sha256": "c22cedc416cc8101bbc25f72867c35e9ac6a9294f4fec63d2ee3d09d047b4e8f"
+    },
+    {
+      "path": "supporting/wave3-oracles.log",
+      "bytes": 188,
+      "sha256": "b5eb8ead36865a72827a4aab3e89ecf9b1bb5e2e9c55d429343d11630c617276"
+    },
+    {
+      "path": "supporting/wave4-junit.xml",
+      "bytes": 21424,
+      "sha256": "f9851d90ee6c489d79c090cf39800da97574c08b410f6e8d6bde7e60548a59e1"
+    }
+  ],
+  "audit_artifacts": [
+    {
+      "path": "audit/2026-12-03/ai_runtime_report.md",
+      "bytes": 5096,
+      "sha256": "d31e09fdc0135a02fbb17ef2f68ddb6cc184c9d52288f1ce9352814064c5abfa"
+    },
+    {
+      "path": "audit/2026-12-03/audit_progress.md",
+      "bytes": 11305,
+      "sha256": "b6661e68056973b144fe0057629249b4fbceb3e948adc771015452fbca196b0b"
+    },
+    {
+      "path": "audit/2026-12-03/baseline.json",
+      "bytes": 1178,
+      "sha256": "a6dd6bf56e8fd50f4c80e52ee78814d9e0e2bd67fcbcb88fdec79acdc731af10"
+    },
+    {
+      "path": "audit/2026-12-03/bughunt_crosswalk.csv",
+      "bytes": 1046185,
+      "sha256": "88ef5e34ae165677fb99f83338055825f900fcae234494c0c9bd82016bbe587e"
+    },
+    {
+      "path": "audit/2026-12-03/certification_report.md",
+      "bytes": 15960,
+      "sha256": "aa201bcbfc6c7bc3b71b53fce9b08598b2484a2c490c2cb5473342c7090b5a5d"
+    },
+    {
+      "path": "audit/2026-12-03/defect_register.csv",
+      "bytes": 42389,
+      "sha256": "bd080f290a5a0c2f2f883fcca6a8dad091a3a1b0bea4432a4caa22e7e328527c"
+    },
+    {
+      "path": "audit/2026-12-03/environment.json",
+      "bytes": 5764,
+      "sha256": "2942671f3aa791bc3147f79ecf165e40b6b3540f24980822e65f49dc3dec3cf4"
+    },
+    {
+      "path": "audit/2026-12-03/final_audit_report.md",
+      "bytes": 13801,
+      "sha256": "27985027aacd7d7f638bbbc590b8f3763d23e0e9c211ed493caca27312dcea54"
+    },
+    {
+      "path": "audit/2026-12-03/financial_reconciliation.csv",
+      "bytes": 45063,
+      "sha256": "5b65877c8b7e090552710f7b59e4bae8a45513d3510821d7b976975cd56a6407"
+    },
+    {
+      "path": "audit/2026-12-03/paper_ledger_reconciliation.csv",
+      "bytes": 8621,
+      "sha256": "172e50e941910d93d53d3365c26960c4417c58c0f0fdf67f2f2128ae10583f54"
+    },
+    {
+      "path": "audit/2026-12-03/paper_readiness.json",
+      "bytes": 7282,
+      "sha256": "a31e539d735611fe49515128bdfaeffec5cf295f2704d0642b2c7028dd1ac4d4"
+    },
+    {
+      "path": "audit/2026-12-03/performance_report.json",
+      "bytes": 6782,
+      "sha256": "de59c3e9c95608ca6a38f08c4cdfdec7524ee1702cc388aeb4ed0d791b308ac4"
+    },
+    {
+      "path": "audit/2026-12-03/performance_samples.csv",
+      "bytes": 14773,
+      "sha256": "46a6299184d4ef4f4fcce97f95e4fefda67a650cbfee83915f3b5a93a2c0712e"
+    },
+    {
+      "path": "audit/2026-12-03/pit_leakage_report.md",
+      "bytes": 1119,
+      "sha256": "6dc902ca827f6c327936ea541bd444ea1abc32fcc9d8e3ea73dd0258be69bbc0"
+    },
+    {
+      "path": "audit/2026-12-03/rag_evaluation.csv",
+      "bytes": 5169,
+      "sha256": "c2bdd16ce2093d060a8d756e5ad8dc851f0d37a914d63d82965756df6af55db0"
+    },
+    {
+      "path": "audit/2026-12-03/rank_validation_report.md",
+      "bytes": 2338,
+      "sha256": "ec4f056291e28344f575979472b98d0f87696b19cf75b383ad2561d4233ecac7"
+    },
+    {
+      "path": "audit/2026-12-03/requirements_traceability.csv",
+      "bytes": 162087,
+      "sha256": "82054db76ba08be671545379f27c87276ead83a38e875fdda9d7066b4c9cbc1e"
+    },
+    {
+      "path": "audit/2026-12-03/resilience_report.md",
+      "bytes": 1110,
+      "sha256": "d0fc5132814101030a7be7cf6dc5529fa8be713b690f6441dfd4bfd627cb3ebf"
+    },
+    {
+      "path": "audit/2026-12-03/security_matrix.csv",
+      "bytes": 3045,
+      "sha256": "d34f5ee0b9bd1eca48ed20888ce150de6ed85a99205ffe4fd461fdea9e9b5488"
+    },
+    {
+      "path": "audit/2026-12-03/source_review_inventory.csv",
+      "bytes": 697603,
+      "sha256": "7b9ebb18ca6a54af3e3855ab5e823903d345582c1b8326fb9771169cc2856a0f"
+    },
+    {
+      "path": "audit/2026-12-03/test_inventory.csv",
+      "bytes": 3339899,
+      "sha256": "b7dfab11b459f7aad87c8af6a316f7b3f3b9f7aa3f482b6b21676644c7874018"
+    }
+  ],
+  "owner_release_decision_required": [
+    "Independent human review and authorised push/PR for the hosted packaged Windows and Linux gates.",
+    "Authentic zero-action convergence readback for ISSUE-0214 and the remaining paper readiness evidence.",
+    "Professional legal review and protected intake and release signatures."
+  ]
+}

@@ -135,7 +135,12 @@ def assess_drift(
     midpoint = max(1, len(values) // 2)
     earlier_mean = fmean(values[:midpoint])
     recent_mean = fmean(values[midpoint:])
-    score = abs(recent_mean - earlier_mean) / scale
+    # Divide by the spread within each half: a step change has no within-half spread, whatever its size.
+    within = math.sqrt(
+        (math.fsum((value - earlier_mean) ** 2 for value in values[:midpoint])
+         + math.fsum((value - recent_mean) ** 2 for value in values[midpoint:])) / len(values)
+    )
+    score = abs(recent_mean - earlier_mean) / max(within, 1e-6)
     if not math.isfinite(score):
         return DriftAssessment(model_id, "unavailable", None, "drift score is non-finite", None)
     if score < float(threshold):

@@ -21,6 +21,8 @@ from etf_cockpit.models.timesfm_adapter import _has_weight_files, _quantile_vol_
 
 
 QUANTILE_METHOD_TOTO_QUADRATURE_APPROX = "toto_daily_quadrature_approx"
+QUANTILE_METHOD_TOTO_STEP_SIMULATION = "toto_daily_step_simulation_v1"
+_TOTO_LEVELS = np.linspace(0.1, 0.9, 9)
 POINT_STATISTIC_TOTO = "median_sum_of_daily_medians"
 
 
@@ -430,22 +432,22 @@ def toto_quantiles_to_log_return_results(
                 )
             )
             continue
-        # Toto returns per-step marginal quantiles of daily log returns. Summing
-        # marginal q10/q90 assumes perfectly correlated days and inflates the
-        # band by ~sqrt(horizon). Aggregate the median additively and the
-        # lower/upper half-widths in quadrature (independent daily returns).
+        # Toto returns per-step marginal quantiles of daily log returns. The horizon return is the sum of
+        # the daily returns, so its quantiles come from summing independent seeded draws of each day's
+        # quantile function (linear between the deciles, linear tails); the median of a sum is not the
+        # sum of the medians.
         steps = target[:, :horizon]
-        q50 = float(np.sum(steps[4]))
-        lower = float(np.sqrt(np.sum(np.square(steps[4] - steps[0]))))
-        upper = float(np.sqrt(np.sum(np.square(steps[8] - steps[4]))))
-        q10 = q50 - lower
-        q90 = q50 + upper
-        # The same quadrature rule for the inner levels: q25/q75 are the midpoints of the per-step
-        # q20/q30 and q70/q80; the tails follow the shared normal rule from the aggregated q10/q90.
-        step_q25 = (steps[1] + steps[2]) / 2.0
-        step_q75 = (steps[6] + steps[7]) / 2.0
-        q25 = q50 - float(np.sqrt(np.sum(np.square(steps[4] - step_q25))))
-        q75 = q50 + float(np.sqrt(np.sum(np.square(step_q75 - steps[4]))))
+        if horizon == 1:  # one day: the daily deciles are the horizon quantiles (q25/q75 between q20/q30, q70/q80)
+            q10, q50, q90 = float(steps[0, 0]), float(steps[4, 0]), float(steps[8, 0])
+            q25, q75 = float(steps[1, 0] + steps[2, 0]) / 2.0, float(steps[6, 0] + steps[7, 0]) / 2.0
+        else:
+            uniform = np.random.default_rng(0).random((20_000, horizon))
+            draws = np.empty_like(uniform)
+            for day in range(horizon):
+                draws[:, day] = np.interp(uniform[:, day], _TOTO_LEVELS, steps[:, day])
+            draws = np.where(uniform < 0.1, steps[0] + (uniform - 0.1) * (steps[1] - steps[0]) / 0.1, draws)
+            draws = np.where(uniform > 0.9, steps[8] + (uniform - 0.9) * (steps[8] - steps[7]) / 0.1, draws)
+            q10, q25, q50, q75, q90 = (float(value) for value in np.quantile(draws.sum(axis=1), (0.1, 0.25, 0.5, 0.75, 0.9)))
         completed = complete_return_quantiles(q10, q50, q90, q25=q25, q75=q75)
         results.append(
             ForecastResult(
@@ -460,7 +462,7 @@ def toto_quantiles_to_log_return_results(
                 q10_return=q10,
                 q50_return=q50,
                 q90_return=q90,
-                **derived_quantile_columns(completed, QUANTILE_METHOD_TOTO_QUADRATURE_APPROX),
+                **derived_quantile_columns(completed, QUANTILE_METHOD_TOTO_STEP_SIMULATION),
                 point_statistic=POINT_STATISTIC_TOTO,
                 distribution_status="available",
                 coverage_ratio=coverage,

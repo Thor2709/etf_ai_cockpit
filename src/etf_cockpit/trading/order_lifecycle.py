@@ -108,14 +108,18 @@ ACCOUNTING_EVENT_TYPES = frozenset({"fill", "reconciled"})
 # Exchange-local time zones for known venues. Unmapped or unavailable zones fail closed.
 DEFAULT_VENUE_TIMEZONES: Mapping[str, str] = {
     "xetra": "Europe/Berlin",
+    "xetr": "Europe/Berlin",
     "euronext": "Europe/Paris",
     "euronext paris": "Europe/Paris",
     "borsa italiana": "Europe/Rome",
     "oslo børs": "Europe/Oslo",
     "ose": "Europe/Oslo",
+    "xosl": "Europe/Oslo",
     "lse": "Europe/London",
+    "xlon": "Europe/London",
     "us": "America/New_York",
     "nyse": "America/New_York",
+    "xnys": "America/New_York",
     "nasdaq": "America/New_York",
 }
 

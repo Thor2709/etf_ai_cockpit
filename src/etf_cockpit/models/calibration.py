@@ -681,8 +681,10 @@ def evaluate_forecast_calibration(forecasts: pd.DataFrame, prices: pd.DataFrame)
             rows.append(_pending_row(str(instrument_id), str(model_name), int(horizon_days), len(group), "pending_no_matured_forecasts"))
             continue
         eval_frame = pd.DataFrame(matured)
-        scale = _mase_scale(series, int(round(float(eval_frame["horizon_days"].median()))))
-        mase = float(eval_frame["absolute_error"].mean() / scale) if scale > 0 else None
+        # The naive-error scale uses only prices up to the first forecast origin, never later outcomes.
+        history = series.loc[series.index <= pd.Timestamp(group["forecast_date"].min())]
+        scale = _mase_scale(history, int(round(float(eval_frame["horizon_days"].median()))))
+        mase = float(eval_frame["absolute_error"].mean() / scale) if scale is not None and scale > 0 else None
         directional = float(eval_frame["direction_hit"].mean())
         interval_rows = eval_frame[eval_frame["has_interval"] > 0]
         coverage = float(interval_rows["covered"].mean()) if not interval_rows.empty else None
@@ -782,14 +784,14 @@ def calibration_grade(matured: int, mase: float | None, directional: float, cove
     return _calibration_score_and_label(matured, mase, directional, coverage)[1]
 
 
-def _mase_scale(series: pd.Series, horizon_days: int) -> float:
+def _mase_scale(series: pd.Series, horizon_days: int) -> float | None:
     clean = series.dropna().sort_index().astype(float)
     log_prices = np.log(clean.where(clean > 0))
     returns = log_prices.diff(max(1, int(horizon_days))).replace([np.inf, -np.inf], np.nan).dropna().abs()
     if returns.empty:
         returns = log_prices.diff().replace([np.inf, -np.inf], np.nan).dropna().abs()
     if returns.empty:
-        return 1.0
+        return None
     return max(float(returns.mean()), 1e-9)
 
 
@@ -1040,6 +1042,28 @@ def format_heuristic_probability(value: object) -> str:
     return "unavailable" if score is None or not 0.0 <= score <= 1.0 else f"heuristic score {score * 100:.0f}% (uncalibrated)"
 
 
+_CRPS_GRID = (np.arange(2000) + 0.5) / 2000
+
+
+def _quantile_crps(actual: np.ndarray, rows: pd.DataFrame, levels: list[tuple[float, str]]) -> np.ndarray:
+    """CRPS = 2 * integral of the pinball loss over probability, on a fine midpoint grid; exact for a uniform."""
+
+    taus = np.array([level for level, _ in levels], dtype=float)
+    values = rows.reindex(columns=[field for _, field in levels]).apply(pd.to_numeric, errors="coerce").to_numpy(dtype=float)
+    result = np.full(len(actual), np.nan)
+    for position, (outcome, row) in enumerate(zip(actual, values)):
+        keep = np.isfinite(row)
+        tau, quantile = taus[keep], row[keep]
+        if len(tau) < 2:
+            continue
+        curve = np.interp(_CRPS_GRID, tau, quantile)
+        low, high = _CRPS_GRID < tau[0], _CRPS_GRID > tau[-1]
+        curve[low] = quantile[0] + (_CRPS_GRID[low] - tau[0]) * (quantile[1] - quantile[0]) / (tau[1] - tau[0])
+        curve[high] = quantile[-1] + (_CRPS_GRID[high] - tau[-1]) * (quantile[-1] - quantile[-2]) / (tau[-1] - tau[-2])
+        result[position] = 2.0 * float(np.mean(_pinball(np.full(len(curve), outcome), curve, _CRPS_GRID)))
+    return result
+
+
 def _pinball(actual: np.ndarray, predicted: np.ndarray, level: float) -> np.ndarray:
     error = actual - predicted
     return np.maximum(level * error, (level - 1.0) * error)
@@ -1055,8 +1079,8 @@ def _date_clustered_mean(values: pd.Series, dates: pd.Series) -> tuple[float | N
 
 
 def horizon_calibration_scores(frame: pd.DataFrame, *, minimum_dates: int = MIN_EFFECTIVE_DATES) -> pd.DataFrame:
-    """Per-horizon pinball, approximate CRPS (twice the mean pinball over the available, unevenly spaced
-    levels 5/10/25/50/75/90/95; an approximation, not an exact CRPS), Brier, coverage and
+    """Per-horizon pinball, CRPS (of the quantile function interpolated linearly between the available,
+    unevenly spaced levels 5/10/25/50/75/90/95 and extended linearly to 0 and 1), Brier, coverage and
     sharpness of matured forecasts, with date-clustered standard errors.
 
     ``frame`` needs ``forecast_date``, ``horizon_days``, ``actual`` (realised log return) and the
@@ -1097,6 +1121,8 @@ def horizon_calibration_scores(frame: pd.DataFrame, *, minimum_dates: int = MIN_
             losses.append(pd.Series(_pinball(actual, predicted, level), index=valid_group.index))
         pinball_series = pd.concat(losses, axis=1).mean(axis=1, skipna=True) if losses else pd.Series(dtype=float)
         pinball, pinball_se = _date_clustered_mean(pinball_series, valid_group["forecast_date"])
+        crps_series = pd.Series(_quantile_crps(actual, valid_group, levels), index=valid_group.index)
+        crps, _ = _date_clustered_mean(crps_series, valid_group["forecast_date"])
         low = complete.loc[valid, "q10_return"]
         high = complete.loc[valid, "q90_return"]
         covered = ((complete.loc[valid, "actual"] >= low) & (complete.loc[valid, "actual"] <= high)).astype(float)
@@ -1118,7 +1144,7 @@ def horizon_calibration_scores(frame: pd.DataFrame, *, minimum_dates: int = MIN_
             "effective_dates": effective_dates,
             "pinball": pinball,
             "pinball_se": pinball_se,
-            "crps": None if pinball is None else 2.0 * pinball,
+            "crps": crps,
             "brier": brier,
             "brier_se": brier_se,
             "coverage_80": coverage,

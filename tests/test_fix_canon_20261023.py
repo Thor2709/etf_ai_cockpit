@@ -153,6 +153,32 @@ def test_distribution_action_normalization_and_disabled_forecast():
         assert action(**{field: float("nan")}) == "hold"
 
 
+@pytest.mark.parametrize("expected_return", (0.1, float("nan")))
+def test_zero_weight_forecast_does_not_change_signal_intent(expected_return: float) -> None:
+    action = preliminary_action(
+        load_config(),
+        score_distribution={
+            "attractiveness": 0.8,
+            "expected_return": expected_return,
+            "risk_implementation": 0.8,
+            "evidence_confidence": 0.8,
+            "coverage": 0.8,
+            "forecast_weight": 0.0,
+        },
+        confidence=0.9, current_weight=0.1, drift=0.0, hard_band=0.05, trend_200=1.0,
+    )
+    assert action == "add"
+
+
+@pytest.mark.parametrize("score", (float("inf"), float("-inf"), float("nan"), True))  # NEW-43
+def test_non_finite_legacy_score_has_no_signal_intent(score: float) -> None:
+    action = preliminary_action(
+        load_config(), total_score=score, confidence=0.9,
+        current_weight=0.1, drift=0.0, hard_band=0.05, trend_200=0.0,
+    )
+    assert action == "hold"
+
+
 def test_signal_result_preserves_blocked_intent_and_unavailable_status():
     signal = SignalResult(
         run_id="run", signal_date=date(2026, 10, 20), etf_id="X", action="buy",

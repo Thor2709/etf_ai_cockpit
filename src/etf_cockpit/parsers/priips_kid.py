@@ -8,6 +8,7 @@ rows visible for manual review.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 import re
 
@@ -96,13 +97,18 @@ def parse_priips_kid(path: Path, expected_isin: str | None = None) -> ParseResul
         document_date = None if date_match is None else f"{date_match.group(1)}-{date_match.group(2)}-{date_match.group(3)}"
     else:
         document_date = f"{date_match.group(3)}-{int(date_match.group(2)):02d}-{int(date_match.group(1)):02d}"
+    if document_date is not None:
+        try:
+            date.fromisoformat(document_date)
+        except ValueError:
+            document_date = None
     if sri_invalid:
         warnings.append(_warning("sri_invalid", "Summary risk indicator is not an integer from 1 to 7", text, pages, "risk indicator"))
     elif sri_match is None:
         warnings.append(_warning("sri_missing", "Summary risk indicator is unavailable", text, pages, "risk indicator"))
     if holding_match is None:
         warnings.append(_warning("holding_period_missing", "Recommended holding period is unavailable", text, pages, "holding period"))
-    if date_match is None:
+    if document_date is None:
         warnings.append(_warning("document_date_missing", "KID document date is unavailable", text, pages, "document"))
     if not _looks_english(text):
         warnings.append(_warning("unsupported_language", "KID language is not supported for deterministic extraction", text, pages, None))

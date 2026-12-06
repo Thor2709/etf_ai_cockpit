@@ -257,7 +257,7 @@ def buyback_accretion(book_value: float, intrinsic_value: float, count: float, q
         raise ValueError("valid pre-buyback book, value and counts are required")
     post_book_per_ec = (book - q * px) / (n - q)
     post_value_per_ec = (value - q * px) / (n - q)
-    return {"book_per_ec_before": book / n, "book_per_ec_after": post_book_per_ec, "book_accretion": post_book_per_ec - book / n, "intrinsic_per_ec_before": value / n, "intrinsic_per_ec_after": post_value_per_ec, "intrinsic_accretion": post_value_per_ec - value / n if px < value / n else 0.0, "intrinsic_accretion_eligible": px < value / n, "execution_allowed": False}
+    return {"book_per_ec_before": book / n, "book_per_ec_after": post_book_per_ec, "book_accretion": post_book_per_ec - book / n, "intrinsic_per_ec_before": value / n, "intrinsic_per_ec_after": post_value_per_ec, "intrinsic_accretion": post_value_per_ec - value / n, "intrinsic_accretion_eligible": px < value / n, "execution_allowed": False}
 
 
 def scenario_value(scenarios: Iterable[Mapping[str, object]] | None) -> dict[str, object]:
@@ -289,8 +289,11 @@ def price_implied_state_weight(price: float, reference_value: float, improvement
     return {"status": "resolved", "price_implied_weight": weight, "conditional_pricing_weight": True, "mis_specified": not 0 <= weight <= 1, "execution_allowed": False}
 
 
-def implementation_shortfall(*, reference_price: float, filled_quantity: float, fill_price: float, unfilled_quantity: float = 0.0, end_price: float | None = None, fees: float = 0.0) -> dict[str, object]:
-    """Require fill inputs and a finite end price for any unfilled quantity."""
+def implementation_shortfall(*, reference_price: float, filled_quantity: float, fill_price: float, unfilled_quantity: float = 0.0, end_price: float | None = None, fees: float = 0.0, side: str = "buy") -> dict[str, object]:
+    """Signed shortfall (positive is a cost) for a buy or sell; any unfilled quantity needs a finite end price."""
+
+    if side not in {"buy", "sell"}:
+        return {"status": "unavailable", "reason_code": "SIDE_INVALID"}
 
     reference, filled, fill, unfilled, end, fee = map(_num, (reference_price, filled_quantity, fill_price, unfilled_quantity, end_price, fees))
     if None in (reference, filled, fill, unfilled, fee) or reference <= 0 or filled < 0 or unfilled < 0:
@@ -300,8 +303,8 @@ def implementation_shortfall(*, reference_price: float, filled_quantity: float, 
         return {"status": "unavailable", "reason_code": "FILL_SIMULATION_MISSING"}
     if unfilled > 0 and end is None:
         return {"status": "unavailable", "reason_code": "END_PRICE_MISSING"}
-    opportunity = unfilled * max(0.0, end - reference) if unfilled > 0 else 0.0
-    implementation = filled * (fill - reference) + fee + opportunity
+    opportunity = unfilled * (end - reference) if unfilled > 0 else 0.0
+    implementation = (1.0 if side == "buy" else -1.0) * (filled * (fill - reference) + opportunity) + fee
     return {"status": "resolved", "shortfall": implementation, "shortfall_pct": implementation / (reference * total_quantity), "filled_quantity": filled, "unfilled_quantity": unfilled, "execution_allowed": False}
 
 
@@ -342,7 +345,7 @@ def executable_order(quantity: float, asks: Iterable[Mapping[str, object]] | Non
     qty, fee = _num(quantity), _num(fees)
     if qty is None or qty <= 0 or fee is None or fee < 0:
         raise ValueError("quantity and non-negative fees are required")
-    levels = tuple(asks or ())
+    levels = tuple(sorted(asks or (), key=lambda row: px if (px := _num(row.get("price"))) is not None and px > 0 else -math.inf))
     if levels:
         remaining, cost, filled = qty, 0.0, 0.0
         for row in levels:
@@ -496,7 +499,17 @@ def valuation(claim: ECClaimState | Mapping[str, object], *, price: float | None
         return {"status": "unavailable", "standalone": standalone, "reason_code": "VALUATION_ASSUMPTIONS_INVALID", "certified": False, "certification": certification, "execution_allowed": False}
     assumptions = normalise_valuation_assumptions(assumptions)
     if assumptions.get("assumption_errors"):
-        return {"status": "unavailable", "standalone": standalone, "reverse": {"status": "unavailable", "reason_code": "VALUATION_ASSUMPTIONS_INVALID"}, "reason_code": "VALUATION_ASSUMPTIONS_INVALID", "assumption_errors": assumptions["assumption_errors"], "certified": False, "certification": certification, "execution_allowed": False}
+        return {
+            "status": "unavailable",
+            "standalone": standalone,
+            "reverse": {"status": "unavailable", "reason_code": "VALUATION_ASSUMPTIONS_INVALID"},
+            "central_owner_value_per_ec": {"status": "unavailable", "reason_code": "VALUATION_ASSUMPTIONS_INVALID"},
+            "reason_code": "VALUATION_ASSUMPTIONS_INVALID",
+            "assumption_errors": assumptions["assumption_errors"],
+            "certified": False,
+            "certification": certification,
+            "execution_allowed": False,
+        }
     reverse = None
     if "price_to_book" in assumptions and "k" in assumptions and "g" in assumptions:
         reverse = reverse_valuation(float(assumptions["price_to_book"]), k=float(assumptions["k"]), g=float(assumptions["g"]))

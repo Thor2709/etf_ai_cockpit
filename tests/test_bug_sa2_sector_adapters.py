@@ -194,7 +194,7 @@ def test_bank_confidence_reflects_evidence_coverage():
 
 def _reit(**overrides):
     values = {
-        "net_income": 100.0, "depreciation_amortisation": 40.0, "property_sale_gains": 10.0,
+        "net_income": 100.0, "depreciation_amortisation": 40.0, "property_sale_gains": 10.0, "real_estate_impairment": 0.0,
         "maintenance_capex": 20.0, "recurring_adjustments": 5.0, "distributions": 92.0,
         "net_debt": 300.0, "ebitda": 150.0, "interest_expense": 30.0, "nav": 400.0,
     }

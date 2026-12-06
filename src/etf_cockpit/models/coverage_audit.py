@@ -321,10 +321,10 @@ def _observed_price_ids(prices: pd.DataFrame | None, as_of_date: str | None, min
     if "date" not in prices.columns:
         return set()
     values = pd.to_numeric(prices["adjusted_close"], errors="coerce")
-    dates = pd.to_datetime(prices["date"], errors="coerce")
+    dates = pd.to_datetime(prices["date"], errors="coerce", utc=True)  # naive dates are UTC session days
     valid = values.notna() & np.isfinite(values) & dates.notna()
     if as_of_date:
-        upper_bound = pd.to_datetime(as_of_date, errors="coerce")
+        upper_bound = pd.to_datetime(as_of_date, errors="coerce", utc=True)
         if pd.isna(upper_bound):
             return set()
         valid &= dates <= upper_bound

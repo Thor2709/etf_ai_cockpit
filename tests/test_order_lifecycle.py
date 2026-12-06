@@ -258,6 +258,22 @@ def test_illegal_transition_is_rejected_and_paper_shares_the_transition_table(tm
     assert PaperLedger.ORDER_TRANSITIONS is ALLOWED_TRANSITIONS
 
 
+@pytest.mark.parametrize(
+    ("venue", "hour", "expected"),
+    (
+        ("XETR", 23, date(2026, 10, 1)),
+        ("XOSL", 23, date(2026, 10, 1)),
+        ("XLON", 23, date(2026, 10, 1)),
+        ("XNYS", 1, date(2026, 9, 29)),
+        ("XETRA", 23, date(2026, 10, 1)),
+        ("unmapped", 23, None),
+    ),
+)
+def test_order_trade_date_uses_exchange_local_time(tmp_path: Path, venue: str, hour: int, expected: date | None) -> None:
+    lifecycle = _lifecycle(tmp_path / "orders.sqlite3")
+    assert lifecycle._trade_date(venue, datetime(2026, 9, 30, hour, 30, tzinfo=timezone.utc)) == expected
+
+
 def test_settlement_uses_configured_business_day_lag_and_unknown_fails_closed() -> None:
     settlement = SettlementConfig(settlement_lags={"XETRA": {"etf": 2}, "US": {"stock": 1}})
 

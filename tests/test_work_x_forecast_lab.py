@@ -29,7 +29,7 @@ def _forecasts() -> pd.DataFrame:
     rows = []
     for etf_id in ("AAA", "BBB"):
         for horizon in (1, 5):
-            for index, forecast_date in enumerate(DATES[:20]):
+            for index, forecast_date in enumerate(DATES[10:30]):  # pre-origin history sets the MASE scale
                 rows.append(
                     {
                         "run_id": "run-1", "model_name": "naive_drift", "etf_id": etf_id, "forecast_date": forecast_date,

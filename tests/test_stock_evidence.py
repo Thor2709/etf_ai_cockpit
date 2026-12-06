@@ -206,6 +206,34 @@ def test_peer_sentence_needs_enough_peers_like_the_metric_does() -> None:
     assert any("peer median" in line and "3 peers" in line for line in three)
 
 
+def test_roe_checks_closing_equity_currency_without_an_opening_balance() -> None:
+    closing = _period(2025, net_income_parent=100.0, equity_parent=500.0)
+    mixed = replace(closing, values={**closing.values, "__currency_equity_parent": "USD"})
+    roe = _evidence([mixed]).metrics["roe"]
+    assert roe.value is None and "currency_mismatch" in roe.reason
+    assert _evidence([closing]).metrics["roe"].value == pytest.approx(0.2)
+
+
+@pytest.mark.parametrize(("field", "state", "missing"), [
+    ("cash_sti", "conflicted", False),
+    ("cash_sti", "invalid", True),
+    ("cash", "conflicted", False),
+    ("lease_liabilities", "stale", False),
+    ("lease_liabilities", "conflicted", True),
+])
+def test_net_debt_withholds_explicitly_unusable_balance_fields(field, state, missing) -> None:
+    closing = _period(2025, cash=90.0)
+    values = dict(closing.values)
+    if field == "cash":
+        values.pop("cash_sti")
+    if missing:
+        values.pop(field)
+    blocked = replace(closing, values=values, value_status={field: state})
+    metrics = _evidence([_period(2024), blocked]).metrics
+    for name in ("net_debt", "net_debt_to_ebitda", "ev"):
+        assert metrics[name].value is None
+
+
 def test_mixed_currency_roic_growth_and_ev_are_unavailable_and_minority_is_required() -> None:
     periods = [_period(y) for y in (2021, 2022, 2023, 2024, 2025)]
     opening = periods[3]

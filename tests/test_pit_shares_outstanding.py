@@ -62,9 +62,11 @@ def test_sec_default_refresh_preserves_each_filing_and_end_of_day_gate(tmp_path,
     assert set(frame["period_end"]) == {"2025-12-31"}
     periods = store.periods_for("T", frame, ["sec_edgar"])
     assert sm.latest_reported_shares(periods, _time("2026-02-10T12:00:00")) is None
-    assert sm.latest_reported_shares(periods, _time("2026-02-10T23:59:59")).values["shares_outstanding"] == 1000.0
+    assert sm.latest_reported_shares(periods, _time("2026-02-10T23:59:59")) is None
+    assert sm.latest_reported_shares(periods, _time("2026-02-11T05:00:00")).values["shares_outstanding"] == 1000.0
     assert sm.latest_reported_shares(periods, _time("2026-03-31T23:59:59")).values["shares_outstanding"] == 1000.0
-    assert sm.latest_reported_shares(periods, _time("2026-04-01T23:59:59")).values["shares_outstanding"] == 1200.0
+    assert sm.latest_reported_shares(periods, _time("2026-04-01T23:59:59")).values["shares_outstanding"] == 1000.0
+    assert sm.latest_reported_shares(periods, _time("2026-04-02T04:00:00")).values["shares_outstanding"] == 1200.0
     assert sm.known_periods(periods, _time("2026-05-01")) == []  # counts cannot set statement currency
 
 
@@ -121,8 +123,8 @@ def test_latest_publication_wins_and_ambiguous_or_invalid_counts_fail_closed() -
         _sec_entry(float("inf"), "2026-05-01"),
     ]), source_ref="test")
     periods = _periods(list(reversed(rows)))
-    assert sm.latest_reported_shares(periods, _time("2026-03-02")).values["shares_outstanding"] == 1200.0
-    assert sm.latest_reported_shares(periods, _time("2026-04-02")) is None
+    assert sm.latest_reported_shares(periods, _time("2026-03-02T05:00:00")).values["shares_outstanding"] == 1200.0
+    assert sm.latest_reported_shares(periods, _time("2026-04-02T04:00:00")) is None
     assert sm.latest_reported_shares(periods, _time("2026-05-02")) is None
     # A mismatched availability timestamp cannot expose a fact at its earlier known_at.
     delayed = {**rows[0], "available_at": "2026-06-01"}
@@ -144,7 +146,7 @@ def test_stock_value_uses_reported_shares_at_each_decision_and_history_date() ->
     assert early.metrics["pe"].value == 5.0 and early.history_points == 2
     assert early.components["stock_value"].score_10 is not None
     assert "sec_dei" in early.metrics["market_cap"].source
-    late = build_stock_evidence("T", periods, _time("2026-04-02"), replace(market, price=60.0, price_date=date(2026, 4, 1)), None, config)
+    late = build_stock_evidence("T", periods, _time("2026-04-02T04:00:00"), replace(market, price=60.0, price_date=date(2026, 4, 1)), None, config)
     assert late.metrics["market_cap"].value == 720.0 and late.metrics["pe"].value == 7.2
     without_future = build_stock_evidence("T", periods[:-1], _time("2026-03-31T23:59:59"), market, None, config)
     assert early.metrics == without_future.metrics and early.components == without_future.components

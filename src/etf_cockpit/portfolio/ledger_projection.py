@@ -194,7 +194,7 @@ def replay_ledger(
 
     positions = tuple(
         PositionBalance(account_id, instrument_id, lot_id, quantity, lot_id is None)
-        for (account_id, instrument_id, lot_id), quantity in sorted(position_totals.items())
+        for (account_id, instrument_id, lot_id), quantity in sorted(position_totals.items(), key=lambda item: (item[0][0], item[0][1], item[0][2] is not None, item[0][2] or ""))
         if quantity != 0
     )
     cash = tuple(

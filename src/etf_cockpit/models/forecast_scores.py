@@ -753,7 +753,8 @@ def forecast_return_distributions(
             for row in probabilities
         )
         calibrated_probabilities = {
-            field: float(np.median([row[field] for row in probabilities])) if probabilities_complete else None
+            # The equal-weight mixture behind the quantiles: its event probability is the members' mean.
+            field: float(np.mean([row[field] for row in probabilities])) if probabilities_complete else None
             for field in ("probability_loss", "probability_beat_cash", "probability_beat_benchmark")
         }
         costs = cost_deductions_by_instrument.get(instrument_id) if cost_deductions_by_instrument is not None else None

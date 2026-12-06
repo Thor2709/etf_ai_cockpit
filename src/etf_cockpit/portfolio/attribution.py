@@ -99,7 +99,7 @@ def build_performance_attribution(
     if cashflow_evidence_status in {"invalid", "excluded_outside_window"}:
         money_weighted, money_status = None, "unavailable_invalid_or_outside_canonical_window"
     else:
-        money_weighted, money_status = _money_weighted_return(wealth, daily.index, bounded_cashflows)
+        money_weighted, money_status = _money_weighted_return(wealth, returns.attrs.get("opening_date"), bounded_cashflows, nav_denominator)
     decision_attribution = _decision_attribution(decisions, observed, portfolio_weights)
     warnings = _warnings(
         observed,
@@ -345,6 +345,7 @@ def _return_matrix(prices: pd.DataFrame | None) -> pd.DataFrame:
         conflicts.append(f"{instrument}@{pd.Timestamp(observed_date).date().isoformat()}")
     result = pivot.pct_change(fill_method=None).replace([np.inf, -np.inf], np.nan).iloc[1:]
     result.attrs["price_conflicts"] = conflicts
+    result.attrs["opening_date"] = pivot.index[0] if len(pivot.index) else None
     return result
 
 
@@ -741,7 +742,12 @@ def _benchmark_attribution(
     return pd.DataFrame(result_rows, columns=columns)
 
 
-def _money_weighted_return(wealth: pd.Series, dates: Iterable[object], cashflows: pd.DataFrame | None) -> tuple[float | None, str]:
+def _money_weighted_return(wealth: pd.Series, opening_date: object, cashflows: pd.DataFrame | None, opening_nav: float | None) -> tuple[float | None, str]:
+    """XIRR in money: the opening NAV paid in, each dated flow, then the closing NAV received.
+
+    ``wealth`` is the unitless growth index of the invested mix. The closing NAV grows the opening NAV, and each
+    flow from its own date, with that index; a flow dated before the first close grows over the whole window.
+    """
     if cashflows is None or cashflows.empty or wealth.empty or "amount" not in cashflows.columns:
         return None, "unavailable_without_external_cashflows"
     flow = cashflows.copy()
@@ -753,42 +759,34 @@ def _money_weighted_return(wealth: pd.Series, dates: Iterable[object], cashflows
     flow["amount"] = pd.to_numeric(flow["amount"], errors="coerce")
     if flow[["date", "amount"]].isna().any().any() or not np.isfinite(flow["amount"]).all():
         return None, "unavailable_without_valid_cashflows"
-    start = pd.Timestamp(next(iter(dates)))
-    end = pd.Timestamp(wealth.index[-1])
-    start = start.tz_localize("UTC") if start.tzinfo is None else start.tz_convert("UTC")
-    end = end.tz_localize("UTC") if end.tzinfo is None else end.tz_convert("UTC")
-    dated = [(start, 0.0)] + [(pd.Timestamp(row.date), -float(row.amount)) for row in flow.itertuples()] + [(end, float(wealth.iloc[-1]))]
-    dated = sorted(dated, key=lambda row: row[0])
-    rate = _xirr(dated)
+    if opening_nav is None or opening_date is None:
+        return None, "unavailable_without_opening_nav"
+
+    def utc(value: object) -> pd.Timestamp:
+        stamp = pd.Timestamp(value)
+        return stamp.tz_localize("UTC") if stamp.tzinfo is None else stamp.tz_convert("UTC")
+
+    growth = pd.Series(wealth.to_numpy(float), index=[utc(value) for value in wealth.index])
+    final = float(growth.iloc[-1])
+
+    def grown(amount: float, when: pd.Timestamp) -> float:
+        prior = growth.loc[growth.index <= when]
+        return amount * final / (float(prior.iloc[-1]) if not prior.empty else 1.0)
+
+    flows = [(utc(row.date), float(row.amount)) for row in flow.itertuples()]
+    closing = float(opening_nav) * final + sum(grown(amount, when) for when, amount in flows)
+    dated = [(utc(opening_date), -float(opening_nav))] + [(when, -amount) for when, amount in flows] + [(growth.index[-1], closing)]
+    rate = _xirr(sorted(dated, key=lambda row: row[0]))
     if rate is None:
         return None, "unavailable_no_xirr_root"
-    return rate, "available" if len(dated) >= 3 else "partial"
+    return rate, "available"
 
 
 def _xirr(cashflows: list[tuple[pd.Timestamp, float]]) -> float | None:
-    if not cashflows or not any(value < 0 for _, value in cashflows) or not any(value > 0 for _, value in cashflows):
-        return None
-    origin = cashflows[0][0]
+    """Delegate to the single canonical ACT/365F XIRR solver in portfolio.valuation."""
+    from etf_cockpit.portfolio.valuation import _xirr as canonical_xirr
 
-    def npv(rate: float) -> float:
-        return sum(value / (1.0 + rate) ** ((date - origin).days / 365.25) for date, value in cashflows)
-
-    tolerance = 1e-13 * max(sum(abs(value) for _, value in cashflows), 1e-300)
-    low, high = -0.9999, 10.0
-    while npv(low) * npv(high) > 0 and high < 1_000_000.0:
-        high = min(high * 2.0, 1_000_000.0)
-    if npv(low) * npv(high) > 0:
-        return None
-    for _ in range(100):
-        middle = (low + high) / 2.0
-        value = npv(middle)
-        if abs(value) < tolerance:
-            return float(middle)
-        if npv(low) * value <= 0:
-            high = middle
-        else:
-            low = middle
-    return float((low + high) / 2.0)
+    return canonical_xirr(cashflows)
 
 
 def _decision_attribution(decisions: pd.DataFrame | None, returns: pd.DataFrame, weights: pd.Series) -> pd.DataFrame:

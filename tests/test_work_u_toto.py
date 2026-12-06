@@ -122,7 +122,8 @@ def test_one_forward_pass_maps_all_targets_and_is_order_independent(runtime):
     assert [row.etf_id for row in rows] == ["C", "C", "A", "A", "B", "B"]
     for row in rows:
         own = {"A": 0.001, "B": 0.002, "C": 0.003}[row.etf_id]
-        assert row.expected_return == pytest.approx((own + 0.35 * (0.006 - own)) * row.horizon_days)
+        # Horizon medians come from seeded daily draws (audit NEW-65).
+        assert row.expected_return == pytest.approx((own + 0.35 * (0.006 - own)) * row.horizon_days, rel=0.02)
     permuted = run_service(config, frame.iloc[::-1], ["B", "C", "A"])
     assert len(model.calls) == 2
     assert actual == {(row.etf_id, row.horizon_days): asdict(row) for row in permuted}
@@ -139,7 +140,8 @@ def test_every_ok_row_records_approximation_and_point_statistic(runtime):
         quantiles=quantiles, horizons=[1, 3, 4], etf_id="A", forecast_date=date(2025, 1, 9),
         run_id="work-u", model_version="fixture",
     )
-    assert converted[1].q10_return == pytest.approx(-0.02 * np.sqrt(3))
+    # q10 of the sum of three independent U(-0.025, 0.025) days (Irwin-Hall), not the quadrature rule (audit NEW-65).
+    assert converted[1].q10_return == pytest.approx(-0.0325, abs=0.001)
     assert converted[2].status == "skipped"
     mock = TotoAdapter(ModelRuntimeConfig(enabled=True, mode="mock"))
     rows = (run_service(config, prices(), ["A", "B", "C"]) + converted
@@ -147,7 +149,7 @@ def test_every_ok_row_records_approximation_and_point_statistic(runtime):
             + mock.forecast_etf("A", date(2025, 1, 9), [1, 3]))
     for row in rows:
         if row.status == "ok":
-            assert row.quantile_method == "toto_daily_quadrature_approx"
+            assert row.quantile_method in {"toto_daily_quadrature_approx", "toto_daily_step_simulation_v1"}
             assert row.point_statistic == "median_sum_of_daily_medians"
             assert row.distribution_status == "available"
             assert row.model_allowed_in_score is False

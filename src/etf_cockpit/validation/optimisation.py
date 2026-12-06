@@ -614,8 +614,12 @@ def _parameter_importance(rows: Sequence[Mapping[str, object]]) -> dict[str, flo
             parameters = row.get("parameters", {})
             if key in parameters and row.get("score") is not None:
                 groups.setdefault(json.dumps(parameters[key], sort_keys=True, default=str), []).append(float(row["score"]))
-        group_spread = max((max(values) - min(values) for values in groups.values()), default=0.0)
-        result[key] = round(min(1.0, group_spread / spread), 6)
+        # Share of the score variance explained by this parameter (between-group over total sum of squares).
+        grouped = [value for values in groups.values() for value in values]
+        mean = sum(grouped) / len(grouped) if grouped else 0.0
+        total = sum((value - mean) ** 2 for value in grouped)
+        between = sum(len(values) * (sum(values) / len(values) - mean) ** 2 for values in groups.values())
+        result[key] = round(min(1.0, between / total), 6) if total > 0 else 0.0
     return dict(sorted(result.items()))
 
 

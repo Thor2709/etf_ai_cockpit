@@ -175,20 +175,61 @@ def test_every_enabled_stage_flag_still_leaves_live_submission_blocked(tmp_path:
     assert len(gate.unmet_dependencies) >= 4
 
 
-def test_emergency_shutdown_blocks_and_rollback_restores_previous_stage(tmp_path: Path) -> None:
+def test_emergency_shutdown_stays_latched_after_rollback(tmp_path: Path) -> None:
     controller = _automatic_controller(tmp_path)
-
     shutdown = controller.emergency_shutdown(reason="Synthetic emergency stop")
     assert shutdown.allowed is False
     assert controller.paper_order_gate().allowed is False
-    assert controller.status()["state"] == "emergency_shutdown"
 
     rollback = controller.rollback(reason="Synthetic rollback review")
+    assert not rollback.allowed
+    assert rollback.stage == "disabled"
+    assert controller.status()["state"] == "emergency_shutdown"
+    assert not controller.paper_order_gate().allowed
 
-    assert rollback.allowed is True
-    assert rollback.stage == "capped_automatic"
-    assert controller.status()["stage"] == "capped_automatic"
-    assert controller.audit_events()[-1]["event_type"] == "rollback"
+
+def test_explicit_reenable_restores_only_paper_stage(tmp_path: Path) -> None:
+    controller = _automatic_controller(tmp_path)
+    controller.emergency_shutdown(reason="Synthetic emergency stop")
+    assert not controller.reenable_paper(reason="Review complete", operator_enabled=False).allowed
+
+    restored = controller.reenable_paper(reason="Review complete", operator_enabled=True)
+    assert restored.allowed and restored.stage == "paper"
+    assert restored.execution_allowed is False
+    assert controller.status()["state"] == "paper_canary"
+    assert controller.audit_events()[-1]["event_type"] == "paper_reenabled"
+    assert not controller.evaluate_live_submission().allowed
+    assert not controller.reenable_paper(reason="Review complete", operator_enabled=True).allowed
+
+
+def test_reenable_rejects_a_new_shutdown_during_review(tmp_path: Path, monkeypatch) -> None:
+    controller = _automatic_controller(tmp_path)
+    controller.emergency_shutdown(reason="Initial stop")
+    writer = CanaryController(tmp_path, config=controller.config)
+    append = controller._append_event
+
+    def append_after_new_shutdown(*args, **kwargs):
+        writer.emergency_shutdown(reason="New stop")
+        return append(*args, **kwargs)
+
+    monkeypatch.setattr(controller, "_append_event", append_after_new_shutdown)
+    with pytest.raises(CanaryError, match="state changed"):
+        controller.reenable_paper(reason="Initial stop reviewed", operator_enabled=True)
+    assert not controller.paper_order_gate().allowed
+    assert controller.audit_events()[-1]["details"]["reason"] == "New stop"
+
+
+def test_legacy_rollback_after_shutdown_does_not_reenable_paper(tmp_path: Path) -> None:
+    controller = _automatic_controller(tmp_path)
+    controller.emergency_shutdown(reason="Synthetic emergency stop")
+    controller._append_event("rollback", {
+        "previous_stage": "disabled", "next_stage": "capped_automatic",
+        "reason": "Legacy rollback", "execution_allowed": False,
+    }, None)
+
+    reopened = CanaryController(tmp_path, config=controller.config)
+    assert reopened.status()["state"] == "emergency_shutdown"
+    assert not reopened.paper_order_gate().allowed
 
 
 def test_accepted_paper_order_records_verified_proposal_and_control_hashes(tmp_path: Path) -> None:

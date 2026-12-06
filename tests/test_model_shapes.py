@@ -170,7 +170,7 @@ def test_timesfm_level_forecast_converts_prices_to_log_returns() -> None:
     )
 
     assert result[0].status == "ok"
-    assert result[0].expected_return == pytest.approx(np.log(101.0 / 100.0))
+    assert result[0].expected_return == pytest.approx(np.log(103.0 / 100.0))  # the native median, as labelled (audit CALC-068)
     assert result[0].q10_return == pytest.approx(np.log(99.0 / 100.0))
     assert result[1].q90_return == pytest.approx(np.log(107.0 / 100.0))
     assert result[2].status == "skipped"
@@ -179,9 +179,7 @@ def test_timesfm_level_forecast_converts_prices_to_log_returns() -> None:
 
 def test_toto_quantiles_convert_daily_return_paths_to_horizon_returns() -> None:
     quantiles = np.zeros((9, 1, 1, 3))
-    quantiles[0, 0, 0, :] = -0.01
-    quantiles[4, 0, 0, :] = 0.02
-    quantiles[8, 0, 0, :] = 0.04
+    quantiles[:, 0, 0, :] = np.interp(np.linspace(0.1, 0.9, 9), [0.1, 0.5, 0.9], [-0.01, 0.02, 0.04])[:, None]
 
     result = toto_quantiles_to_log_return_results(
         quantiles=quantiles,
@@ -194,17 +192,16 @@ def test_toto_quantiles_convert_daily_return_paths_to_horizon_returns() -> None:
 
     assert result[0].status == "ok"
     assert result[0].expected_return == pytest.approx(0.02)
-    # Median adds per step; half-widths add in quadrature (independent days).
-    assert result[1].q10_return == pytest.approx(0.06 - 0.03 * 3**0.5)
-    assert result[1].q50_return == pytest.approx(0.06)
-    assert result[1].q90_return == pytest.approx(0.06 + 0.02 * 3**0.5)
+    # Three independent days: the median of the sum is near the sum of the daily means
+    # (3 x 0.016875 for this skewed step), not the sum of the daily medians (audit NEW-65).
+    assert result[1].q50_return == pytest.approx(3 * 0.016875, abs=0.002)
+    assert result[1].q10_return < result[1].q50_return < result[1].q90_return
     assert result[2].status == "skipped"
 
 
 def test_toto_horizon_band_scales_with_sqrt_horizon_not_linearly() -> None:
     quantiles = np.zeros((9, 1, 1, 60))
-    quantiles[0, 0, 0, :] = -0.0128
-    quantiles[8, 0, 0, :] = 0.0128
+    quantiles[:, 0, 0, :] = np.linspace(-0.0128, 0.0128, 9)[:, None]  # daily U(-0.016, 0.016)
 
     result = toto_quantiles_to_log_return_results(
         quantiles=quantiles,
@@ -217,4 +214,6 @@ def test_toto_horizon_band_scales_with_sqrt_horizon_not_linearly() -> None:
 
     one_day = result[0].q90_return - result[0].q10_return
     sixty_day = result[1].q90_return - result[1].q10_return
-    assert sixty_day == pytest.approx(one_day * 60**0.5)
+    assert one_day == pytest.approx(0.0256)
+    # The 60-day sum is near normal with sigma sqrt(60) x 0.032 / sqrt(12).
+    assert sixty_day == pytest.approx(2 * 1.2816 * 60**0.5 * 0.032 / 12**0.5, rel=0.03)

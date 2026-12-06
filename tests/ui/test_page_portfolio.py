@@ -37,6 +37,15 @@ def test_series_stats_and_concentration_are_descriptive_and_never_zero_filled() 
     assert [view.hhi_band(v) for v in (None, 0.1, 0.2, 0.4)] == [None, "low", "moderate", "high"]
 
 
+def test_performance_insight_withholds_stale_or_partial_return() -> None:
+    points = tuple(SimpleNamespace(value=value) for value in (100.0, 110.0, None))
+    for status in ("stale", "partial"):
+        series = SimpleNamespace(metric="twr_index", points=points, status=status, reason=None)
+        assert status in view.performance_insight(series, None, "1Y").lower()
+        assert "+10.0%" not in view.performance_insight(series, None, "1Y")
+    assert view.series_stats([100.0, None, 110.0]).range_return is None
+
+
 def test_window_return_ignores_prices_after_the_as_of_date() -> None:
     days = pd.bdate_range("2025-01-01", periods=400)
     prices = pd.DataFrame({"etf_id": "AAA", "date": days, "adjusted_close": np.linspace(100, 200, 400)})

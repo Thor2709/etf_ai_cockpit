@@ -408,10 +408,10 @@ def _calibration_inputs_h5(intervals: int, total: int, covered: int) -> tuple[pd
     step = math.log(1.01)
     prices = pd.DataFrame({"etf_id": "AAA", "date": dates, "adjusted_close": 100.0 * 1.01 ** np.arange(60)})
     rows = []
-    for index in range(total):
+    for index in range(total):  # origins from dates[10]: pre-origin history sets the MASE scale
         actual = 5 * step
         row = {
-            "model_name": "m", "etf_id": "AAA", "forecast_date": dates[index], "horizon_days": 5, "status": "ok", "model_allowed_in_score": True,
+            "model_name": "m", "etf_id": "AAA", "forecast_date": dates[index + 10], "horizon_days": 5, "status": "ok", "model_allowed_in_score": True,
             "expected_return": actual, "target_id": HORIZON_5, "q10_return": None, "q90_return": None,
         }
         if index < intervals:

@@ -610,6 +610,28 @@ def test_an_advantage_is_confirmed_only_when_the_clustered_interval_excludes_zer
     assert _uncertainty(None, None, _exec_config())["verdict"] == UNCONFIRMED_LABEL
 
 
+@pytest.mark.parametrize("total_loss_side", ("Strategy", "Benchmark"))
+def test_paper_interval_reports_total_loss_without_log_bands(total_loss_side: str) -> None:
+    from etf_cockpit.portfolio.paper_bots_report import _uncertainty
+
+    losing, flat = _excess_series([-1.0] + [0.0] * 9)
+    strategy, benchmark = (losing, flat) if total_loss_side == "Strategy" else (flat, losing)
+    result = _uncertainty(strategy, benchmark, _exec_config())
+    assert result["status"] == "unavailable"
+    assert result["months"] == 10
+    assert result["reason"].startswith(f"{total_loss_side} wealth is non-positive")
+    assert result["bands"] == []
+
+
+def test_paper_interval_preserves_near_total_loss() -> None:
+    from etf_cockpit.portfolio.paper_bots_report import _uncertainty
+
+    strategy, benchmark = _excess_series([-0.999] + [0.0] * 9)
+    result = _uncertainty(strategy, benchmark, _exec_config())
+    assert result["status"] == "available"
+    assert result["bands"][-1]["relative_wealth"] == pytest.approx(-0.999)
+
+
 def _history_with_columns(rows: list[dict]) -> list[dict]:
     result = []
     for row in rows:

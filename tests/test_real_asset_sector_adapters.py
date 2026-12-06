@@ -82,7 +82,7 @@ def _build(model: str, evidence, *, context=None, shocks=None):
 def test_reit_ffo_affo_capex_payout_leverage_and_stress_reconcile() -> None:
     evidence = tuple(_metric(name, "reit", value) for name, value in {
         "net_income": 100, "depreciation_amortisation": 40,
-        "property_sale_gains": 10, "ffo": 130, "maintenance_capex": 20,
+        "property_sale_gains": 10, "real_estate_impairment": 0, "ffo": 130, "maintenance_capex": 20,
         "expansion_capex": 70, "recurring_adjustments": 5, "affo": 115,
         "distributions": 92, "net_debt": 300, "ebitda": 150,
         "interest_expense": 30, "nav": 400,
@@ -191,6 +191,7 @@ def test_reit_derives_safe_ffo_affo_and_failed_reported_reconciliation_is_partia
         _metric("net_income", "reit", 100),
         _metric("depreciation_amortisation", "reit", 40),
         _metric("property_sale_gains", "reit", 10),
+        _metric("real_estate_impairment", "reit", 0),
         _metric("maintenance_capex", "reit", 20),
         _metric("recurring_adjustments", "reit", 5),
         _metric("nav", "reit", 400),
@@ -203,6 +204,7 @@ def test_reit_derives_safe_ffo_affo_and_failed_reported_reconciliation_is_partia
         _metric("net_income", "reit", 100),
         _metric("depreciation_amortisation", "reit", 40),
         _metric("property_sale_gains", "reit", 10),
+        _metric("real_estate_impairment", "reit", 0),
         _metric("ffo", "reit", 999),
         _metric("maintenance_capex", "reit", 20),
         _metric("recurring_adjustments", "reit", 5),

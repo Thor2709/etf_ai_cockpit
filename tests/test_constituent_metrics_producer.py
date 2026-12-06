@@ -54,12 +54,16 @@ def _run_import(root, prices: pd.DataFrame | None = None) -> pd.DataFrame:
     return load_constituent_metrics(root / "data" / "clean" / "constituent_metrics.parquet")
 
 
-def _prices(last_available: str = "2026-02-28T00:00:00+00:00") -> pd.DataFrame:
-    dates = pd.to_datetime(["2025-01-02", "2025-06-30", "2026-02-27"])
+def _prices(later_available: str | None = None) -> pd.DataFrame:
+    # every business day: a dividend year counts only when no stretch over 10 days lacks bars (CALC-008)
+    dates = pd.bdate_range("2025-01-02", "2026-02-27")
+    available = [(day + pd.Timedelta(days=1)).strftime("%Y-%m-%dT00:00:00+00:00") for day in dates]
+    if later_available is not None:  # the bars after 2025-06-30 were backfilled at this time
+        available = [later_available if day > pd.Timestamp("2025-06-30") else stamp for day, stamp in zip(dates, available)]
     return pd.DataFrame({
-        "etf_id": "AAA", "date": dates, "close": 20.0, "currency": "EUR",
-        "stock_splits": 0.0, "dividends": [0.0, 0.5, 0.5], "actions_evidenced": True,
-        "available_at": ["2025-01-03T00:00:00+00:00", "2025-07-01T00:00:00+00:00", last_available],
+        "etf_id": "AAA", "date": dates, "close": 20.0, "currency": "EUR", "stock_splits": 0.0,
+        "dividends": [0.5 if day in (pd.Timestamp("2025-06-30"), pd.Timestamp("2026-02-27")) else 0.0 for day in dates],
+        "actions_evidenced": True, "available_at": available,
     })
 
 
@@ -115,7 +119,7 @@ def test_look_through_loader_reads_the_constituent_metric_store(tmp_path, monkey
 
 
 def test_a_price_available_after_the_vintage_does_not_enter_it(tmp_path) -> None:
-    frame = _run_import(tmp_path, _prices(last_available="2026-03-02T00:00:00+00:00"))  # the Feb 27 bar was backfilled after LATE
+    frame = _run_import(tmp_path, _prices(later_available="2026-03-02T00:00:00+00:00"))  # the later bars were backfilled after LATE
     late = frame[(frame["instrument_id"] == "AAA") & (frame["known_at"] == LATE)].iloc[0]
     assert pd.isna(late["dividend_yield"])
 

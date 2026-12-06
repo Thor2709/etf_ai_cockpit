@@ -177,6 +177,7 @@ def build_performance_report(
     budget_ids = {budget.metric_id for budget in budgets}
     by_metric: dict[str, list[float]] = {}
     peaks: list[float] = []
+    invalid_timing_records = 0
     for record in records:
         metric_id = str(record.get("metric_id") or record.get("step") or "").strip().lower()
         action_id = str(record.get("action_id") or "").strip().lower()
@@ -184,14 +185,37 @@ def build_performance_report(
             metric_id = action_id
         if not metric_id or "duration_ms" not in record:
             continue
-        try:
-            by_metric.setdefault(metric_id, []).append(float(record["duration_ms"]))
-            if record.get("peak_memory_mb") is not None:
-                peaks.append(float(record["peak_memory_mb"]))
-        except (TypeError, ValueError):
+        raw_duration = record["duration_ms"]
+        if isinstance(raw_duration, bool):
+            invalid_timing_records += 1
             continue
+        try:
+            duration = float(raw_duration)
+        except (TypeError, ValueError):
+            invalid_timing_records += 1
+            continue
+        if not math.isfinite(duration) or duration < 0.0:
+            invalid_timing_records += 1
+            continue
+        by_metric.setdefault(metric_id, []).append(duration)
+        if record.get("peak_memory_mb") is not None:
+            raw_peak = record["peak_memory_mb"]
+            if isinstance(raw_peak, bool):
+                invalid_timing_records += 1
+                continue
+            try:
+                peak = float(raw_peak)
+            except (TypeError, ValueError):
+                invalid_timing_records += 1
+                continue
+            if not math.isfinite(peak) or peak < 0.0:
+                invalid_timing_records += 1
+                continue
+            peaks.append(peak)
     measurements: list[dict[str, object]] = []
     failures: list[str] = []
+    if invalid_timing_records > 0:
+        failures.append("invalid_timing_records")
     for budget in budgets:
         if budget.metric_id == "local_storage":
             values = [float(_storage_bytes(root))]
@@ -207,12 +231,26 @@ def build_performance_report(
         measurements.append(item)
         if result.status == "failed":
             failures.append(budget.metric_id)
+    unmeasured = sorted(str(item["metric_id"]) for item in measurements if item.get("status") == "unmeasured")
     storage_bytes = _storage_bytes(root)
+    has_non_storage_budgets = any(budget.metric_id != "local_storage" for budget in budgets)
+    if failures:
+        overall_status = "failed"
+        evidence_status = "fail"
+    elif unmeasured or (has_non_storage_budgets and len(records) == 0):
+        overall_status = "unmeasured"
+        evidence_status = "insufficient_evidence"
+    else:
+        overall_status = "passed"
+        evidence_status = "pass"
     return {
         "schema_version": PERFORMANCE_SCHEMA_VERSION,
         "policy_path": str(resolved_budgets_path.as_posix()),
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "status": "failed" if failures else "passed" if any(item.get("status") == "passed" for item in measurements) else "unmeasured",
+        "status": overall_status,
+        "evidence_status": evidence_status,
+        "unmeasured_metrics": unmeasured,
+        "invalid_timing_records": invalid_timing_records,
         "failures": sorted(set(failures)),
         "measurements": measurements,
         "timing_record_count": len(records),
@@ -226,7 +264,7 @@ def write_performance_report(report: dict[str, object], json_path: Path, markdow
     json_path.parent.mkdir(parents=True, exist_ok=True)
     markdown_path.parent.mkdir(parents=True, exist_ok=True)
     json_path.write_text(json.dumps(report, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8", newline="\n")
-    lines = ["# Performance budget report", "", f"- Schema: `{report['schema_version']}`", f"- Status: `{report['status']}`", f"- Timing records: `{report['timing_record_count']}`", f"- Local storage: `{report['storage_bytes']}` bytes", "", "| Metric | Status | Observed | Limit | Unit | Samples |", "|---|---|---:|---:|---|---:|"]
+    lines = ["# Performance budget report", "", f"- Schema: `{report['schema_version']}`", f"- Status: `{report['status']}`", f"- Evidence status: `{report.get('evidence_status', 'unknown')}`", f"- Timing records: `{report['timing_record_count']}`", f"- Local storage: `{report['storage_bytes']}` bytes", "", "| Metric | Status | Observed | Limit | Unit | Samples |", "|---|---|---:|---:|---|---:|"]
     for item in report["measurements"]:
         lines.append(f"| `{item['metric_id']}` | `{item['status']}` | {item.get('observed_max', '-')} | {item.get('limit', '-')} | {item.get('unit', '-')} | {item.get('sample_count', 0)} |")
     failure_lines = [f"- {failure}" for failure in report["failures"]]

@@ -112,6 +112,8 @@ def proposed_new_weight(
 ) -> float | None:
     if action not in {"buy", "add", "trim", "sell"}:
         return None
+    if not math.isfinite(target_vol) or target_vol <= 0:
+        return None
     if action == "sell":
         return 0.0
     if action in {"buy", "add"}:
@@ -710,8 +712,8 @@ def _lot_quantity(
                     quantity = current_quantity
     else:
         lot = float(constraints.lot_size)
-        if constraints.allow_fractional_lots and value < 0:
-            quantity = round(raw / lot) * lot
+        if constraints.allow_fractional_lots:
+            quantity = raw
         elif value > 0:
             # Buys round down so a proposal never overshoots its target.
             quantity = math.floor(raw / lot + 1e-10) * lot

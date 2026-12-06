@@ -58,7 +58,7 @@ def test_timesfm_probability_uses_row_quantiles_and_labels_median(model_name):
     assert 0 < row.heuristic_probability_positive < 1
     assert row.heuristic_probability_positive == pytest.approx(expected)
     no_quantiles = _row(model_name=model_name)
-    assert no_quantiles.status == "ok" and no_quantiles.point_statistic == "median"
+    assert no_quantiles.status == "ok" and no_quantiles.point_statistic == "log_of_mean_level"  # no native median (audit CALC-068)
     assert no_quantiles.prob_positive_return is None and no_quantiles.heuristic_probability_positive is None
     assert no_quantiles.distribution_status == "unavailable"
 

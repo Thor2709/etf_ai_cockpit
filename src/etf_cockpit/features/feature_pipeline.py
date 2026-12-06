@@ -302,9 +302,9 @@ def compute_features(prices: pd.DataFrame, benchmark_etf_id: str | None = None) 
         out["relative_strength_120d"] = _relative_strength(returns[120], out["date"], position, benchmark_prices, 120)
         # The benchmark measured against itself carries no information: unavailable, not neutral.
         out.loc[ids == benchmark_etf_id, ["relative_strength_60d", "relative_strength_120d"]] = float("nan")
-    else:
-        out["relative_strength_60d"] = out["return_60d_log"]
-        out["relative_strength_120d"] = out["momentum_120d"]
+    else:  # no comparator: relative strength is unavailable, never the own return relabelled
+        out["relative_strength_60d"] = float("nan")
+        out["relative_strength_120d"] = float("nan")
     return out.sort_values(["date", "etf_id"]).reset_index(drop=True)
 
 

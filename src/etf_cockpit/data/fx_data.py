@@ -988,30 +988,46 @@ class _CurrencyPairs:
 def _parse_currency_pairs(frame: pd.DataFrame) -> _CurrencyPairs:
     errors: list[str] = []
     warnings: list[str] = []
+    minor_codes = frozenset(MINOR_UNIT_MAJOR_CURRENCY)
+    has_minor_unit = False
     if "pair" in frame.columns:
-        pairs = frame["pair"].fillna("").astype(str).str.upper().str.strip()
+        raw_pairs = frame["pair"].fillna("").astype(str).str.strip()
         base_values = []
         quote_values = []
-        for value in pairs:
-            compact = re.sub(r"[^A-Z]", "", value)
-            if len(compact) != 6:
+        for raw in raw_pairs:
+            raw_letters = re.sub(r"[^A-Za-z]", "", raw)
+            if len(raw_letters) != 6:
                 base_values.append("")
                 quote_values.append("")
                 continue
-            base_values.append(compact[:3])
-            quote_values.append(compact[3:])
+            raw_b, raw_q = raw_letters[:3], raw_letters[3:]
+            if raw_b in minor_codes or raw_q in minor_codes:
+                has_minor_unit = True
+            base_values.append(raw_b.upper())
+            quote_values.append(raw_q.upper())
         base = pd.Series(base_values, index=frame.index)
         quote = pd.Series(quote_values, index=frame.index)
         for field, parsed in (("base_currency", base), ("quote_currency", quote)):
             if field not in frame.columns:
                 continue
-            explicit = frame[field].fillna("").astype(str).str.upper().str.strip()
+            raw_explicit = frame[field].fillna("").astype(str).str.strip()
+            if raw_explicit.isin(minor_codes).any():
+                has_minor_unit = True
+            explicit = raw_explicit.str.upper()
             if (explicit != parsed).any():
                 errors.append("FX rates contain contradictory pair and base/quote currency fields.")
                 break
     else:
-        base = frame["base_currency"].fillna("").astype(str).str.upper().str.strip()
-        quote = frame["quote_currency"].fillna("").astype(str).str.upper().str.strip()
+        raw_base = frame["base_currency"].fillna("").astype(str).str.strip()
+        raw_quote = frame["quote_currency"].fillna("").astype(str).str.strip()
+        if raw_base.isin(minor_codes).any() or raw_quote.isin(minor_codes).any():
+            has_minor_unit = True
+        base = raw_base.str.upper()
+        quote = raw_quote.str.upper()
+    if has_minor_unit:
+        errors.append(
+            "FX rates must use major ISO currency codes; minor-unit currencies (GBp/GBX/ILA/ZAc) cannot be silently uppercased without scaling."
+        )
     currency_pattern = re.compile(r"^[A-Z]{3}$")
     bad = ~base.map(lambda value: bool(currency_pattern.match(value))) | ~quote.map(lambda value: bool(currency_pattern.match(value)))
     if bad.any():

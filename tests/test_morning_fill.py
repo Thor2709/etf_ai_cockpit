@@ -149,6 +149,30 @@ def test_without_an_observation_known_at_the_fill_time_the_order_misses_for_good
     assert _by(_records(tmp_path), "B1", "BBB", "filled")
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+def test_conflicting_latest_open_observations_cannot_fill_an_order(monkeypatch, tmp_path, reverse) -> None:
+    _ready(monkeypatch, tmp_path)
+    rows = _observations()
+    original = _observation("AAA", FILL_DAY)
+    unchanged = _observation("BBB", FILL_DAY)
+    extras = pd.DataFrame([
+        {**original, "open": 120.0},
+        {**original, "known_at": (JOB_AT - timedelta(minutes=1)).isoformat()},
+        {**original, "open": 100.0, "known_at": (JOB_AT + timedelta(hours=3)).isoformat()},
+        unchanged,
+    ])
+    rows = pd.concat([rows, extras], ignore_index=True)
+    _execute(tmp_path, _observed_book(rows.iloc[::-1] if reverse else rows))
+    records = _records(tmp_path)
+    assert [(row["status"], row["reason"]) for row in _by(records, "B1", "AAA")] == [
+        ("missed", "price_not_known_at_fill_time"),
+    ]
+    assert _by(records, "B1", "BBB", "filled")
+
+    conflicting_currency = pd.DataFrame([unchanged, {**unchanged, "currency": "USD"}])
+    assert _observed_book(conflicting_currency).observed_open("BBB", FILL_DAY, known_by=JOB_AT) is None
+
+
 def test_a_split_observed_on_the_fill_session_is_a_per_order_miss(monkeypatch, tmp_path: Path) -> None:
     _ready(monkeypatch, tmp_path)
     _execute(tmp_path, _observed_book(_observations(overrides={("AAA", FILL_DAY): {"stock_splits": 2.0}})))

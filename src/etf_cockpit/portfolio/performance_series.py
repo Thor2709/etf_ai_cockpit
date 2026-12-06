@@ -23,6 +23,7 @@ from etf_cockpit.portfolio.valuation import (
     SNAPSHOT_COLUMNS,
     calculate_money_weighted_return,
     civil_dates,
+    DEFAULT_PERFORMANCE_CALENDAR,
     expected_session_dates,
     link_time_weighted_return,
 )
@@ -126,6 +127,7 @@ def build_portfolio_performance_series(
     fx_rates: pd.DataFrame | None = None,
     benchmark_snapshots: pd.DataFrame | None = None,
     benchmark_reference: Mapping[str, object] | None = None,
+    calendar: str | None = None,
 ) -> PerformanceSeries:
     """Build a view without modifying saved snapshots or reimplementing returns.
 
@@ -193,6 +195,7 @@ def build_portfolio_performance_series(
     if snapshots.columns.duplicated().any() or not set(SNAPSHOT_COLUMNS).issubset(snapshots.columns):
         return _unavailable(selected_metric, selected_currency, selected_range, selected_aggregation, "Saved daily portfolio valuation snapshot fields are incomplete.")
 
+    selected_calendar = calendar or (snapshots.attrs.get("calendar") if snapshots is not None else None) or DEFAULT_PERFORMANCE_CALENDAR
     normalized, reason = _normalise_snapshots(snapshots)
     if normalized is None:
         return _unavailable(selected_metric, selected_currency, selected_range, selected_aggregation, reason or "Saved valuation dates are invalid.")
@@ -223,13 +226,13 @@ def build_portfolio_performance_series(
     converted_history = _convert_snapshots(normalized, rates)
     anchor_converted = converted_history.loc[anchor.index].reset_index(drop=True)
     converted = converted_history.loc[range_mask].reset_index(drop=True)
-    periods = _periods(range_start, range_end, selected_aggregation, selected["date"])
+    periods = _periods(range_start, range_end, selected_aggregation, selected["date"], calendar=selected_calendar)
     points: list[PerformancePoint] = []
     daily_drawdowns: dict[int, tuple[float | None, str | None]] = {}
     if selected_metric == "drawdown":
         twr_peak: float | None = None
         for position, row_index in enumerate(converted.index):
-            index_value, index_reason = _cumulative_twr_index(converted.iloc[: position + 1])
+            index_value, index_reason = _cumulative_twr_index(converted.iloc[: position + 1], calendar=selected_calendar)
             if index_value is None:
                 daily_drawdowns[row_index] = (None, index_reason)
                 continue
@@ -271,7 +274,7 @@ def build_portfolio_performance_series(
         if previous_source is not None and selected_metric in {"twr_return", "investment_pnl", "fx", "mwr_return"}:
             lineage_rows = pd.concat([previous_source, lineage_rows])
         source_identity = _source_identity(lineage_rows, rates)
-        partial_reasons = _quality_reasons(period_rows, period_start, period_end, range_start, range_end)
+        partial_reasons = _quality_reasons(period_rows, period_start, period_end, range_start, range_end, calendar=selected_calendar)
         if period_rows.empty:
             missing_reason = "; ".join(partial_reasons) or "No saved valuation snapshot exists in this period."
             points.append(
@@ -289,7 +292,7 @@ def build_portfolio_performance_series(
             continue
 
         index_value, index_reason = _cumulative_twr_index(
-            converted.loc[converted["date"].le(pd.Timestamp(period_end))]
+            converted.loc[converted["date"].le(pd.Timestamp(period_end))], calendar=selected_calendar
         )
         if selected_metric == "twr_index":
             point_value, metric_reason = index_value, index_reason
@@ -310,6 +313,7 @@ def build_portfolio_performance_series(
                 selected_aggregation,
                 previous_source,
                 previous_session,
+                calendar=selected_calendar,
             )
         reason_parts = list(partial_reasons)
         if metric_reason:
@@ -447,10 +451,12 @@ def _periods(
     end: date,
     aggregation: str,
     dates: pd.Series,
+    *,
+    calendar: str,
 ) -> list[tuple[date, date]]:
     if aggregation == "day":
         present = {value.date() for value in dates}
-        sessions = {value.date() for value in expected_session_dates(start, end)}
+        sessions = {value.date() for value in expected_session_dates(start, end, calendar)}
         return [
             (value.date(), value.date())
             for value in pd.date_range(start, end, freq="D")
@@ -559,6 +565,8 @@ def _metric_value(
     aggregation: str,
     prior_rows: pd.DataFrame | None = None,
     previous_session: pd.DataFrame | None = None,
+    *,
+    calendar: str,
 ) -> tuple[float | None, str | None]:
     dates = [value.date() for value in period_rows["date"]]
     for day in dates:
@@ -577,7 +585,7 @@ def _metric_value(
         # The saved daily return spans back to the previous saved row; it is one day only when no exchange session lies between.
         if previous_session is None or previous_session.empty:
             return None, "A prior saved valuation is required for the daily flow-adjusted return."
-        gap = expected_session_dates(previous_session.iloc[-1]["date"], period_rows.iloc[-1]["date"]).difference(
+        gap = expected_session_dates(previous_session.iloc[-1]["date"], period_rows.iloc[-1]["date"], calendar).difference(
             pd.DatetimeIndex([previous_session.iloc[-1]["date"], period_rows.iloc[-1]["date"]])
         )
         if not gap.empty:
@@ -587,13 +595,13 @@ def _metric_value(
             return None, "The saved daily flow-adjusted return is below -100% and invalid."
         return (daily_return, None) if daily_return is not None else (None, "The saved daily flow-adjusted return is unavailable.")
     if metric == "twr_return":
-        result = _canonical_twr(converted_period)
+        result = _canonical_twr(converted_period, calendar=calendar)
         return _return_value(result)
     if metric == "mwr_return":
         result = _canonical_mwr(converted_period)
         return _return_value(result)
     if metric == "twr_index":
-        result = _canonical_twr(converted_period)
+        result = _canonical_twr(converted_period, calendar=calendar)
         value, reason = _return_value(result)
         if value is None:
             return None, reason
@@ -604,7 +612,7 @@ def _metric_value(
         if aggregation == "day":
             if previous_session is None or previous_session.empty:
                 return None, "A prior saved valuation is required for daily investment P&L."
-            gap = expected_session_dates(previous_session.iloc[-1]["date"], period_rows.iloc[-1]["date"]).difference(
+            gap = expected_session_dates(previous_session.iloc[-1]["date"], period_rows.iloc[-1]["date"], calendar).difference(
                 pd.DatetimeIndex([previous_session.iloc[-1]["date"], period_rows.iloc[-1]["date"]])
             )
             if not gap.empty:
@@ -612,7 +620,7 @@ def _metric_value(
             daily_pnl = _finite(converted_period.iloc[-1]["investment_pnl"])
             return (daily_pnl, None) if daily_pnl is not None else (None, "The saved daily investment P&L is unavailable.")
         anchored_rows = period_rows if prior_rows is None else pd.concat([prior_rows, period_rows])
-        if not _complete_period(anchored_rows):
+        if not _complete_period(anchored_rows, calendar=calendar):
             return None, "Missing valuations or flows prevent period investment P&L aggregation."
         return _sum_field(converted_period.iloc[1:], "investment_pnl", "Period investment P&L requires at least two complete snapshots.")
     if metric == "net_contributions":
@@ -643,14 +651,14 @@ def _metric_value(
     if metric == "fx":
         if prior_rows is None:
             return None, "A prior saved valuation is required for FX attribution."
-        return _fx_total(pd.concat([prior_rows, period_rows]), rates)
+        return _fx_total(pd.concat([prior_rows, period_rows]), rates, calendar=calendar)
     return None, "The selected metric is unavailable in saved daily snapshots."
 
 
-def _canonical_twr(snapshots: pd.DataFrame) -> dict[str, object]:
+def _canonical_twr(snapshots: pd.DataFrame, *, calendar: str) -> dict[str, object]:
     if len(snapshots) < 2:
         return {"status": "unavailable", "value": None, "reason": "At least two complete daily snapshots are required."}
-    return link_time_weighted_return(snapshots, start=snapshots.iloc[0]["date"], end=snapshots.iloc[-1]["date"], calendar=snapshots.attrs.get("calendar", "XNYS"))
+    return link_time_weighted_return(snapshots, start=snapshots.iloc[0]["date"], end=snapshots.iloc[-1]["date"], calendar=calendar)
 
 
 def _canonical_mwr(snapshots: pd.DataFrame) -> dict[str, object]:
@@ -667,6 +675,8 @@ def _return_value(result: dict[str, object]) -> tuple[float | None, str | None]:
 
 def _cumulative_twr_index(
     converted: pd.DataFrame,
+    *,
+    calendar: str,
 ) -> tuple[float | None, str | None]:
     if converted.empty:
         return None, "No saved valuation snapshot exists in this period."
@@ -675,7 +685,7 @@ def _cumulative_twr_index(
         if first["valuation_status"] == "available" and first["flow_status"] == "available" and _finite(first["total_value"]) is not None:
             return 100.0, None
         return None, "The TWR index baseline valuation is unavailable."
-    result = _canonical_twr(converted)
+    result = _canonical_twr(converted, calendar=calendar)
     value, reason = _return_value(result)
     if value is None:
         return None, reason
@@ -685,11 +695,13 @@ def _cumulative_twr_index(
 def _fx_total(
     period_rows: pd.DataFrame,
     rates: dict[date, tuple[float | None, str | None, str | None]],
+    *,
+    calendar: str,
 ) -> tuple[float | None, str | None]:
     """Attribute FX as prior EUR value times the change in the dated FX rate."""
     if len(period_rows) < 2:
         return None, "Period FX effect requires at least two complete snapshots."
-    if not _complete_period(period_rows):
+    if not _complete_period(period_rows, calendar=calendar):
         return None, "Missing valuations or flows prevent FX attribution across the period."
     total = 0.0
     for index in range(1, len(period_rows)):
@@ -715,11 +727,11 @@ def _sum_field(frame: pd.DataFrame, column: str, missing_reason: str) -> tuple[f
     return float(values.sum()), None
 
 
-def _complete_period(rows: pd.DataFrame) -> bool:
+def _complete_period(rows: pd.DataFrame, *, calendar: str) -> bool:
     if len(rows) < 2 or not rows["valuation_status"].eq("available").all() or not rows["flow_status"].eq("available").all():
         return False
     observed = pd.DatetimeIndex(rows["date"])
-    return expected_session_dates(observed[0], observed[-1]).difference(observed).empty
+    return expected_session_dates(observed[0], observed[-1], calendar).difference(observed).empty
 
 
 def _quality_reasons(
@@ -728,12 +740,14 @@ def _quality_reasons(
     period_end: date,
     range_start: date,
     range_end: date,
+    *,
+    calendar: str,
 ) -> list[str]:
     """Use the canonical return contract's exchange-session coverage rule; never fill gaps."""
     reasons: list[str] = []
     expected_start = max(period_start, range_start)
     expected_end = min(period_end, range_end)
-    expected = expected_session_dates(expected_start, expected_end)
+    expected = expected_session_dates(expected_start, expected_end, calendar)
     observed = pd.DatetimeIndex(rows["date"]) if not rows.empty else pd.DatetimeIndex([])
     missing = expected.difference(observed)
     if not missing.empty:

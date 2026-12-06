@@ -26,6 +26,11 @@ def _thresholds() -> gate.ReadinessThresholds:
     return replace(gate.load_thresholds(), min_scoreable_stocks=3, min_scoreable_etfs=2)
 
 
+def _stamped_prices(prices: pd.DataFrame) -> pd.DataFrame:
+    close = prices["date"].map(lambda day: f"{day}T23:59:59Z")
+    return prices.assign(known_at=close, available_at=close)
+
+
 def _inputs() -> gate.ReadinessInputs:
     """A complete, passing store: every instrument priced, listed, scored with every weighted family and per-gate results."""
 
@@ -53,7 +58,7 @@ def _inputs() -> gate.ReadinessInputs:
     fx = pd.DataFrame(
         {"as_of_date": DAYS, "base_currency": "USD", "quote_currency": "EUR", "rate": 0.9, "source": "yfinance", "ingested_at": "2023-12-29T00:00:00+00:00"}
     )
-    return gate.ReadinessInputs(history, eligibility, prices, fx, listed_since(ids))
+    return gate.ReadinessInputs(history, eligibility, _stamped_prices(prices), fx, listed_since(ids))
 
 
 def _evaluate(inputs: gate.ReadinessInputs, thresholds: gate.ReadinessThresholds | None = None) -> gate.ReadinessReport:
@@ -109,6 +114,44 @@ def test_prices_and_fx_must_cover_admitted_instruments() -> None:
     inputs = _inputs()
     inputs.fx = inputs.fx.loc[inputs.fx["as_of_date"] > DAYS[20]]  # no quote on or before the early dates
     assert "fx" in _failed(_evaluate(inputs))
+
+
+def test_price_readiness_requires_visible_captured_bars() -> None:
+    inputs = _inputs()
+    on_first_day = inputs.prices["date"].eq(START)
+    late = f"{DAYS[1]}T00:00:00Z"
+    inputs.prices.loc[on_first_day & inputs.prices["etf_id"].eq("STK1"), "known_at"] = late
+    inputs.prices.loc[on_first_day & inputs.prices["etf_id"].eq("STK2"), "available_at"] = late
+    inputs.prices.loc[on_first_day & inputs.prices["etf_id"].eq("ETF1"), "known_at"] = f"{START}T18:00:00"
+    inputs.prices.loc[on_first_day & inputs.prices["etf_id"].eq("VWCE"), "available_at"] = None
+    inputs.prices["pit_basis"] = ""
+    inputs.prices.loc[on_first_day & inputs.prices["etf_id"].eq("STK3"), "pit_basis"] = "reconstructed"
+
+    report = _evaluate(inputs)
+    assert report.dates[0].checks["prices"].gaps["no_recent_price"] == ("ETF1", "STK1", "STK2", "STK3", "VWCE")
+    assert report.dates[1].checks["prices"].passed
+    assert not report.interval["benchmark_sessions"].passed
+    assert not report.interval["decision_dates"].passed
+
+    replay = _evaluate(replace(inputs, reconstructed_prices=True))
+    assert replay.passed
+    assert "Price coverage uses reconstructed historical availability." in replay.caveats
+    assert replay.execution_allowed is False
+
+
+def test_forward_price_readiness_uses_recorded_completion_cutoff() -> None:
+    inputs = _inputs()
+    rows = inputs.prices["date"].eq(START)
+    completed = f"{DAYS[1]}T01:00:00Z"
+    inputs.prices.loc[rows, "known_at"] = completed
+    inputs.history.loc[inputs.history["as_of_date"].eq(START.isoformat()), "provenance"] = "forward_nightly"
+    inputs.history["created_at"] = completed
+    report = gate.evaluate_readiness(inputs, START, START, _thresholds(), every=1)
+    assert report.passed
+
+    inputs.prices.loc[rows & inputs.prices["etf_id"].eq("STK1"), "known_at"] = f"{DAYS[1]}T01:00:01Z"
+    report = gate.evaluate_readiness(inputs, START, START, _thresholds(), every=1)
+    assert report.dates[0].checks["prices"].gaps["no_recent_price"] == ("STK1",)
 
 
 def test_complete_store_passes_and_missing_inputs_fail_closed(tmp_path: Path) -> None:
@@ -192,6 +235,7 @@ def test_rv_sg_3_missing_benchmark_row_cannot_remove_a_scheduled_decision_date()
     inputs.prices = pd.DataFrame(
         [{"etf_id": key, "date": day, "adjusted_close": 100.0, "close": 100.0, "currency": "USD" if key == "STK3" else "EUR", "source": "yfinance"} for key in keys for day in days]
     )
+    inputs.prices = _stamped_prices(inputs.prices)
     inputs.prices = inputs.prices.loc[~(inputs.prices["etf_id"].eq("VWCE") & inputs.prices["date"].eq(days[5]))]  # 1 of 201 benchmark rows
     inputs.history = inputs.history.loc[inputs.history["as_of_date"].ne(days[5].isoformat())]
     inputs.fx = pd.DataFrame({"as_of_date": days, "base_currency": "USD", "quote_currency": "EUR", "rate": 0.9, "source": "yfinance", "ingested_at": "2022-12-29T00:00:00+00:00"})
@@ -225,3 +269,32 @@ def test_rv_sg_5_universe_counts_distinct_instruments_and_finite_scores() -> Non
     inputs = _inputs()
     inputs.history.loc[inputs.history["instrument_id"].eq("STK2"), "final_combined_score_10"] = float("inf")
     assert _evaluate(inputs).dates[0].checks["universe_counts"].counts["scoreable_stocks"] == 2
+
+
+@pytest.mark.parametrize("score", (True, -1.0, 1000.0))
+def test_readiness_excludes_out_of_domain_stock_scores(score: float | bool) -> None:
+    inputs = _inputs()
+    inputs.history["final_combined_score_10"] = inputs.history["final_combined_score_10"].astype(object)
+    inputs.history.loc[inputs.history["instrument_id"].eq("STK1"), "final_combined_score_10"] = score
+    counts = _evaluate(inputs).dates[0].checks["universe_counts"]
+    assert not counts.passed
+    assert counts.counts["scoreable_stocks"] == 2
+
+
+def test_readiness_rejects_conflicting_family_metadata_in_either_row_order() -> None:
+    inputs = _inputs()
+    conflict = inputs.history.loc[inputs.history["instrument_id"].eq("STK1")].assign(freshness_status="stale")
+    original = inputs.history
+    for rows in ([original, conflict], [conflict, original]):
+        inputs.history = pd.concat(rows, ignore_index=True)
+        family = _evaluate(inputs).dates[0].checks["family_completeness"]
+        assert not family.passed
+        assert family.gaps["metadata_conflict"] == ("STK1",)
+
+
+def test_readiness_detects_missing_family_with_padding() -> None:
+    inputs = _inputs()
+    inputs.history.loc[inputs.history["instrument_id"].eq("STK1"), "missing_components"] = " stock_value "
+    family = _evaluate(inputs).dates[0].checks["family_completeness"]
+    assert not family.passed
+    assert family.gaps["missing:stock_value"] == ("STK1",)

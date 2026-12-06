@@ -69,8 +69,12 @@ pub fn trailing_price_ratios<'py>(
         while window == 0 || rows.len() < window {
             let Some((prev_low, prev_row, prev_values)) = read(low) else { break };
             let ratio: Vec<f64> = values.iter().zip(&prev_values).map(|(&a, &b)| {
-                let r = a / b;
-                if r.is_finite() && r > 0.0 { r } else { f64::NAN }
+                if a.is_finite() && b.is_finite() && a > 0.0 && b > 0.0 {
+                    let r = a / b;
+                    if r.is_finite() && r > 0.0 { r } else { f64::NAN }
+                } else {
+                    f64::NAN
+                }
             }).collect();
             if ratio.iter().any(|r| !r.is_nan()) {
                 rows.push(row as i64);

@@ -113,12 +113,18 @@ def _text(value: object, field_name: str) -> str:
     return result
 
 
+_MINOR_UNIT_CURRENCIES = frozenset({"GBp", "GBX", "ILA", "ZAc"})
+
+
 def _currency(value: str | None, *, required: bool = False) -> str | None:
     if value is None or str(value).strip() == "":
         if required:
             raise MarketAdjustmentError("currency is required")
         return None
-    result = str(value).strip().upper()
+    raw = str(value).strip()
+    if raw in _MINOR_UNIT_CURRENCIES:
+        raise MarketAdjustmentError(f"minor-unit currency code requires major-unit conversion: {raw}")
+    result = raw.upper()
     if not _CURRENCY_RE.fullmatch(result):
         raise MarketAdjustmentError(f"invalid currency code: {value}")
     return result
@@ -773,7 +779,11 @@ def _price_currency_of(raw_prices: pd.DataFrame, explicit: str | None) -> tuple[
     """Return (currency, mixed); mixed rows never get a single guessed currency."""
 
     values = (
-        {str(item).strip().upper() for item in raw_prices["currency"].dropna() if str(item).strip()}
+        {
+            (text if text in _MINOR_UNIT_CURRENCIES else text.upper())
+            for item in raw_prices["currency"].dropna()
+            if (text := str(item).strip())
+        }
         if "currency" in raw_prices.columns
         else set()
     )
@@ -871,7 +881,10 @@ def apply_total_return_adjustments(
         total_return = (values[-1] * ratio + security_cash) / values[0] - 1.0
         return _mark_canonical_adjustment(AdjustmentResult(
             "available",
-            pd.DataFrame({"raw_close": values, "adjusted_close": adjusted}),
+            # Undated prices cannot reinvest cash on its ex-date, so the total-return adjusted_close is withheld
+            # when cash was paid; the split-only sequence stays in price_adjusted_close and adjusted_prices.
+            pd.DataFrame({"raw_close": values, "price_adjusted_close": adjusted,
+                          "adjusted_close": math.nan if security_cash else adjusted}),
             convention,
             resolved.reconciliations,
             (),

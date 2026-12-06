@@ -75,6 +75,21 @@ def test_etf_capacity_is_order_size_and_horizon_specific_and_cost_stress_widens(
     assert five_day.execution_allowed is False
 
 
+def test_liquidity_proxies_exclude_invalid_volume_and_price_ranges() -> None:
+    prices = _prices(4)
+    prices["volume"] = [100.0, 0.0, -10.0, float("inf")]
+    prices.loc[1:2, ["high", "low"]] = [90.0, 95.0]
+    prices.loc[3, "high"] = float("inf")
+    report = calculate_etf_liquidity(load_config(), prices, "VWCE")
+
+    assert report.median_daily_volume_20d == 50.0
+    assert report.latest_volume is None
+    assert report.zero_volume_days_60d == 1
+    assert report.zero_volume_rate_60d == 0.5
+    assert report.spread_proxy_bps == pytest.approx(100.0)
+    assert report.spread_source == "high_low_proxy"
+
+
 def test_etf_order_exceeding_capacity_is_blocked_by_liquidity_policy() -> None:
     config = load_config()
     blocked = calculate_etf_liquidity(

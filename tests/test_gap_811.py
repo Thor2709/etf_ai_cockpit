@@ -116,7 +116,7 @@ def _price_table(sessions: int, names: int = 25, seed: int = 3, *, stamped: bool
     for item in range(names):
         level = 100.0 * np.exp(np.cumsum(rng.normal(0.0003, 0.01, size=sessions)))
         rows.extend(
-            {"instrument_id": f"I{item:02d}", "date": day, "adjusted_close": float(price)}
+            {"instrument_id": f"I{item:02d}", "date": day, "adjusted_close": float(price), "currency": "EUR"}
             for day, price in zip(days, level)
         )
     frame = pd.DataFrame(rows)

@@ -25,7 +25,7 @@ from etf_cockpit.validation.protocol import ValidationSpec, _paired_block_bootst
 
 
 def _oracle_forward_return(prices, instrument_id, cutoff, holding_period_sessions, *, target_session=None):
-    """The per-row pandas rule of main 90df4331 (no outcome-knowledge bound): the parity oracle."""
+    """Independent point-in-time oracle for entries and stamped outcomes."""
     if target_session is None:
         all_sessions = sorted(
             value
@@ -45,19 +45,28 @@ def _oracle_forward_return(prices, instrument_id, cutoff, holding_period_session
         frame["_date"].map(lambda value: value <= cutoff.date())
         & frame["_known"].notna()
         & frame["_known"].le(cutoff)
-        & frame["_close"].map(_finite)
-        & frame["_close"].gt(0)
     ]
     if entry_rows.empty:
         return None, "entry_price_unavailable_at_decision_time"
     entry_date = entry_rows["_date"].max()
     entry_candidates = entry_rows.loc[entry_rows["_date"].eq(entry_date)]
-    if len(entry_candidates) != 1:
+    latest = entry_candidates.loc[entry_candidates["_known"].eq(entry_candidates["_known"].max()), "_close"]
+    if latest.nunique(dropna=False) != 1:
         return None, "entry_price_ambiguous"
-    entry = float(entry_candidates.iloc[0]["_close"])
+    entry = float(latest.iloc[0])
+    if not math.isfinite(entry) or entry <= 0:
+        return None, "entry_price_unavailable_at_decision_time"
     if target_session is None:
         return None, "forward_price_window_not_matured"
-    future = frame.loc[frame["_date"].map(lambda value: cutoff.date() < value <= target_session)]
+    outcomes = frame.loc[frame["_date"].map(lambda value: cutoff.date() < value <= target_session) & frame["_known"].notna()]
+    selected = []
+    for _, day in outcomes.groupby("_date"):
+        latest = day.loc[day["_known"].eq(day["_known"].max())]
+        evidence = [column for column in ("_close", "delisted", "delisting_return") if column in latest]
+        if len(latest[evidence].drop_duplicates()) != 1:
+            return None, "forward_price_evidence_ambiguous"
+        selected.append(latest.iloc[[-1]])
+    future = pd.concat(selected) if selected else outcomes
     delisted = future.loc[future["delisted"].map(_true_flag)] if "delisted" in future.columns else future.iloc[0:0]
     if not delisted.empty:
         terminal_rows = delisted.loc[delisted["_date"].eq(delisted["_date"].min())]
@@ -76,6 +85,88 @@ def _oracle_forward_return(prices, instrument_id, cutoff, holding_period_session
     if len(target) != 1 or not _finite(target.iloc[0]["_close"]) or float(target.iloc[0]["_close"]) <= 0:
         return None, "target_price_unavailable"
     return float(target.iloc[0]["_close"]) / entry - 1.0, "available"
+
+
+def test_forward_return_uses_latest_known_entry_revision_and_stamped_exit() -> None:
+    entry = date(2024, 1, 2)
+    target = date(2024, 1, 4)
+    first = pd.Timestamp("2024-01-02T22:00:00Z")
+    revision = pd.Timestamp("2024-01-03T14:00:00Z")
+    exit_stamp = pd.Timestamp("2024-01-04T22:00:00Z")
+    rows = pd.DataFrame({
+        "instrument_id": "A",
+        "date": [entry, entry, target],
+        "known_at": [first, revision, exit_stamp],
+        "adjusted_close": [100.0, 110.0, 121.0],
+    })
+    cutoffs = [first, revision]
+    assert rv._forward_returns(rows, cutoffs, [target, target]) == [
+        (121.0 / 100.0 - 1.0, "available"), (121.0 / 110.0 - 1.0, "available"),
+    ]
+    revised = rows.copy()
+    revised.loc[1, "adjusted_close"] = 0.0
+    assert rv._forward_returns(revised, [revision], [target]) == [(None, "entry_price_unavailable_at_decision_time")]
+    revised["adjusted_close"] = pd.array([100.0, pd.NA, 121.0], dtype="Float64")
+    assert rv._forward_returns(revised, [revision], [target]) == [(None, "entry_price_unavailable_at_decision_time")]
+    revised = rows.iloc[[0, 2]].copy()
+    revised.loc[2, "known_at"] = pd.NaT
+    assert rv._forward_returns(revised, [revision], [target]) == [(None, "target_price_unavailable")]
+    assert rv._forward_return(rows, "A", revision, 1, target_session=target, outcome_known_by=revision) == (
+        None, "target_price_unavailable",
+    )
+
+
+def test_forward_return_accepts_identical_ties_and_rejects_conflicting_ones() -> None:
+    first = pd.Timestamp("2024-01-02T22:00:00Z")
+    end = pd.Timestamp("2024-01-04T22:00:00Z")
+    rows = pd.DataFrame({
+        "instrument_id": "A", "date": [first.date(), end.date()],
+        "known_at": [first, end], "adjusted_close": [100.0, 121.0],
+    })
+    duplicates = pd.concat([rows, rows], ignore_index=True)
+    assert rv._forward_returns(duplicates, [first], [end.date()]) == [(121.0 / 100.0 - 1.0, "available")]
+    duplicates.loc[2, "adjusted_close"] = 99.0
+    assert rv._forward_returns(duplicates, [first], [end.date()]) == [(None, "entry_price_ambiguous")]
+    duplicates.loc[2, "adjusted_close"] = 100.0
+    duplicates.loc[3, "adjusted_close"] = 122.0
+    assert rv._forward_returns(duplicates, [first], [end.date()]) == [(None, "forward_price_evidence_ambiguous")]
+
+
+def test_eur_forward_returns_withhold_unqualified_delisting_payoffs() -> None:
+    first = pd.Timestamp("2024-01-02T22:00:00Z")
+    last = pd.Timestamp("2024-01-04T22:00:00Z")
+    rows = pd.DataFrame({
+        "instrument_id": "A", "date": [first.date(), last.date()], "known_at": [first, last],
+        "currency": "EUR", "adjusted_close": [100.0, 50.0], "delisted": [False, True],
+        "delisting_return": [math.nan, -0.2],
+    })
+
+    def outcomes(frame):
+        return rv._forward_returns(frame, [first], [last.date()], price_multiplier=lambda *_: 1.0)
+
+    for terminal_return, result in (
+        (-0.2, (None, "delisting_return_holding_period_basis_unverified")),
+        (math.nan, (None, "delisting_terminal_payoff_unverified")),
+        (-1.0, (-1.0, "available_delisting_return")),
+        (-1.2, (None, "delisting_terminal_return_invalid")),
+    ):
+        rows.loc[1, "delisting_return"] = terminal_return
+        assert outcomes(rows) == [result]
+        assert outcomes(pd.concat([rows, rows], ignore_index=True)) == [result]
+
+
+def test_fundamental_replay_expires_each_score_from_its_own_reporting_date() -> None:
+    prices = pd.DataFrame({
+        "instrument_id": ["A", "A"], "known_at": ["2025-02-01T23:59:59Z", "2025-02-02T00:00:00Z"],
+    })
+    fundamentals = pd.DataFrame([{
+        "instrument_id": "A", "effective_at": "2025-01-30", "known_at": "2025-01-31T00:00:00Z",
+        "quality": 0.8, "quality_as_of": "2025-01-01", "value": 0.6,
+    }])
+    result = rv.attach_fundamental_evidence(prices, fundamentals, ("quality", "value"), max_age_days=31)
+    assert result["quality"].iloc[0] == 0.8
+    assert pd.isna(result["quality"].iloc[1])
+    assert result["value"].tolist() == [0.6, 0.6]
 
 
 def _messy_prices(seed: int) -> pd.DataFrame:
@@ -111,7 +202,7 @@ def _messy_prices(seed: int) -> pd.DataFrame:
             if rng.random() < 0.06:  # a revision of the same session, known later
                 rows.append(dict(row, known_at=known + timedelta(days=2) if known else None,
                                  adjusted_close=value * 1.001 if _finite(value) else value))
-            if rng.random() < 0.03:  # a tied duplicate: ambiguous entry
+            if rng.random() < 0.03:  # equivalent rows at the same stamp
                 rows.append(dict(row))
     frame = pd.DataFrame(rows).sample(frac=1.0, random_state=seed).reset_index(drop=True)
     return frame

@@ -44,7 +44,8 @@ def test_end_to_end_uncertainty_is_available_for_a_fully_populated_instrument() 
     settings = load_config().models.forecast_uncertainty
     assessment = decompose_forecast_uncertainty(distribution, settings, base_confidence=0.6)
     assert assessment["status"] == "available", assessment["reason"]
-    assert assessment["aleatoric_uncertainty"] == pytest.approx(band["q90_return"] - band["q10_return"])
+    # The q10..q90 width converted to one sigma (audit CALC-066).
+    assert assessment["aleatoric_uncertainty"] == pytest.approx((band["q90_return"] - band["q10_return"]) / (2 * 1.2815515655446004))
     assert uncertainty_gate_reasons(assessment, settings, effective_confidence=0.6) == []
 
     # An incomplete model row (no q05) closes the band and the gate with its reason.

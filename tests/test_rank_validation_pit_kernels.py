@@ -252,7 +252,7 @@ def test_replays_sharing_inputs_equal_separate_replays(monkeypatch) -> None:
     frames = _replay_frames()
     calls: list[int] = []
     forward = rv._forward_returns
-    monkeypatch.setattr(rv, "_forward_returns", lambda frame, *args: calls.append(len(frame)) or forward(frame, *args))
+    monkeypatch.setattr(rv, "_forward_returns", lambda frame, *args, **kwargs: calls.append(len(frame)) or forward(frame, *args, **kwargs))
 
     def run(evidence, inputs=None):
         return rv.replay_rank_panel(evidence, frames["memberships"], frames["prices"], frames["costs"], frames["comparator"],

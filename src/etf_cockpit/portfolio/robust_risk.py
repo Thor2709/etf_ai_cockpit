@@ -39,18 +39,18 @@ def build_robust_risk_report(
     returns = _return_matrix(prices, window=window)
     fixed_income = integrate_fixed_income_risk(fixed_income_records)
     ids = list(returns.columns)
-    weights, weights_basis = _weights(allocation, ids)
     invalid_weight_ids = _invalid_weight_ids(allocation)
     if invalid_weight_ids:
         report = _unavailable_report(
             "invalid_allocation_weight: explicit allocation weights must be finite numbers "
             f"(invalid: {', '.join(invalid_weight_ids)}).",
             returns,
-            weights,
+            weights=None,
         )
         report["reason_code"] = "invalid_allocation_weight"
         report["fixed_income_risk"] = fixed_income
         return report
+    weights, weights_basis = _weights(allocation, ids)
     coverage = _weight_coverage(allocation, ids, weights_basis)
     if returns.empty or len(ids) < 2:
         report = _unavailable_report("At least two instruments with adjusted-price returns are required.", returns, weights)
@@ -583,7 +583,7 @@ def _tail_risk_report(returns: pd.DataFrame, weights: pd.Series, prices: pd.Data
     if clean.empty:
         return {"status": "unavailable", "portfolio": {}, "tail_dependence": {}, "liquidity_adjusted": {"status": "unavailable"}}
     vector = weights.reindex(clean.columns).fillna(0.0).to_numpy(float)
-    portfolio = clean @ vector
+    portfolio = np.log1p(np.expm1(clean) @ vector)  # log return of the rebalanced simple-return mix
     threshold = float(portfolio.quantile(0.05))
     losses = portfolio[portfolio <= threshold]
     # Wealth starts at 1.0 before the first return so an immediate loss is a drawdown.
@@ -668,8 +668,8 @@ def _weights(allocation: pd.DataFrame | None, ids: list[str]) -> tuple[pd.Series
     if column is None:
         return equal, EQUAL_WEIGHT_FALLBACK_BASIS
     frame = allocation[["etf_id", column]].copy()
-    frame[column] = pd.to_numeric(frame[column], errors="coerce").fillna(0.0)
-    weights = frame.groupby("etf_id")[column].sum().reindex(ids).fillna(0.0)
+    frame[column] = pd.to_numeric(frame[column], errors="raise")
+    weights = frame.groupby("etf_id")[column].sum().reindex(ids, fill_value=0.0)
     return weights.astype(float), "allocation_weights"
 
 
@@ -707,7 +707,7 @@ def _weight_coverage(allocation: pd.DataFrame | None, ids: list[str], weights_ba
     }
 
 
-def _unavailable_report(message: str, returns: pd.DataFrame, weights: pd.Series) -> dict[str, object]:
+def _unavailable_report(message: str, returns: pd.DataFrame, weights: pd.Series | None) -> dict[str, object]:
     return {
         "status": "unavailable",
         "message": message,
@@ -722,7 +722,7 @@ def _unavailable_report(message: str, returns: pd.DataFrame, weights: pd.Series)
         "estimator_comparison": pd.DataFrame(columns=["estimator", "validation_error", "validation_observations", "selected"]),
         "selected_estimator": "sample",
         "portfolio_contributions": pd.DataFrame(columns=["instrument_id", "weight", "variance_contribution", "variance_share"]),
-        "portfolio": {"annualised_volatility": None, "component_share_sum": None, "weight_sum": float(weights.sum())},
+        "portfolio": {"annualised_volatility": None, "component_share_sum": None, "weight_sum": None if weights is None else float(weights.sum())},
         "bootstrap": {"status": "unavailable"},
         "regimes": pd.DataFrame(),
         "tail_risk": {"status": "unavailable"},

@@ -99,6 +99,13 @@ def test_complete_inputs_create_deterministic_non_executable_proposal() -> None:
     assert {item.gate_id for item in first.gates} == {*REQUIRED_GATES, "event_risk", "friction_edge"}
 
 
+@pytest.mark.parametrize("field", ("current_quantity", "target_quantity"))
+@pytest.mark.parametrize("quantity", (float("nan"), float("inf"), float("-inf")))
+def test_proposal_rejects_non_finite_quantities(field: str, quantity: float) -> None:
+    with pytest.raises(ValueError, match="quantities must be"):
+        build_proposal_decision(_request(**{field: quantity}))
+
+
 def test_event_gate_is_internal_and_explicit_missing_policy_evidence_blocks(tmp_path):
     from etf_cockpit.portfolio.event_controls import EventBlockPolicy
 

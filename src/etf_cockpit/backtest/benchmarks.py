@@ -22,9 +22,10 @@ def equal_weights(columns: list[str]) -> pd.Series:
 def momentum_weights(price_history: pd.DataFrame, columns: list[str]) -> pd.Series:
     if len(price_history) < 181:
         return equal_weights(columns)
-    mom = 0.4 * (price_history.iloc[-1] / price_history.iloc[-60] - 1)
-    mom += 0.4 * (price_history.iloc[-1] / price_history.iloc[-120] - 1)
-    mom += 0.2 * (price_history.iloc[-1] / price_history.iloc[-180] - 1)
+    # An n-session return compares the last close with the close n sessions earlier: iloc[-n - 1].
+    mom = 0.4 * (price_history.iloc[-1] / price_history.iloc[-61] - 1)
+    mom += 0.4 * (price_history.iloc[-1] / price_history.iloc[-121] - 1)
+    mom += 0.2 * (price_history.iloc[-1] / price_history.iloc[-181] - 1)
     # The top half by blended momentum, equal weight, long only.
     return long_only_top_n_weights(mom.reindex(columns), max(1, len(columns) // 2))
 

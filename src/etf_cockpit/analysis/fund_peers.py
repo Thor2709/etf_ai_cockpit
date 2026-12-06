@@ -488,7 +488,9 @@ def _tracking_metrics(
             "tracking_difference", "non_positive_growth_factor"
         ), _unavailable("tracking_error", "non_positive_growth_factor")
     elapsed_years = Decimal(elapsed_days) / _YEAR_DAYS
-    annual_factor = Decimal(1) / elapsed_years
+    # A window under one year keeps its cumulative difference: annualising it would extrapolate a few weeks.
+    annualised = elapsed_days >= 365
+    annual_factor = Decimal(1) / elapsed_years if annualised else Decimal(1)
     try:
         fund_annualized = (Decimal(1) + fund_total) ** annual_factor - Decimal(1)
         benchmark_annualized = (
@@ -511,7 +513,7 @@ def _tracking_metrics(
             "tracking_difference",
             FundMetricState.AVAILABLE,
             fund_annualized - benchmark_annualized,
-            None,
+            None if annualised else "sub_year_window_not_annualised",
         ),
         FundMetricApplicability(
             "tracking_error", FundMetricState.AVAILABLE, tracking_error_value, None

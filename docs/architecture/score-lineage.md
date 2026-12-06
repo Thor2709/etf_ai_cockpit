@@ -73,3 +73,15 @@ without this label.
 | analyst_revision | 30/90-day revisions | 1-3 months |
 | forecasts | 60 sessions (fallback horizons are labelled) | 3 months |
 | Sparebank EC | multi-year owner economics | multi-year underwriting, a separate output (not tactical) |
+
+Stock ROE requires the closing equity and income window to have compatible
+currencies, including when an opening balance is absent. Net debt requires
+usable reported cash and any reported lease liabilities. An explicit evidence
+failure blocks the metric and its dependent valuation multiples.
+
+Strict research ratios require each input to state its currency, accounting
+scope and period end. Flow inputs also need a common reporting start date.
+
+Comparable valuation multiples require positive inputs. Industrial P/E and
+enterprise-value multiples use flow denominators with a verified full-year
+interval. An isolated quarter cannot stand in for that interval.

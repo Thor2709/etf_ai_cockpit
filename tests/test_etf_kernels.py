@@ -183,9 +183,9 @@ def _compute_features_oracle(prices: pd.DataFrame, benchmark_etf_id: str | None 
             dates = pd.Index(group["date"].values)
             out["relative_strength_60d"] = relative_strength(price.values, dates, benchmark, 60)
             out["relative_strength_120d"] = relative_strength(price.values, dates, benchmark, 120)
-        else:
-            out["relative_strength_60d"] = out["return_60d_log"]
-            out["relative_strength_120d"] = out["momentum_120d"]
+        else:  # no comparator: unavailable (audit SUP-15)
+            out["relative_strength_60d"] = float("nan")
+            out["relative_strength_120d"] = float("nan")
         frames.append(out)
     return pd.concat(frames, ignore_index=True).sort_values(["date", "etf_id"]).reset_index(drop=True)
 

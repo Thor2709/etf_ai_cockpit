@@ -439,7 +439,8 @@ def test_chat_p05_n005() -> None:
     report = build_performance_attribution(prices, allocation, cashflows=cashflows)
 
     assert report["money_weighted_return"] is None
-    assert report["money_weighted_status"] == "unavailable_no_xirr_root"
+    # No opening NAV: an XIRR in money cannot start (audit CALC-032).
+    assert report["money_weighted_status"] == "unavailable_without_opening_nav"
 
 
 def test_chat_p05_n006() -> None:

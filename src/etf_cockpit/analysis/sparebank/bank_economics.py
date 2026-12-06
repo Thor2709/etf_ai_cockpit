@@ -198,14 +198,16 @@ def efficiency_effects(
     """Split cost/income movement into income and cost effects."""
 
     ib, ia, cb, ca, assets = map(_number, (income_before, income_after, costs_before, costs_after, average_assets))
-    ratio_before = cb / ib if ib not in (None, 0) and cb is not None else None
-    ratio_after = ca / ia if ia not in (None, 0) and ca is not None else None
+    ib = ib if ib is not None and ib > 0 else None
+    ia = ia if ia is not None and ia > 0 else None
+    ratio_before = cb / ib if ib is not None and cb is not None else None
+    ratio_after = ca / ia if ia is not None and ca is not None else None
     return {
         "ratio_before": ratio_before,
         "ratio_after": ratio_after,
         "change": ratio_after - ratio_before if ratio_before is not None and ratio_after is not None else None,
-        "income_effect": ca / ib - ca / ia if None not in (ca, ib, ia) and ib and ia else None,
-        "cost_effect": ca / ia - cb / ia if None not in (ca, cb, ia) and ia else None,
+        "income_effect": cb / ia - cb / ib if None not in (cb, ib, ia) else None,
+        "cost_effect": (ca - cb) / ia if None not in (ca, cb, ia) else None,
         "cost_to_average_assets_before": cb / assets if None not in (cb, assets) and assets else None,
         "cost_to_average_assets_after": ca / assets if None not in (ca, assets) and assets else None,
     }
@@ -296,8 +298,10 @@ def capital_resilience(
     headroom = closing - target * r if None not in (closing, target, r) else None
     capacity = c + p - target * r if None not in (c, p, target, r) else None
     shortfall = headroom if headroom is not None and headroom < 0 else 0.0 if headroom is not None else None
-    numerator_effect = ((c - _number(prior_cet1)) / _number(prior_rwa)) if None not in (c, _number(prior_cet1), prior_rwa) and prior_rwa else None
-    rwa_effect = (c / r - c / _number(prior_rwa)) if None not in (c, r, _number(prior_rwa)) and r and _number(prior_rwa) else None
+    prior_c, prior_r = _number(prior_cet1), _number(prior_rwa)
+    prior_r = prior_r if prior_r is not None and prior_r > 0 else None
+    numerator_effect = (c - prior_c) / prior_r if None not in (c, prior_c, prior_r) else None
+    rwa_effect = c / r - c / prior_r if None not in (c, r, prior_r) else None
     rwa_capacity = closing / target if None not in (closing, target) and target else None
     rwa_headroom_capacity = headroom / target if None not in (headroom, target) and target else None
     status = "resolved" if None not in (c, p, loss, r, target) else "unavailable"

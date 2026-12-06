@@ -521,11 +521,13 @@ def _bootstrap_peer_rank(
     rng = random.Random(derived_seed)
     medians: list[Decimal] = []
     top_n_hits = 0
+    # The cutoff is the peer set's own top n: with no more peers than top_n every draw would rank inside it.
+    cutoff = max(1, min(top_n, len(peer_scores) - 1))
     for _ in range(samples):
         draw = rng.choices(peer_scores, k=len(peer_scores))
         medians.append(median(draw))
         peer_rank = 1 + sum(value > score for value in draw)
-        top_n_hits += peer_rank <= top_n
+        top_n_hits += peer_rank <= cutoff
     stability = Decimal(top_n_hits) / Decimal(samples)
     # The interval describes the bootstrapped peer-score median, never the
     # security's uncalibrated expected-return distribution.

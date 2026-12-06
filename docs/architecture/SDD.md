@@ -319,10 +319,16 @@ risk and proposal policy. **Boundary:** evidence snapshot plus policy and
 authority-matrix versions. **Services:** `portfolio/proposal_policy.py`,
 `governance/gate_policy.py`, `governance/capability_scope.py` and typed
 application proposal contracts. **Persistence:** local proposal/review or paper
-evidence only. **Failure:** any missing/conflicted gate blocks or requires
-manual review; UI/model/LLM output cannot bypass it. **Audit:** gate reasons,
+evidence only. **Failure:** reject non-finite or negative current and target
+quantities. A missing or conflicted gate blocks the proposal or requires manual
+review. UI, model and LLM output cannot bypass these checks. **Audit:** gate reasons,
 policy checksums, proposal state and literal `execution_allowed=false`. This
 flow is **PARTIALLY IMPLEMENTED** and has no broker-write authority.
+
+The local canary stays disabled after emergency shutdown, including when replay
+finds an older rollback. An explicit operator re-enable records which shutdown
+it clears and resumes the paper stage only. Any automatic paper promotion
+requires a separate decision through the existing promotion gates.
 
 ## 8. Core data and behavioural contracts
 
@@ -332,6 +338,12 @@ Canonical identity is stable; listings and provider aliases are evidence, not
 the entity key. Bitemporal records retain valid and knowledge chronology plus
 publication/acceptance/retrieval and revisions where their contract supplies
 them. Source policy selects only eligible evidence and preserves conflicts.
+Statement versions become usable at the later of the recorded knowledge and
+availability times when both exist. Older statement rows that only supply
+knowledge time retain that cutoff.
+Deduplication compares against versions visible at the incoming cutoff. Merged
+statement history retains changes in source authority and field lineage, even
+when the reported values agree.
 
 Returns require adjusted, corporate-action-aware total-return evidence.
 Instrument classification determines compatible metrics, peers and strategy
@@ -407,12 +419,19 @@ Authority is strictly ordered:
 
 Adjusted total-return data is mandatory. Models never replace deterministic
 calculations; absent models yield unavailable results. Evidence, risk, cost and
-authority gates outrank forecasts. Asset families keep asset-specific metrics
+authority gates outrank forecasts. Absolute thresholds require fresh, usable
+evidence. A stale or explicitly blocked input blocks the gate before any
+numeric comparison. Asset families keep asset-specific metrics
 and peers; cross-asset comparison is limited to compatible return, risk,
 liquidity, cost, evidence and portfolio-impact fields. Formula detail belongs
 in [`configs/feature_registry.yaml`](../../configs/feature_registry.yaml),
 [`configs/score_engine_v3.yaml`](../../configs/score_engine_v3.yaml),
 [canonical scoring](canonical-score-engine-v3.md), and executable tests.
+
+Rank validation keeps valid portfolio return periods when rank correlation
+is undefined. Rank correlation and each benchmark or cash comparison report
+their own sample counts. Excess returns use only periods with a comparator
+for every selected position.
 
 ## 10. Security, privacy and trust boundaries
 

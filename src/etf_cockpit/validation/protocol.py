@@ -394,7 +394,7 @@ def _evaluate_trials(
             f"trial_family_series_unavailable: {external_trial_count} ledger trial(s) lack aligned series",
         )
     else:
-        pbo, pbo_reason = _pbo_probability(development_family)
+        pbo, pbo_reason = _pbo_probability(development_family, purge=definition.horizon - 1, embargo=definition.embargo)
     if pbo is None:
         unavailable["probability_of_backtest_overfitting"] = pbo_reason or "insufficient_evidence"
         warnings.append(f"pbo_unavailable:{pbo_reason or 'insufficient_evidence'}")
@@ -631,8 +631,11 @@ def _deflated_sharpe(
     return normal.cdf((sharpe - expected_maximum) / math.sqrt(estimator_variance))
 
 
-def _pbo_probability(scores: Mapping[str, np.ndarray]) -> tuple[float | None, str | None]:
+def _pbo_probability(scores: Mapping[str, np.ndarray], *, purge: int = 0, embargo: int = 0) -> tuple[float | None, str | None]:
     """CSCV (Bailey et al., 2017): complementary contiguous splits, OOS rank logit.
+
+    Training dates within ``purge`` dates before a test block or ``embargo`` dates after it are dropped,
+    so overlapping labels never link the two halves.
 
     The supplied observations are scores, so the selection statistic is their
     mean, as in the walk-forward selector. Equal OOS scores receive midranks.
@@ -652,6 +655,15 @@ def _pbo_probability(scores: Mapping[str, np.ndarray]) -> tuple[float | None, st
     for chosen in combinations(range(partitions), partitions // 2):
         train = np.concatenate([blocks[index] for index in chosen])
         test = np.concatenate([blocks[index] for index in range(partitions) if index not in chosen])
+        dropped: set[int] = set()
+        for index in range(partitions):
+            if index not in chosen:
+                first, last = int(blocks[index][0]), int(blocks[index][-1])
+                dropped.update(range(first - purge, first))
+                dropped.update(range(last + 1, last + 1 + embargo))
+        train = np.array([position for position in train if position not in dropped], dtype=int)
+        if train.size == 0:  # this split has no clean training dates; judge the others
+            continue
         in_sample = matrix[:, train].mean(axis=1)
         # Match the deterministic ID tie break of development selection.
         winner = len(rows) - 1 - int(np.argmax(in_sample[::-1]))
@@ -660,6 +672,8 @@ def _pbo_probability(scores: Mapping[str, np.ndarray]) -> tuple[float | None, st
         rank = np.count_nonzero(out_sample < performance) + (np.count_nonzero(out_sample == performance) + 1) / 2
         relative_rank = rank / (len(rows) + 1)
         losses.append(relative_rank <= 0.5)
+    if not losses:
+        return None, "purge_embargo_leaves_no_training_dates"
     return float(np.mean(losses)), None
 
 

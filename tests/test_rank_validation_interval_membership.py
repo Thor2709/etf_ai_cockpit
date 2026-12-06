@@ -40,7 +40,7 @@ def _store(root) -> None:
 def _inputs(tmp_path):
     days = [day.date().isoformat() for day in pd.bdate_range("2023-01-02", periods=520)]
     prices = pd.DataFrame([
-        {"instrument_id": f"I{i}", "date": day, "known_at": f"{day}T23:59:59Z", "adjusted_close": close}
+        {"instrument_id": f"I{i}", "date": day, "known_at": f"{day}T23:59:59Z", "currency": "EUR", "adjusted_close": close}
         for i in range(6)
         for t, day in enumerate(days)
         for close in [100.0 * math.exp(0.0004 * (i + 1) * t + 0.03 * math.sin(t / (4.0 + i)))]

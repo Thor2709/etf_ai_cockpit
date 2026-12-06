@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 from collections.abc import Callable, Mapping
+from datetime import date, datetime
 
 import numpy as np
 import pandas as pd
@@ -43,15 +44,34 @@ def _latest_timestamp(value: object) -> pd.Timestamp | None:
     return parsed if isinstance(parsed, pd.Timestamp) and not pd.isna(parsed) else None
 
 
+_MINOR_UNIT_CURRENCIES = frozenset({"GBp", "GBX", "ILA", "ZAc"})
+
+
+def _currency_key(value: str) -> str:
+    text = value.strip()
+    return text if text in _MINOR_UNIT_CURRENCIES else text.upper()
+
+
+def _is_date_only(value: object) -> bool:
+    if isinstance(value, date) and not isinstance(value, datetime):
+        return True
+    if isinstance(value, str):
+        text = value.strip()
+        return len(text) == 10 and "T" not in text and " " not in text and ":" not in text
+    return False
+
+
 def _as_of_timestamp(value: object, fallback: object) -> pd.Timestamp | None:
+    chosen = value
     parsed = _latest_timestamp(value)
     if parsed is None:
+        chosen = fallback
         parsed = _latest_timestamp(fallback)
     if parsed is None:
         return None
-    # A date-only as-of value represents the end of that observed day for the
-    # purpose of quote freshness, without inventing a timezone or exchange.
-    if parsed.hour == 0 and parsed.minute == 0 and parsed.second == 0:
+    # Only a date-only as-of value represents the end of that observed day for
+    # quote freshness; explicit midnight timestamps (e.g. 00:00:00Z) stay exact.
+    if _is_date_only(chosen):
         return parsed + pd.Timedelta(hours=23, minutes=59, seconds=59)
     return parsed
 
@@ -62,11 +82,11 @@ def _native_currency(config: AppConfig, frame: pd.DataFrame, instrument_id: str)
     currencies: set[str] = set()
     configured = config.universe.find(instrument_id)
     if configured is not None and _text(configured.currency):
-        currencies.add(str(configured.currency).strip().upper())
+        currencies.add(_currency_key(str(configured.currency)))
     if "currency" in frame.columns:
         observed = frame["currency"].dropna().map(_text).dropna()
-        if not observed.empty:
-            currencies.add(str(observed.iloc[-1]).upper())
+        for value in observed:
+            currencies.add(_currency_key(str(value)))
     return next(iter(currencies)) if len(currencies) == 1 else None
 
 
@@ -448,8 +468,9 @@ def calculate_etf_liquidity(
         return _empty_report(instrument, "Price history lacks close or volume, so turnover capacity is unavailable.")
     close = pd.to_numeric(frame["close"], errors="coerce")
     # Missing volume stays NaN (never zero-filled): it is excluded from medians and leaves turnover unavailable.
-    volume = pd.to_numeric(frame["volume"], errors="coerce").clip(lower=0.0)
-    valid = close.gt(0) & frame["_date"].notna()
+    volume = pd.to_numeric(frame["volume"], errors="coerce")
+    volume = volume.where(np.isfinite(volume) & volume.ge(0))
+    valid = np.isfinite(close) & close.gt(0) & frame["_date"].notna()
     frame = frame.loc[valid].copy()
     close = close.loc[valid]
     volume = volume.loc[valid]
@@ -461,8 +482,9 @@ def calculate_etf_liquidity(
     # currency evidence leaves euro turnover unavailable.
     native_currency = _native_currency(config, frame, instrument)
     latest_date = frame["_date"].iloc[-1]
-    # End-of-day cutoff (as for the price rows): same-day FX stamped after 00:00 UTC is knowable.
-    decision_time = _as_of_timestamp(as_of, latest_date)
+    # Without an explicit cutoff, the latest observed session is a date-only input.
+    latest_session = latest_date.date()
+    decision_time = _as_of_timestamp(as_of, latest_session)
     fx = _fx_context(fx_evidence, native_currency, decision_time)
     turnover_is_eur = fx["fx_rate_to_eur"] is not None
     fx_rate_to_eur = fx["fx_rate_to_eur"]
@@ -477,7 +499,8 @@ def calculate_etf_liquidity(
     capacity_turnover = turnover_20 if turnover_20 is not None and turnover_20 > 0 else None
     high = pd.to_numeric(recent.get("high"), errors="coerce") if "high" in recent.columns else pd.Series(dtype=float)
     low = pd.to_numeric(recent.get("low"), errors="coerce") if "low" in recent.columns else pd.Series(dtype=float)
-    spread = ((high - low) / recent_close).where(recent_close.gt(0)).dropna()
+    valid_range = np.isfinite(high) & np.isfinite(low) & low.gt(0) & high.ge(low)
+    spread = ((high - low) / recent_close).where(valid_range).dropna()
     spread_bps = _finite(spread.median() * 10_000.0) if not spread.empty else None
     spread_p95 = _finite(spread.quantile(0.95) * 10_000.0) if not spread.empty else None
     opening = pd.to_numeric(recent.get("open"), errors="coerce") if "open" in recent.columns else pd.Series(dtype=float)
@@ -487,9 +510,10 @@ def calculate_etf_liquidity(
     adjusted = pd.to_numeric(frame.get("adjusted_close", close), errors="coerce")
     returns = adjusted.pct_change(fill_method=None).dropna()
     volatility = _finite(returns.tail(60).std()) if len(returns) >= 2 else None
-    zero_days = int((recent_volume <= 0).sum())
-    zero_rate = zero_days / len(recent_volume) if len(recent_volume) else None
-    quote = _quote_context(quote_evidence, instrument, as_of, latest_date, _native_currency(config, frame, instrument))
+    zero_days = int(recent_volume.eq(0).sum())
+    observed_volume_days = int(recent_volume.count())
+    zero_rate = zero_days / observed_volume_days if observed_volume_days else None
+    quote = _quote_context(quote_evidence, instrument, as_of, latest_session, native_currency)
     effective_spread = quote.get("quoted_spread_bps") if quote.get("quoted_spread_bps") is not None else spread_bps
     spread_source = "quoted_bid_ask" if quote.get("quoted_spread_bps") is not None else "high_low_proxy" if spread_bps is not None else "unavailable"
     order = max(0.0, _finite(order_value_eur) or 0.0)
@@ -541,7 +565,7 @@ def calculate_etf_liquidity(
             f"{fx['fx_reason']} Euro turnover and exchange capacity are unavailable."
         )
     if zero_rate and zero_rate > 0:
-        warnings.append(f"{zero_days} of {len(recent_volume)} recent rows have zero volume.")
+        warnings.append(f"{zero_days} of {observed_volume_days} recent observed volumes are zero.")
     missing_volume_days = int(recent_volume.isna().sum())
     if missing_volume_days:
         warnings.append(f"{missing_volume_days} of {len(recent_volume)} recent rows have missing volume (not zero-filled).")

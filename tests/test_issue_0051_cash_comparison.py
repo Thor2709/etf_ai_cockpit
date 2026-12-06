@@ -233,6 +233,30 @@ def test_exact_adjusted_return_rejects_malformed_raw_evidence(prices: pd.DataFra
         exact_adjusted_total_return(prices, "2025-01-01", "2025-01-03")
 
 
+def test_cash_builder_binds_labelled_prices_to_the_requested_instrument() -> None:
+    prices = pd.DataFrame({
+        "etf_id": ["TEST-A", "TEST-A"],
+        "date": ["2025-01-01", "2025-01-02"],
+        "adjusted_close": [100.0, 250.0],
+    })
+    inputs = {
+        "instrument_id": "TEST-A",
+        "start_date": "2025-01-01",
+        "end_date": "2025-01-02",
+        "instrument_currency": "AUD",
+        "cash_evidence": _evidence(),
+        "decision_time": "2025-01-03T00:00:00+00:00",
+    }
+    assert build_cash_comparison(adjusted_prices=prices, **inputs).instrument_return == 1.5
+
+    mixed = prices.assign(etf_id=["TEST-A", "TEST-B"])
+    result = build_cash_comparison(adjusted_prices=mixed, **inputs)
+
+    assert result.status == "unavailable"
+    assert result.instrument_return is None
+    assert "instrument identity" in str(result.reason)
+
+
 def test_cash_builder_rejects_non_risk_free_curve_evidence() -> None:
     prices = pd.Series([100.0, 101.0], index=pd.to_datetime(["2025-01-01", "2025-01-02"]))
     result = build_cash_comparison(

@@ -127,6 +127,16 @@ def _parse_flag(value: object) -> bool | None:
     return None
 
 
+_MINOR_UNIT_CURRENCIES = frozenset({"GBp", "GBX", "ILA", "ZAc"})
+
+
+def _currency_unit_key(value: str) -> str:
+    """Normalise currency key while keeping minor-unit codes (GBp/GBX/ILA/ZAc) distinct from major ISO."""
+
+    text = value.strip()
+    return text if text in _MINOR_UNIT_CURRENCIES else text.upper()
+
+
 def _identity_column(frame: pd.DataFrame, column: str, explicit: str, label: str) -> pd.Series:
     """Per-row identity; mixed values block instead of being broadcast from the first row."""
 
@@ -134,9 +144,12 @@ def _identity_column(frame: pd.DataFrame, column: str, explicit: str, label: str
     if column not in frame.columns:
         return pd.Series(given, index=frame.index, dtype=object)
     cleaned = frame[column].map(lambda v: "" if v is None or (not isinstance(v, str) and pd.isna(v)) else str(v).strip())
-    distinct = {item.upper() for item in cleaned if item}
-    if given and label == "currency":
-        distinct.add(given.upper())
+    if label == "currency":
+        distinct = {_currency_unit_key(item) for item in cleaned if item}
+        if given:
+            distinct.add(_currency_unit_key(given))
+    else:
+        distinct = {item.upper() for item in cleaned if item}
     if len(distinct) > 1:
         raise OhlcvNormalisationError(f"mixed {label} values in one series: {sorted(distinct)}")
     if label == "provider_symbol" and given:
@@ -326,7 +339,7 @@ def compute_candle_quality_cap(
 
     penalty = 0.0
     for disc in discrepancies:
-        if disc.field == "split_factor":
+        if disc.field in {"split_factor", "provider_symbol"}:
             penalty += 0.30
         elif disc.field in {"close", "adjusted_close"}:
             penalty += 0.15
@@ -475,6 +488,23 @@ def build_discrepancy_report(
     discrepancies: list[DiscrepancyRow] = []
     missing_primary = 0
     missing_secondary = 0
+
+    if not symbol.strip() and not norm_primary.empty and not norm_secondary.empty:
+        p_sym = str(norm_primary["provider_symbol"].iloc[0] or "").strip()
+        s_sym = str(norm_secondary["provider_symbol"].iloc[0] or "").strip()
+        if p_sym and s_sym and p_sym.upper() != s_sym.upper() and all_dates:
+            discrepancies.append(
+                DiscrepancyRow(
+                    symbol=sym,
+                    date=all_dates[0],
+                    field="provider_symbol",
+                    provider_a=p_source,
+                    value_a=p_sym,
+                    provider_b=s_source,
+                    value_b=s_sym,
+                    message=f"Cross-provider symbol mismatch: {p_source}={p_sym} vs {s_source}={s_sym}.",
+                )
+            )
 
     # A field one provider never supplies is reported once, not once per bar.
     absent_fields: dict[str, str] = {}
@@ -636,9 +666,9 @@ def build_discrepancy_report(
                     )
                 )
 
-        # 6. Currency
-        curr_p = str(row_p.get("currency") or "").strip().upper()
-        curr_s = str(row_s.get("currency") or "").strip().upper()
+        # 6. Currency (preserve minor-unit distinction such as GBp vs GBP)
+        curr_p = _currency_unit_key(str(row_p.get("currency") or ""))
+        curr_s = _currency_unit_key(str(row_s.get("currency") or ""))
         if curr_p and curr_s and curr_p != curr_s:
             discrepancies.append(
                 DiscrepancyRow(

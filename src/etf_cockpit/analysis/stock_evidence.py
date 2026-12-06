@@ -54,6 +54,10 @@ class MarketInputs:
     shares_fallback_known_at: datetime | None = None
     unavailable_reason: str | None = None
     market_cap_provider: float | None = None  # independent provider market cap (reporting currency), consistency check only
+    # Evidenced split events (date, new shares per old share) and the first date from which the split history is
+    # evidenced. ``None`` means the caller supplies share counts and prices on one basis (no stored price history).
+    splits: tuple[tuple[date, float], ...] = ()
+    splits_evidenced_from: date | None = None
 
 
 @dataclass(frozen=True)
@@ -229,6 +233,12 @@ def _metric(key: str, **kwargs: object) -> Metric:
     return Metric(**values)  # type: ignore[arg-type]
 
 
+def _preferred(period: sm.Period) -> float:
+    """Reported equity-classified preferred stock of a balance (zero when the filing reports none)."""
+
+    return sm._finite(period.values.get("preferred_equity")) or 0.0
+
+
 def _missing(key: str, reason: str, formula: str = "") -> Metric:
     return _metric(key, value=None, status=sm.UNAVAILABLE, reason=reason, formula=formula)
 
@@ -388,6 +398,13 @@ class _Builder:
                 self.notes.append(self.share_count_reason + "; market capitalization is unavailable.")
                 return None, None, None
             filed = balance.values["shares_outstanding"]
+            if market.splits_evidenced_from is not None and market.price_date is not None:
+                # the filed count is dated by its filing; the price is as traded on the price date: put both on one share basis
+                if balance.period_end < market.splits_evidenced_from:
+                    self.share_count_reason = "split history is not evidenced since the filed share count's date, so its share basis is unverified"
+                    self.notes.append(self.share_count_reason + "; market capitalization is unavailable.")
+                    return None, None, None
+                filed *= sm.split_factor(market.splits, balance.period_end, market.price_date)
             tolerance = float(self.valuation.get("share_count_tolerance", 0.25))
             if provider_ok and market.shares_fallback and not (1 / (1 + tolerance) <= filed / market.shares_fallback <= 1 + tolerance):
                 self.share_count_reason = (
@@ -408,7 +425,7 @@ class _Builder:
             return None, self.share_count_reason or "no share count from a source known at the decision time", {}
         value = sm.market_cap(price, shares)
         if value is None:
-            return None, "price or share count is not positive", {}
+            return None, "price and shares must give a positive, finite market capitalization", {}
         consistent, mismatch = sm.price_shares_consistency(price, shares, self.market.market_cap_provider, tolerance=float(self.valuation.get("share_count_tolerance", 0.25)))
         if consistent is False:
             self.notes.append(f"{mismatch}; market capitalization is unavailable.")
@@ -510,9 +527,9 @@ class _Builder:
                 None if opening is None else opening.values["equity_parent"],
                 None if close is None else close.values["equity_parent"],
             )
-            if close is not None and opening is not None and (
-                self._period_currency_mismatch(close, ("equity_parent",), window.currency)
-                or self._period_currency_mismatch(opening, ("equity_parent",), window.currency)
+            if close is not None and any(
+                self._period_currency_mismatch(balance, ("equity_parent",), window.currency)
+                for balance in (close, opening) if balance is not None
             ):
                 base = _missing("roe", "currency_mismatch between income and equity")
             elif identity_reason is not None:
@@ -735,13 +752,12 @@ class _Builder:
             self.metrics["net_debt"] = _missing("net_debt", reason, "debt + leases - cash and short-term investments")
         else:
             cash_field = "cash_sti" if latest.values.get("cash_sti") is not None else "cash"
-            cash_value = latest.values.get(cash_field)
             balance_fields = ["ib_debt", cash_field]
             balance_currency = self._period_currency(latest, balance_fields)
             if str(latest.values.get("__currency_cash_sti") or "") == "currency_mismatch":
                 self.metrics["net_debt"] = _missing("net_debt", "currency_mismatch between cash and short-term investments")
                 latest = None
-            elif cash_value is None:
+            elif latest.blocked_state("cash_sti") or not latest.has(cash_field):
                 self.metrics["net_debt"] = _missing("net_debt", "cash and short-term investments are unavailable on the latest debt balance", "debt + leases - cash and short-term investments")
                 latest = None
             elif balance_currency is None:
@@ -752,6 +768,9 @@ class _Builder:
             lease_currency_mismatch = str(latest.values.get("__currency_lease_liabilities") or "") == "currency_mismatch"
             if lease_currency_mismatch or (lease is not None and self._period_currency_mismatch(latest, ("lease_liabilities",), balance_currency)):
                 self.metrics["net_debt"] = _missing("net_debt", "currency_mismatch between debt and lease liabilities")
+                latest = None
+            elif latest.blocked_state("lease_liabilities") or (lease is not None and not latest.has("lease_liabilities")):
+                self.metrics["net_debt"] = _missing("net_debt", "lease liabilities are unavailable on the latest debt balance")
                 latest = None
         if latest is not None:
             lease = latest.values.get("lease_liabilities")
@@ -866,9 +885,13 @@ class _Builder:
         elif net.available and net.as_of != minority.period_end.isoformat():
             ev = None
             ev_reason = f"period_mismatch between net debt ({net.as_of}) and minority interest ({minority.period_end.isoformat()}); an enterprise value never combines claims from different balance sheets"
+        elif self._period_currency_mismatch(minority, ("preferred_equity",), self.reporting_currency or ""):
+            ev = None
+            ev_reason = "currency_mismatch between market cap and preferred equity"
         else:
-            ev = sm.enterprise_value(mcap, net.value if net.available else None, minority.values["minority_interest"])
-            ev_reason = f"needs net debt: {net.reason}"
+            # equity-classified preferred stock is a senior claim the ordinary market cap does not hold (book value)
+            ev = sm.enterprise_value(mcap, net.value if net.available else None, minority.values["minority_interest"] + _preferred(minority))
+            ev_reason = "enterprise value is outside the finite range" if net.available else f"needs net debt: {net.reason}"
         if ev is None:
             self.metrics["ev"] = _missing("ev", ev_reason, "market cap + net debt + minority interest")
         else:
@@ -876,20 +899,21 @@ class _Builder:
         ni_window = self.window("net_income_parent", parent=True)
         ebit_window = self.window("ebit")
         revenue_window = self.window("revenue")
-        self.multiple("pe", mcap, ni_window, "net_income_parent", "market cap / net income to parent", "net income to parent")
+        equity = sm.latest_balance(self.known, ["equity_parent"])
+        preferred_less = "preferred_dividends" if equity is not None and _preferred(equity) > 0 else None
+        self.multiple("pe", mcap, ni_window, "net_income_parent", "market cap / net income to parent", "net income to parent", less=preferred_less)
         self.multiple("ev_ebit", ev, ebit_window, "ebit", "EV / EBIT", "EBIT")
         self.multiple("ev_sales", ev, revenue_window, "revenue", "EV / revenue", "revenue")
-        equity = sm.latest_balance(self.known, ["equity_parent"])
         if equity is None:
             self.metrics["pb"] = _missing("pb", "no parent equity is known at the decision time", "market cap / parent equity")
-        elif self._period_currency_mismatch(equity, ("equity_parent",), self.reporting_currency or ""):
+        elif self._period_currency_mismatch(equity, ("equity_parent", "preferred_equity"), self.reporting_currency or ""):
             self.metrics["pb"] = _missing("pb", "currency_mismatch between market cap and equity")
         elif (equity_block := self._balance_block(equity)) is not None:
             self.metrics["pb"] = _missing("pb", equity_block, "market cap / parent equity")
         elif (tiny := self._tiny_denominator({"parent equity": equity.values["equity_parent"]}, equity.values.get("total_assets") if equity.has("total_assets") else None)) is not None:
             self.metrics["pb"] = _missing("pb", tiny, "market cap / parent equity")
         else:
-            base = sm.multiple("pb", "P/B", mcap, equity.values["equity_parent"], formula="market cap / parent equity", denominator_name="parent equity")
+            base = sm.multiple("pb", "P/B", mcap, equity.values["equity_parent"] - _preferred(equity), formula="market cap / parent equity", denominator_name="parent equity")
             self.metrics["pb"] = _from("pb", base, basis="latest balance", as_of=equity.period_end.isoformat(), currency=equity.currency, source=equity.source)
         fcf = self.metrics["fcf"]
         if fcf.available and fcf.currency == self.reporting_currency:
@@ -918,7 +942,7 @@ class _Builder:
             return _missing(key, str(item.reason or "currency_mismatch between income and market cap"), formula)
         return _from(key, sm.yield_of(key, METRIC_LABELS[key][0], item.value, mcap, formula=formula), basis=item.basis, as_of=item.as_of, source=item.source)
 
-    def multiple(self, key: str, numerator: float | None, window: sm.Window | None, item: str, formula: str, denominator_name: str) -> None:
+    def multiple(self, key: str, numerator: float | None, window: sm.Window | None, item: str, formula: str, denominator_name: str, *, less: str | None = None) -> None:
         if window is None:
             self.metrics[key] = _missing(key, self._no_window(denominator_name, (item,), parent=key == "pe"), formula)
             return
@@ -932,7 +956,14 @@ class _Builder:
         if key.startswith("ev_") and (mismatch := self._balance_flow_reason(self.metrics["ev"], window.end)) is not None:
             self.metrics[key] = _missing(key, mismatch, formula)
             return
-        base = sm.multiple(key, METRIC_LABELS[key][0], numerator, sm.window_sum(window, item), formula=formula, denominator_name=denominator_name)
+        denominator = sm.window_sum(window, item)
+        if less is not None:
+            deduction = sm.window_sum(window, less)
+            if deduction is None:
+                self.metrics[key] = _missing(key, f"preferred_claim_unverified: preferred stock is reported but {less} for the {window.basis} window is not", formula)
+                return
+            denominator = None if denominator is None else denominator - deduction
+        base = sm.multiple(key, METRIC_LABELS[key][0], numerator, denominator, formula=formula, denominator_name=denominator_name)
         context = self._ctx(window)
         if key.startswith("ev_"):
             context["as_of"] = min(str(self.metrics["ev"].as_of), window.end.isoformat())
@@ -970,6 +1001,16 @@ class _Builder:
     def _usable_values(period: Period) -> dict[str, float]:
         return {name: value for name, value in period.values.items() if period.usable(name)}
 
+    def _dilution(self, prev: Period, opening: float | None, cur: Period, closing: float | None, ctx: dict[str, object]) -> Metric:
+        """Economic dilution: a pure split changes the count, not the owners' shares (FINAL-07)."""
+
+        market = self.market
+        if market.splits_evidenced_from is not None and opening is not None:
+            if prev.period_end < market.splits_evidenced_from:
+                return _missing("dilution", "split history is not evidenced across the fiscal years, so the share bases are unverified", "closing shares / opening shares - 1")
+            opening *= sm.split_factor(market.splits, prev.period_end, cur.period_end)
+        return _from("dilution", sm.dilution(opening, closing), **ctx)
+
     def quality_metrics(self) -> None:
         """Piotroski F, Beneish M, Altman Z, share dilution and the window-based quality ratios (never zero-filled).
 
@@ -1000,7 +1041,7 @@ class _Builder:
                     self.metrics[key] = _missing(key, "currency_mismatch between line items of the fiscal years")
                 else:
                     self.metrics[key] = _from(key, score(now, before), **ctx)
-            self.metrics["dilution"] = _from("dilution", sm.dilution(before.get("shares_outstanding"), now.get("shares_outstanding")), **ctx)
+            self.metrics["dilution"] = self._dilution(prev, before.get("shares_outstanding"), cur, now.get("shares_outstanding"), ctx)
         else:
             for key in ("piotroski_f", "beneish_m", "dilution"):
                 self.metrics[key] = _missing(key, str(pair_reason))

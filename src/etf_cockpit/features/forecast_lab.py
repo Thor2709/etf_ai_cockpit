@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from datetime import date
+import math
 
 import numpy as np
 import pandas as pd
@@ -997,7 +998,7 @@ def _pooled_mase(evaluated: pd.DataFrame, price_lookup: Mapping[str, pd.DataFram
             scales[key] = (
                 None
                 if prices is None or prices.empty
-                else float(_promotion_mase_scale(pd.to_numeric(prices["adjusted_close"], errors="coerce"), horizon))
+                else _promotion_mase_scale(pd.to_numeric(prices["adjusted_close"], errors="coerce"), horizon)
             )
         scale = scales[key]
         if scale is not None and scale > 0 and np.isfinite(error):
@@ -1011,8 +1012,8 @@ def _drift(values: pd.Series) -> tuple[float | None, str]:
         return None, "drift_pending"
     midpoint = max(1, len(clean) // 2)
     earlier, recent = clean.iloc[:midpoint], clean.iloc[midpoint:]
-    scale = max(float(clean.std(ddof=0)), 1e-9)
-    score = abs(float(recent.mean() - earlier.mean())) / scale
+    within = math.sqrt((float(((earlier - earlier.mean()) ** 2).sum()) + float(((recent - recent.mean()) ** 2).sum())) / len(clean))
+    score = abs(float(recent.mean() - earlier.mean())) / max(within, 1e-6)
     return _rounded(score), "monitor" if score >= 1.0 else "stable"
 
 

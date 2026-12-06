@@ -268,14 +268,14 @@ class LocalFeatureStore:
         decisions = _decision_dates(decision_times)
         source = prices.copy()
         source["__date"] = _timestamps(source[date_column])
-        source["__price"] = pd.to_numeric(source[price_column], errors="coerce")
+        source["__price"] = pd.to_numeric(source[price_column], errors="coerce").astype(float)
         benchmark = _prepare_benchmark(benchmark_prices, date_column, price_column) if benchmark_prices is not None else None
         rows: list[dict[str, object]] = []
         availability_column = next((name for name in ("available_at", "known_at") if name in source.columns), None)
         if availability_column is not None:
             source["__known"] = _available_timestamps(source[availability_column])
         for entity, group in source.groupby(entity_column, sort=True):
-            group = group.dropna(subset=["__price"])
+            group = group.dropna(subset=["__date"])
             if availability_column is not None:
                 # Latest known revision wins; price only breaks an exact known_at tie deterministically.
                 ordered = group.sort_values(["__date", "__known", "__price"], kind="stable", na_position="first")
@@ -283,6 +283,7 @@ class LocalFeatureStore:
                 ordered = group.sort_values(["__date", "__price"], kind="stable")  # no known_at: equal-date revisions resolve by price, not input order
             # One row per date: a duplicate revision must not shift the positional horizon indexing.
             group = ordered.drop_duplicates("__date", keep="last").reset_index(drop=True)
+            valid_prices = group["__price"].between(0.0, math.inf, inclusive="neither")
             if availability_column is not None:
                 # The decision-time price must have been KNOWN at the decision; later outcomes are not filtered.
                 origin_rows = ordered.dropna(subset=["__known"])
@@ -307,7 +308,11 @@ class LocalFeatureStore:
                     target_position = current_position + definition.horizon_days
                     future = group.iloc[target_position : target_position + 1]
                     end_cutoff = future.iloc[0]["__date"] if not future.empty else decision + pd.Timedelta(days=definition.horizon_days)
-                    if future.empty or current_price == 0:
+                    if (
+                        future.empty
+                        or not 0.0 < current_price < math.inf
+                        or not valid_prices.iloc[current_position + 1 : target_position + 1].all()
+                    ):
                         output[definition.target_id] = None
                         output[f"{definition.target_id}__end_time"] = None
                         continue
@@ -587,9 +592,12 @@ def _forward_benchmark_return(frame: pd.DataFrame, start: pd.Timestamp, end: pd.
     # Excess returns require a benchmark close on the target's own end date; a nearby shorter
     # horizon is not comparable with the instrument return.
     right = frame[frame["__date"].eq(end)]
-    if left.empty or right.empty or float(left.iloc[0]["__price"]) == 0:
+    if "__known" in frame.columns and not right.empty:
+        # the outcome is the latest revision of the end close; two prices in that revision are a conflict, not a choice
+        right = right[right["__known"].eq(right["__known"].max())]
+    if left.empty or right.empty or right["__price"].nunique() != 1 or not float(left.iloc[0]["__price"]) > 0:
         return None
-    return float(right.iloc[0]["__price"]) / float(left.iloc[0]["__price"]) - 1.0
+    return float(right.iloc[-1]["__price"]) / float(left.iloc[0]["__price"]) - 1.0
 
 
 __all__ = [

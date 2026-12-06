@@ -140,7 +140,10 @@ def compute_wacc(inputs: Mapping[str, object]) -> dict[str, object]:
 
 
 def build_cost_of_capital_ledger(assumptions: Mapping[str, object] | None) -> CostOfCapitalLedger:
-    """Build the shared ledger from assumptions; conflicting WACC aliases leave WACC unavailable (never averaged)."""
+    """Build the shared ledger, reusing the CAPM equity rate when WACC is calculated.
+
+    An explicit equity rate that disagrees with the calculated rate makes WACC unavailable.
+    """
 
     raw = assumptions or {}
     risk_free = _float(raw.get("risk_free_rate"))
@@ -148,8 +151,6 @@ def build_cost_of_capital_ledger(assumptions: Mapping[str, object] | None) -> Co
     beta = _float(raw.get("beta"))
     cost_of_equity = _float(raw.get("cost_of_equity"))
     sources = {name: str(raw.get(name) or "").strip() for name in ("risk_free_source", "equity_risk_premium_source", "beta_source")}
-    if cost_of_equity is None and None not in (risk_free, premium, beta):
-        cost_of_equity = risk_free + beta * premium  # CAPM
     wacc_values = {name: _float(raw.get(name)) for name in ("wacc", "cost_of_capital", "discount_rate")}
     present = {name: value for name, value in wacc_values.items() if value is not None}
     conflicts: list[str] = []
@@ -162,8 +163,24 @@ def build_cost_of_capital_ledger(assumptions: Mapping[str, object] | None) -> Co
     wacc_build = None
     structure = raw.get("wacc_inputs")
     if not present and isinstance(structure, Mapping):  # only when no WACC alias is given
-        wacc_build = compute_wacc({"risk_free_rate": risk_free, "equity_risk_premium": premium, "beta": beta, **structure})
-        wacc = _float(wacc_build["wacc"])
+        capm = {"risk_free_rate": risk_free, "equity_risk_premium": premium, "beta": beta}
+        inputs = {**capm, **structure}
+        wacc_build = compute_wacc(inputs)
+        built_equity = _float(wacc_build.get("cost_of_equity"))
+        if built_equity is not None:
+            mismatched = [name for name, value in capm.items() if value is not None and value != _float(inputs[name])]
+            if mismatched:
+                conflicts.append("CAPM inputs disagree: " + ", ".join(mismatched))
+            if cost_of_equity is not None and not math.isclose(cost_of_equity, built_equity, rel_tol=1e-12, abs_tol=1e-12):
+                conflicts.append("Explicit cost of equity disagrees with the calculated WACC input.")
+            if conflicts:
+                wacc_build = {"status": "unavailable", "reason": " ".join(conflicts), "wacc": None, "execution_allowed": False}
+            else:
+                risk_free, premium, beta = (_float(inputs[name]) for name in capm)
+                cost_of_equity = built_equity
+                wacc = _float(wacc_build["wacc"])
+    if cost_of_equity is None and None not in (risk_free, premium, beta):
+        cost_of_equity = risk_free + beta * premium
     observed = (
         None not in (risk_free, premium, beta)
         and all(sources.values())
@@ -1096,7 +1113,8 @@ def _adjusted_history(
             if current is None:
                 raise ValueError(f"intangible_input_unavailable: missing disclosed {metric}")
             capitalised_expense += current * rate
-            for cohort_index in range(max(0, index - life + 1), index + 1):
+            # a cohort amortises 1/life in each of the `life` years after it is spent, so the oldest is `life` years old
+            for cohort_index in range(max(0, index - life), index + 1):
                 cohort_value = _float(reported[cohort_index].get(metric))
                 if cohort_value is None:
                     raise ValueError(f"intangible_input_unavailable: missing disclosed {metric}")
@@ -1375,7 +1393,8 @@ def _rate(value: object) -> float | None:
 
 def _divide(numerator: object, denominator: object) -> float | None:
     top, bottom = _float(numerator), _float(denominator)
-    return None if top is None or bottom in (None, 0.0) else top / bottom
+    # a zero or negative capital, revenue or income base gives no meaningful ratio (two negatives make a false positive)
+    return None if top is None or bottom is None or bottom <= 0.0 else top / bottom
 
 
 def _sum(*values: float | None) -> float | None:

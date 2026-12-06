@@ -8,7 +8,7 @@ import pandas as pd
 def drawdown(prices: pd.Series, *, offsets: np.ndarray | None = None) -> pd.Series:
     """Price over its running peak minus one. ``offsets`` splits a frame sorted by (id, date) into instrument groups ``[offsets[g], offsets[g + 1])``."""
 
-    values = prices.astype(float)
+    values = prices.astype(float).where(lambda price: price > 0)  # undefined for a price <= 0
     bounds = np.array([0, len(values)], dtype=np.int64) if offsets is None else offsets
     running_peak = values.groupby(np.repeat(np.arange(len(bounds) - 1), np.diff(bounds)), sort=False).cummax()
     return values / running_peak - 1.0

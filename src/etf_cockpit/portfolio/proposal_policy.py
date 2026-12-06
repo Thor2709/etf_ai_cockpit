@@ -184,6 +184,8 @@ def build_proposal_decision(request: ProposalRequest) -> ProposalDecision:
         raise ValueError("instrument_id must not be blank")
     if request.current_quantity < 0 or request.target_quantity < 0:
         raise ValueError("quantities must be non-negative")
+    if not (math.isfinite(request.current_quantity) and math.isfinite(request.target_quantity)):
+        raise ValueError("quantities must be finite")
     if request.expires_at <= request.as_of:
         raise ValueError("expires_at must be after as_of")
     authority_policy_checksum, resolved_stages, max_quantity_delta, required_approvals = _resolve_authority(request)

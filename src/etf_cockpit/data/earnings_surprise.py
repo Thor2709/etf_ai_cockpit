@@ -34,6 +34,7 @@ DATASET_ID = "earnings_information"
 FEATURES = ("sue_revenue", "filing_reaction_3s")
 _REVENUE_TAGS = ("Revenues", "RevenueFromContractWithCustomerExcludingAssessedTax", "SalesRevenueNet", "Revenue")
 _US = {"US", "USA", "UNITED STATES"}
+_ISSUER_CALENDAR = "XNYS"  # only US issuers reach the reaction: their listing sessions
 _MIN_DIFFERENCES, _MAX_DIFFERENCES = 6, 8
 
 
@@ -79,8 +80,8 @@ def _receipt(quarter: dict, tables: list[dict], acceptances: dict) -> tuple[date
             if (form == "8-K" and "2.02" in str(items).split(",") and entry and entry["accepted"]
                     and quarter["end"] < entry["filed"] <= quarter["filed"]):
                 candidates.append((datetime.fromisoformat(entry["accepted"]), accn, entry["filed"]))
-    if candidates:
-        accepted, accn, filed = min(candidates)
+    if len(candidates) == 1:  # several releases in the window do not prove which one carries the quarter
+        accepted, accn, filed = candidates[0]
         return accepted, datetime.fromisoformat(fact_known_at({"filed": filed, "accn": accn}, acceptances)), "8-K item 2.02", accn
     entry = acceptances.get(quarter["accn"])
     accepted = datetime.fromisoformat(entry["accepted"]) if entry and entry["accepted"] else quarter["known"]
@@ -117,7 +118,7 @@ def _reaction(instrument_id: str, receipt: datetime, exact_acceptance: bool, pri
     if prices.empty:
         return {"status": "unavailable", "reason": f"{instrument_id}:entry_close_missing"}
     day = receipt.date()
-    schedule = xcals.get_calendar("XETR", start=str(day - timedelta(days=10)), end=str(day + timedelta(days=20))).schedule
+    schedule = xcals.get_calendar(_ISSUER_CALENDAR, start=str(day - timedelta(days=10)), end=str(day + timedelta(days=20))).schedule
     after = (schedule["close"] > pd.Timestamp(receipt)).to_numpy().nonzero()[0]
     if len(after) == 0 or after[0] < 1 or after[0] + 2 >= len(schedule):
         return {"status": "unavailable", "reason": "trading_window_unavailable"}

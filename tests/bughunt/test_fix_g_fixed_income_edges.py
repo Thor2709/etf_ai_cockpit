@@ -73,5 +73,5 @@ def test_default_return_scales_with_dirty_value_without_curve():
         bond, 90, default_probability=D(".1"), recovery_rate=D(".4"),
         fx_return=D(0), cost_bps=D(0),
     )
-    # PD x LGD = 0.06 of face = 6 per 100 face over a dirty value of 80.
-    assert calculate_fixed_income_return_decomposition(item).default_recovery == D("-6") / D(80)
+    # PD x (dirty 80 - recovery 40) = 4 per 100 face over a dirty value of 80 (audit NEW-58).
+    assert calculate_fixed_income_return_decomposition(item).default_recovery == D("-4") / D(80)

@@ -350,8 +350,8 @@ def build_claim_path(
             return ECClaimPath(periods=tuple(points), reason_codes=("CLAIM_POOL_EVIDENCE_MISSING",))
         owner_earnings = total_earnings * current
         self_earnings = total_earnings - owner_earnings
-        owner_distribution = owner_earnings * owner_ratio
-        self_distribution = self_earnings * self_ratio
+        owner_distribution = max(0.0, owner_earnings) * owner_ratio
+        self_distribution = max(0.0, self_earnings) * self_ratio
         owner += owner_earnings - owner_distribution
         self_owned += self_earnings - self_distribution
         denominator = owner + self_owned

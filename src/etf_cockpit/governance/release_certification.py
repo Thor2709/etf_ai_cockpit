@@ -16,11 +16,14 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 from etf_cockpit.core.secure_update import SIGNING_KEY_ENV, detached_signature_errors
 
 
 CERTIFICATION_SCHEMA_VERSION = "release-certification.v1"
 REGISTRY_PATH = Path("issues/issue_registry.json")
+LEGAL_TERMS_REGISTRY_PATH = Path("configs/legal_terms_registry.yaml")
 CERTIFICATION_ISSUE_ID = "ISSUE-0152"
 
 ACCEPTED_FINAL_STATUSES = frozenset(
@@ -110,6 +113,39 @@ def _signed_manifest_status(root: Path, release_commit: str) -> tuple[str, str]:
     return "passed", "signed release manifest matches the current candidate"
 
 
+def _legal_terms_review_status(root: Path, legal_record: dict[str, Any] | None) -> tuple[str, str, str | None]:
+    if legal_record is None:
+        return "blocked", "ISSUE-0149 is missing", "ISSUE-0149 is absent from the canonical registry"
+    label = _record_label(legal_record)
+    if legal_record.get("programme_status") == "hardening_required":
+        return (
+            "blocked",
+            label,
+            "ISSUE-0149 remains hardening_required pending professional legal review and repository licence evidence",
+        )
+    terms_path = root / LEGAL_TERMS_REGISTRY_PATH
+    if terms_path.is_file():
+        try:
+            payload = yaml.safe_load(terms_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, yaml.YAMLError) as exc:
+            return "blocked", f"{label}; legal terms registry invalid: {exc}", f"legal terms registry invalid: {exc}"
+        if not isinstance(payload, dict):
+            return "blocked", f"{label}; legal terms registry invalid: must be a mapping", "legal terms registry invalid: must be a mapping"
+        review_status = str(payload.get("review_status", "")).strip().lower()
+        prof_req = bool(payload.get("professional_review_required", False))
+        if review_status == "hardening_required" or prof_req:
+            evidence = (
+                f"{label}; legal terms registry review_status={review_status or 'unknown'} "
+                f"professional_review_required={str(prof_req).lower()}"
+            )
+            return (
+                "blocked",
+                evidence,
+                "legal terms registry still requires professional legal review and licence sign-off",
+            )
+    return "passed", label, None
+
+
 def release_certification_report(root: Path) -> dict[str, Any]:
     """Build a deterministic, local-only certification report."""
 
@@ -146,6 +182,7 @@ def release_certification_report(root: Path) -> dict[str, Any]:
     ]
     high_priority_unresolved = [record for record in unresolved if _high_priority(record.get("priority"))]
     legal_record = next((record for record in records if record.get("canonical_id") == "ISSUE-0149"), None)
+    legal_status, legal_evidence, legal_blocker = _legal_terms_review_status(root, legal_record)
     manifest_status, manifest_evidence = _signed_manifest_status(root, release_commit)
     report["accepted_limitations"].extend(
         f"{record.get('canonical_id', 'unknown')} (deferred): {record.get('title') or 'no title recorded'}"
@@ -181,8 +218,8 @@ def release_certification_report(root: Path) -> dict[str, Any]:
         },
         {
             "check_id": "legal_terms_review",
-            "status": "passed" if legal_record and legal_record.get("programme_status") != "hardening_required" else "blocked",
-            "evidence": _record_label(legal_record) if legal_record else "ISSUE-0149 is missing",
+            "status": legal_status,
+            "evidence": legal_evidence,
         },
         {
             "check_id": "signed_release_manifest",
@@ -211,12 +248,8 @@ def release_certification_report(root: Path) -> dict[str, Any]:
             "unresolved P0/P1 records remain: "
             + ", ".join(_record_label(record) for record in high_priority_unresolved)
         )
-    if legal_record and legal_record.get("programme_status") == "hardening_required":
-        report["blockers"].append(
-            "ISSUE-0149 remains hardening_required pending professional legal review and repository licence evidence"
-        )
-    elif legal_record is None:
-        report["blockers"].append("ISSUE-0149 is absent from the canonical registry")
+    if legal_blocker:
+        report["blockers"].append(legal_blocker)
     if manifest_status != "passed":
         report["blockers"].append(manifest_evidence)
     report["failures"] = list(report["blockers"])

@@ -365,6 +365,8 @@ def _ar1_drift(returns: pd.Series, *, horizon: int = 1) -> float:
     current = returns.iloc[1:].to_numpy(dtype=float)
     denominator = float(np.dot(previous, previous) + 1e-6)
     coefficient = float(np.dot(previous, current) / denominator)
+    if not abs(coefficient) < 1.0:
+        return float(returns.mean()) * horizon
     prediction = float(returns.iloc[-1])
     total = 0.0
     for _ in range(horizon):

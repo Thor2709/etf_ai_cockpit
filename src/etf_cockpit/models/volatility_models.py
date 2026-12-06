@@ -31,6 +31,8 @@ class VarianceForecast(NamedTuple):
 
 
 def ewma_variance_forecast(log_returns: pd.Series, horizon: int) -> float:
+    if isinstance(horizon, bool) or not isinstance(horizon, (int, np.integer)) or horizon < 1:
+        raise ValueError("horizon must be an integer >= 1")
     daily_vol = float(ewma_volatility(log_returns).iloc[-1])
     return horizon * daily_vol**2 / TRADING_DAYS_PER_YEAR
 
@@ -58,6 +60,10 @@ def gjr_garch_variance_forecast(log_returns: pd.Series, horizon: int) -> Varianc
 
 def qlike(forecast_variance: np.ndarray, realised_variance: np.ndarray) -> float:
     """Mean QLIKE on variance; both arguments are floored at ``VARIANCE_EPSILON``."""
+    for values in (forecast_variance, realised_variance):
+        array = np.asarray(values, dtype=float)
+        if not np.isfinite(array).all() or (array < 0).any():
+            raise ValueError("variances must be finite and non-negative")
     ratio = np.maximum(realised_variance, VARIANCE_EPSILON) / np.maximum(forecast_variance, VARIANCE_EPSILON)
     return float(np.mean(ratio - np.log(ratio) - 1.0))
 

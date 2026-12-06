@@ -24,7 +24,7 @@ import json
 import os
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Sequence
 
@@ -34,6 +34,7 @@ import pyarrow.parquet
 
 from etf_cockpit.analysis.decision.rank_validation import (
     LICENSED_INTERVALS,
+    PriceMultiplier,
     RankerSpec,
     ReplayInputs,
     attach_fundamental_evidence,
@@ -48,6 +49,7 @@ from etf_cockpit.analysis.decision.rank_validation import (
     window_decision_times,
 )
 from etf_cockpit.core.code_digest import code_digest
+from etf_cockpit.data.fx_data import EurRateBook, load_fx_rates, major_currency
 from etf_cockpit.data.import_pipeline import reconstructed_price_availability
 from etf_cockpit.data.provenance import sha256_dataframe
 from etf_cockpit.portfolio.benchmark_reference import (
@@ -59,6 +61,7 @@ from etf_cockpit.portfolio.benchmark_reference import (
 
 
 _PRICE_RELATIVE = Path("data") / "validated" / "prices" / "prices_daily.parquet"
+_FX_RELATIVE = Path("data") / "clean" / "fx.parquet"
 _DEFAULT_SCOPE = "listing:euronext_oslo:all"
 _VWCE_ID = "VWCE"  # the universe id (configs/universe.yaml)
 _VWCE_PROXY_RELATIVE = Path("data") / "reference" / f"{VWCE_PROXY_FILE}.parquet"
@@ -72,15 +75,21 @@ _SHADOW_METRICS = (
     ("piotroski_f", "piotroski_f", 1.0),
     ("shareholder_yield", "shareholder_yield", 1.0),
 )
+# A shadow row is built once per filing version, so a market-cap denominator is the one known at that filing (FINAL-08).
+_SHADOW_VALUATION_BASIS = {
+    "shareholder_yield": "filing_version_price: trailing distributions / market cap at the filing's knowledge time; "
+                         "not repriced at later decision dates",
+}
 _SHADOW_COMPONENTS = tuple(column for _, column, _ in _SHADOW_METRICS) + ("asset_growth_neg",)
-_SHADOW_COLUMNS = ["instrument_id", "effective_at", "known_at", *_SHADOW_COMPONENTS]
+_SHADOW_COLUMNS = ["instrument_id", "effective_at", "known_at", *_SHADOW_COMPONENTS,
+                   *(f"{column}_as_of" for column in _SHADOW_COMPONENTS)]
 # every price column a reader of the report reads (replay, comparators, shadow market inputs, VWCE splice); the rest stay unread
 _PRICE_COLUMNS = frozenset({
     "instrument_id", "etf_id", "date", "known_at", "adjusted_close", "delisted", "delisting_return",
-    "close", "currency", "dividends", "stock_splits", "actions_evidenced", "as_traded_split_factor",
+    "close", "currency", "dividends", "stock_splits", "actions_evidenced", "as_traded_split_factor", "available_at",
 })
 # the columns the window replays read; the shadow and splice inputs are not kept through the replays
-_WINDOW_COLUMNS = ("instrument_id", "date", "known_at", "adjusted_close", "delisted", "delisting_return")
+_WINDOW_COLUMNS = ("instrument_id", "date", "known_at", "adjusted_close", "currency", "delisted", "delisting_return")
 
 
 def _read_table(path: Path | None, columns: frozenset[str] | None = None) -> pd.DataFrame:
@@ -206,7 +215,9 @@ def _shadow_rows(root: Path, prices: pd.DataFrame, *, reconstructed: bool = Fals
 
     from etf_cockpit.analysis import stock_metrics as sm
     from etf_cockpit.analysis.stock_evidence import build_stock_evidence
-    from etf_cockpit.analysis.stock_universe import as_traded_kernel_ready, as_traded_prefixes, market_inputs
+    from etf_cockpit.analysis.stock_universe import (
+        as_traded_kernel_ready, as_traded_prefixes, market_inputs, with_as_traded_factors,
+    )
     from etf_cockpit.data import stock_fundamentals as store
 
     frame = store.read_periods(root)
@@ -245,17 +256,19 @@ def _shadow_rows(root: Path, prices: pd.DataFrame, *, reconstructed: bool = Fals
         periods = store.periods_for(instrument, period_rows(instrument), chain)
         history = price_rows(instrument).sort_values("date") if price_rows is not None else traded
         versions = [(known, visible) for known in sorted({period.known_at for period in periods}) if (visible := sm.known_periods(periods, known))]
-        # stamps that never fall make each version's bars a prefix: one kernel call gives every version's as-traded closes
+        # The kernel reads only eligible price rows. The full split series reverses vendor back-adjustment.
         stamps = history["_known"] if not history.empty else None
         bars_all = history.drop(columns="_known") if stamps is not None else history
         prepared = None
         if stamps is not None and stamps.notna().all() and stamps.is_monotonic_increasing and as_traded_kernel_ready(bars_all):
             cuts = np.array([pd.Timestamp(known).tz_convert("UTC").tz_localize(None) for known, _ in versions], dtype="datetime64[ns]")
             ends = np.searchsorted(stamps.to_numpy(dtype="datetime64[ns]"), cuts, side="right")
-            prepared = as_traded_prefixes(bars_all, [(int(end), known) for end, (known, _) in zip(ends, versions)])
+            prepared = as_traded_prefixes(bars_all, [(len(bars_all), known) for known, _ in versions])
+        elif stamps is not None:
+            bars_all = with_as_traded_factors(bars_all)
         for index, (known, visible) in enumerate(versions):
             if prepared is None:
-                bars = history.loc[history["_known"] <= known].drop(columns="_known") if not history.empty else history
+                bars = bars_all.loc[stamps <= known] if stamps is not None else bars_all
             else:
                 bars = bars_all.iloc[: ends[index]]
             market = market_inputs(
@@ -269,6 +282,7 @@ def _shadow_rows(root: Path, prices: pd.DataFrame, *, reconstructed: bool = Fals
             for key, column, sign in _SHADOW_METRICS:
                 metric = metrics.get(key)
                 row[column] = sign * float(metric.value) if metric is not None and metric.available else float("nan")
+                row[f"{column}_as_of"] = metric.as_of if metric is not None else None
             latest = sm.latest_balance(visible, ["total_assets"])
             prior = sm.opening_balance(visible, latest.period_end, ["total_assets"]) if latest is not None else None
             row["asset_growth_neg"] = (
@@ -276,6 +290,7 @@ def _shadow_rows(root: Path, prices: pd.DataFrame, *, reconstructed: bool = Fals
                 if prior is not None and prior.currency == latest.currency and prior.values["total_assets"] > 0
                 else float("nan")
             )
+            row["asset_growth_neg_as_of"] = latest.period_end.isoformat() if latest is not None else None
             rows.append(row)
     result = pd.DataFrame(rows, columns=_SHADOW_COLUMNS)
     if path is not None:
@@ -287,6 +302,25 @@ def _shadow_rows(root: Path, prices: pd.DataFrame, *, reconstructed: bool = Fals
         except OSError:
             temp.unlink(missing_ok=True)
     return result
+
+
+def _eur_price_multiplier(fx: pd.DataFrame) -> PriceMultiplier:
+    @functools.lru_cache(maxsize=4)
+    def book(cutoff: pd.Timestamp) -> EurRateBook:
+        return EurRateBook(fx, known_by=cutoff)
+
+    @functools.cache
+    def rate(currency: str, day: date, cutoff: pd.Timestamp) -> float | None:
+        value = float(book(cutoff).series(currency, (day,)).rates.iloc[0])
+        return value if np.isfinite(value) and value > 0 else None
+
+    def multiplier(currency: object, day: date, cutoff: pd.Timestamp) -> float | None:
+        major = major_currency(currency)
+        if major == "EUR":
+            return 1.0
+        return rate(major, day, cutoff) if major else None
+
+    return multiplier
 
 
 def build_rank_validation_report(
@@ -324,6 +358,8 @@ def build_rank_validation_report(
         "generated_for": "research_only",
         "policy_version": base_policy.version,
         "price_known_at_basis": "stored_known_at_column_required",
+        "forward_return_currency": "EUR",
+        "forward_return_basis": "close_to_close_research",
         "inputs": {
             "prices_rows": int(len(prices)), "costs_rows": int(len(costs)),
             "cash_rows": int(len(cash)), "fundamental_rows": int(len(fundamentals)),
@@ -375,6 +411,10 @@ def build_rank_validation_report(
                 "pit_basis": "reconstructed", "scope": scope, "decision_days": len(interval_days),
                 "unbound_index_members": _unbound_index_members(store, scope),
             }
+    from etf_cockpit.data.stock_fundamentals import load_stock_config
+
+    reporting = load_stock_config(resolved_root).get("reporting", {}) or {}
+    fundamental_max_age = int(reporting.get("max_balance_staleness_days", 400))
     shadow_rows = _shadow_rows(resolved_root, prices, reconstructed=reconstructed_pit, cache=shadow_cache)
     shadow_components = [name for name in _SHADOW_COMPONENTS if shadow_rows[name].notna().any()]
     spliced = None
@@ -385,8 +425,16 @@ def build_rank_validation_report(
             "proxy_source_id": VWCE_PROXY_SYMBOL,
         }
     prices = prices[[name for name in prices.columns if name in _WINDOW_COLUMNS]]
+    fx_path = resolved_root / _FX_RELATIVE
+    try:
+        fx = load_fx_rates(fx_path) if fx_path.is_file() else pd.DataFrame()
+    except (OSError, ValueError, pyarrow.ArrowException):
+        fx = pd.DataFrame()
+    price_multiplier = _eur_price_multiplier(fx)
     # one parse of memberships, prices and costs for every replay of every window; the windows only read it
-    inputs = ReplayInputs(memberships, prices, costs, licensed_intervals=licensed_intervals)
+    inputs = ReplayInputs(
+        memberships, prices, costs, licensed_intervals=licensed_intervals, price_multiplier=price_multiplier,
+    )
 
     def run_window(window_years: int) -> dict[str, object]:
         coverage = window_coverage(prices, window_years)
@@ -403,7 +451,9 @@ def build_rank_validation_report(
         )
         evidence, skipped = price_momentum_risk_evidence(prices, times)
         benchmark = (
-            forward_comparator_frame(prices, benchmark_id, times, base_policy.holding_period_sessions)
+            forward_comparator_frame(
+                prices, benchmark_id, times, base_policy.holding_period_sessions, price_multiplier=price_multiplier,
+            )
             if benchmark_id else pd.DataFrame()
         )
         window: dict[str, object] = {
@@ -415,7 +465,8 @@ def build_rank_validation_report(
         if spliced is not None:  # only dates before the splice use the spliced series: their entry row is a proxy row
             splice = VWCE_SPLICE_DATE.isoformat()
             proxied = forward_comparator_frame(
-                spliced, benchmark_id, [text for text in times if text[:10] < splice], base_policy.holding_period_sessions
+                spliced, benchmark_id, [text for text in times if text[:10] < splice], base_policy.holding_period_sessions,
+                price_multiplier=price_multiplier,
             )
             parts = [frame for frame in (proxied, benchmark.loc[benchmark["decision_date"].ge(splice)]) if not frame.empty]
             benchmark = pd.concat(parts, ignore_index=True) if parts else proxied
@@ -444,7 +495,7 @@ def build_rank_validation_report(
         else:
             runs.append((
                 "fundamental_factors", research_policy(base_policy, fundamentals=True),
-                attach_fundamental_evidence(evidence, fundamentals),
+                attach_fundamental_evidence(evidence, fundamentals, max_age_days=fundamental_max_age),
             ))
         if not shadow_components:
             sections["shadow_quality_value"] = {
@@ -452,7 +503,9 @@ def build_rank_validation_report(
                 "reason": "no quality or value challenger has an available value in the period store; not filled",
             }
         else:
-            shadow_evidence = attach_fundamental_evidence(evidence, shadow_rows, shadow_components)
+            shadow_evidence = attach_fundamental_evidence(
+                evidence, shadow_rows, shadow_components, max_age_days=fundamental_max_age,
+            )
             for name in shadow_components:
                 if name not in shadow_evidence:
                     shadow_evidence[name] = float("nan")
@@ -475,6 +528,7 @@ def build_rank_validation_report(
                 "holdout": {name: item["holdout"][name] for name, item in per_challenger.items() if name in item["holdout"]},
                 "holdout_decision_times": first["holdout_decision_times"],
                 "unavailable_challengers": [name for name in _SHADOW_COMPONENTS if name not in shadow_components],
+                "valuation_basis": dict(_SHADOW_VALUATION_BASIS),
                 "promotion_applied": False, "rank_authority": False, "execution_allowed": False,
             }
         for label, policy, run_evidence in runs:

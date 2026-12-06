@@ -88,7 +88,7 @@ def test_tail_event_diagnostics_expose_worst_windows_and_loss_clustering() -> No
     assert diagnostics["loss_cluster_max_days"] == 4
     assert diagnostics["worst_drawdown_start"] == index[1].date()
     assert diagnostics["worst_drawdown_end"] == index[5].date()
-    assert diagnostics["worst_drawdown_duration_days"] == 5
+    assert diagnostics["worst_drawdown_duration_days"] == 6  # calendar days, 2 to 8 January (audit CALC-030)
 
 
 def test_tail_event_diagnostics_measure_loss_concentration_and_stress_alignment() -> None:

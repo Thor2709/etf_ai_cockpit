@@ -35,6 +35,18 @@ _SAFE_AUTHORITY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
 _TOLERANCE = 1e-12
 
 
+def _reconciling_sum(relative_return: float, residual: float | None, dimension_sums: list[float]) -> float:
+    """The dimension sum with the largest reconciliation gap (first on ties).
+
+    Sector, country, factor and the other dimensions each decompose the same relative return, so each
+    must reconcile with the residual on its own; adding them would count the return once per dimension.
+    """
+
+    if not dimension_sums:
+        return 0.0
+    return max(dimension_sums, key=lambda total: abs(relative_return - total - (residual or 0.0)))
+
+
 class BenchmarkDiagnosticsError(ValueError):
     """Raised when supplied attribution evidence violates the report contract."""
 
@@ -188,8 +200,14 @@ def build_benchmark_relative_report(
             "exactly one residual contribution is permitted"
         )
     residual = residual_rows[0].contribution if residual_rows else None
-    component_sum = math.fsum(
-        row.contribution for row in selected if row.dimension != "residual"
+    component_sum = _reconciling_sum(
+        relative_return,
+        residual,
+        [
+            math.fsum(row.contribution for row in selected if row.dimension == dimension)
+            for dimension in DIMENSIONS
+            if any(row.dimension == dimension for row in selected)
+        ],
     )
     reconciliation_gap = relative_return - component_sum - (residual or 0.0)
 
@@ -351,10 +369,11 @@ def verify_benchmark_relative_report(report: BenchmarkRelativeReport) -> bool:
         raise BenchmarkDiagnosticsError("reconciliation identity failed")
     if tuple(item.dimension for item in report.dimensions) != DIMENSIONS:
         raise BenchmarkDiagnosticsError("dimension structure is malformed")
-    contributions: list[float] = []
+    dimension_sums: list[float] = []
     for dimension in report.dimensions:
         if not isinstance(dimension, DimensionDiagnostic):
             raise BenchmarkDiagnosticsError("nested dimension is malformed")
+        contributions: list[float] = []
         for item in dimension.contributions:
             if (
                 not isinstance(item, Contribution)
@@ -368,9 +387,11 @@ def verify_benchmark_relative_report(report: BenchmarkRelativeReport) -> bool:
             _proportion(item.coverage, "coverage")
             _proportion(item.unresolved_weight, "unresolved_weight")
             contributions.append(item.contribution)
-    # Same exactly-rounded summation as the builder (math.fsum), so the identity check cannot
-    # fail or pass on accumulation order.
-    contribution_sum = math.fsum(contributions)
+        if contributions:
+            dimension_sums.append(math.fsum(contributions))
+    # Same exactly-rounded summation and dimension choice as the builder, so the identity check
+    # cannot fail or pass on accumulation order.
+    contribution_sum = _reconciling_sum(report.relative_return, report.residual, dimension_sums)
     if not math.isclose(
         contribution_sum, report.component_sum, rel_tol=0.0, abs_tol=1e-15
     ):

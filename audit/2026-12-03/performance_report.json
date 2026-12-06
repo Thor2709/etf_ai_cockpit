@@ -1,0 +1,312 @@
+{
+  "budgets_measured": 13,
+  "budgets_total": 13,
+  "generated_utc": "2026-12-03T02:47:54.140558+00:00",
+  "metrics": {
+    "algorithm_scores": {
+      "correctness_ok": true,
+      "limit": 30000,
+      "max": 61.704,
+      "n": 5,
+      "p50": 58.958,
+      "p95": 61.704,
+      "status": "pass",
+      "unit": "ms"
+    },
+    "app_peak_memory": {
+      "correctness_ok": true,
+      "limit": 1024,
+      "max": 203.01,
+      "n": 1,
+      "p50": 203.01,
+      "p95": 203.01,
+      "status": "pass",
+      "unit": "MiB"
+    },
+    "backtest": {
+      "correctness_ok": true,
+      "limit": 30000,
+      "max": 13.361,
+      "n": 5,
+      "p50": 11.889,
+      "p95": 13.361,
+      "status": "pass",
+      "unit": "ms"
+    },
+    "common_query": {
+      "correctness_ok": true,
+      "limit": 500,
+      "max": 0.056,
+      "n": 30,
+      "p50": 0.008,
+      "p95": 0.016,
+      "status": "pass",
+      "unit": "ms"
+    },
+    "concurrency_sqlite_16thr": {
+      "correctness_ok": true,
+      "limit": null,
+      "max": 769.565,
+      "n": 1,
+      "p50": 769.565,
+      "p95": 769.565,
+      "status": "measured_stress",
+      "unit": "ms"
+    },
+    "concurrency_sqlite_2thr": {
+      "correctness_ok": true,
+      "limit": null,
+      "max": 33.914,
+      "n": 1,
+      "p50": 33.914,
+      "p95": 33.914,
+      "status": "measured_stress",
+      "unit": "ms"
+    },
+    "concurrency_sqlite_32thr": {
+      "correctness_ok": true,
+      "limit": null,
+      "max": 2541.32,
+      "n": 1,
+      "p50": 2541.32,
+      "p95": 2541.32,
+      "status": "measured_stress",
+      "unit": "ms"
+    },
+    "concurrency_sqlite_4thr": {
+      "correctness_ok": true,
+      "limit": null,
+      "max": 68.233,
+      "n": 1,
+      "p50": 68.233,
+      "p95": 68.233,
+      "status": "measured_stress",
+      "unit": "ms"
+    },
+    "concurrency_sqlite_8thr": {
+      "correctness_ok": true,
+      "limit": null,
+      "max": 148.744,
+      "n": 1,
+      "p50": 148.744,
+      "p95": 148.744,
+      "status": "measured_stress",
+      "unit": "ms"
+    },
+    "first_durable_event": {
+      "correctness_ok": true,
+      "limit": 2000,
+      "max": 0.172,
+      "n": 15,
+      "p50": 0.045,
+      "p95": 0.172,
+      "status": "pass",
+      "unit": "ms"
+    },
+    "local_storage": {
+      "correctness_ok": true,
+      "limit": 10737418240,
+      "max": 3541600211.0,
+      "n": 1,
+      "p50": 3541600211.0,
+      "p95": 3541600211.0,
+      "status": "pass",
+      "unit": "bytes"
+    },
+    "refresh": {
+      "correctness_ok": true,
+      "limit": 10000,
+      "max": 168.623,
+      "n": 5,
+      "p50": 162.523,
+      "p95": 168.623,
+      "status": "pass",
+      "unit": "ms"
+    },
+    "route_render": {
+      "correctness_ok": true,
+      "limit": 1000,
+      "max": 0.187,
+      "n": 10,
+      "p50": 0.145,
+      "p95": 0.187,
+      "status": "pass",
+      "unit": "ms"
+    },
+    "rust_nancorr_1000x1000_t1": {
+      "correctness_ok": true,
+      "limit": null,
+      "max": 248.468,
+      "n": 1,
+      "p50": 248.468,
+      "p95": 248.468,
+      "status": "measured_stress",
+      "unit": "ms"
+    },
+    "rust_nancorr_1000x1000_t2": {
+      "correctness_ok": true,
+      "limit": null,
+      "max": 126.736,
+      "n": 1,
+      "p50": 126.736,
+      "p95": 126.736,
+      "status": "measured_stress",
+      "unit": "ms"
+    },
+    "rust_nancorr_1000x1000_t4": {
+      "correctness_ok": true,
+      "limit": null,
+      "max": 67.472,
+      "n": 1,
+      "p50": 67.472,
+      "p95": 67.472,
+      "status": "measured_stress",
+      "unit": "ms"
+    },
+    "rust_nancorr_1000x1000_t8": {
+      "correctness_ok": true,
+      "limit": null,
+      "max": 38.651,
+      "n": 1,
+      "p50": 38.651,
+      "p95": 38.651,
+      "status": "measured_stress",
+      "unit": "ms"
+    },
+    "rust_rolling_mean_10000": {
+      "correctness_ok": true,
+      "limit": null,
+      "max": 0.043,
+      "n": 1,
+      "p50": 0.043,
+      "p95": 0.043,
+      "status": "measured_stress",
+      "unit": "ms"
+    },
+    "rust_rolling_mean_100000": {
+      "correctness_ok": true,
+      "limit": null,
+      "max": 0.503,
+      "n": 1,
+      "p50": 0.503,
+      "p95": 0.503,
+      "status": "measured_stress",
+      "unit": "ms"
+    },
+    "rust_rolling_mean_1000000": {
+      "correctness_ok": true,
+      "limit": null,
+      "max": 6.914,
+      "n": 1,
+      "p50": 6.914,
+      "p95": 6.914,
+      "status": "measured_stress",
+      "unit": "ms"
+    },
+    "rust_rolling_mean_5000000": {
+      "correctness_ok": true,
+      "limit": null,
+      "max": 34.937,
+      "n": 1,
+      "p50": 34.937,
+      "p95": 34.937,
+      "status": "measured_stress",
+      "unit": "ms"
+    },
+    "rust_rolling_median_10000": {
+      "correctness_ok": true,
+      "limit": null,
+      "max": 5.797,
+      "n": 1,
+      "p50": 5.797,
+      "p95": 5.797,
+      "status": "measured_stress",
+      "unit": "ms"
+    },
+    "rust_rolling_median_100000": {
+      "correctness_ok": true,
+      "limit": null,
+      "max": 60.295,
+      "n": 1,
+      "p50": 60.295,
+      "p95": 60.295,
+      "status": "measured_stress",
+      "unit": "ms"
+    },
+    "rust_rolling_median_1000000": {
+      "correctness_ok": true,
+      "limit": null,
+      "max": 599.145,
+      "n": 1,
+      "p50": 599.145,
+      "p95": 599.145,
+      "status": "measured_stress",
+      "unit": "ms"
+    },
+    "screen_100": {
+      "correctness_ok": true,
+      "limit": 1000,
+      "max": 0.597,
+      "n": 10,
+      "p50": 0.383,
+      "p95": 0.597,
+      "status": "pass",
+      "unit": "ms"
+    },
+    "screen_1000": {
+      "correctness_ok": true,
+      "limit": 3000,
+      "max": 0.87,
+      "n": 10,
+      "p50": 0.552,
+      "p95": 0.87,
+      "status": "pass",
+      "unit": "ms"
+    },
+    "screen_10000": {
+      "correctness_ok": true,
+      "limit": 10000,
+      "max": 2.468,
+      "n": 10,
+      "p50": 2.153,
+      "p95": 2.468,
+      "status": "pass",
+      "unit": "ms"
+    },
+    "startup_cold": {
+      "correctness_ok": true,
+      "limit": 5000,
+      "max": 414.536,
+      "n": 5,
+      "p50": 371.088,
+      "p95": 414.536,
+      "status": "pass",
+      "unit": "ms"
+    },
+    "training": {
+      "correctness_ok": true,
+      "limit": 120000,
+      "max": 34.05,
+      "n": 5,
+      "p50": 31.832,
+      "p95": 34.05,
+      "status": "pass",
+      "unit": "ms"
+    }
+  },
+  "schema_version": "audit-performance-report.v1",
+  "work2_exceeds_10gib_total_budget": true,
+  "work2_excl_raw_snapshots_gib": 3.3,
+  "work2_storage_breakdown_bytes": {
+    "clean": 607329427,
+    "derived": 431749986,
+    "features": 132409689,
+    "forecasts": 16685528,
+    "raw": 18394959933,
+    "snapshots": 4457616726,
+    "storage": 1798250496,
+    "validated": 555175085
+  },
+  "work2_total_bytes": 26394176870,
+  "work2_total_gib": 24.58
+}

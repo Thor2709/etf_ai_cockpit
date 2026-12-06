@@ -180,7 +180,7 @@ def _quintile_target(rows: pd.DataFrame, horizon: int) -> pd.Series:
 
     label = pd.to_numeric(rows[f"fwd_total_{horizon}"], errors="coerce")
     date = pd.to_datetime(rows["decision_time"], format="mixed", errors="coerce", utc=True).dt.date
-    rank = label.groupby(date).rank(method="first")
+    rank = label.groupby(date).rank(method="average")  # ties share one quintile
     count = label.groupby(date).transform("count")
     return ((rank - 1) * QUINTILES // count).astype("Int64")
 

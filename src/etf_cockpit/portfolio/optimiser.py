@@ -8,7 +8,7 @@ solution carries feasibility, fallback and binding-constraint evidence.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import math
 from typing import Iterable, Mapping
@@ -131,6 +131,8 @@ class PortfolioOptimiser:
         if requested in METHOD_ALIASES:
             alias_warnings = (f"deprecated_method_alias:{requested}->{METHOD_ALIASES[requested]}",)
             requested = METHOD_ALIASES[requested]
+        ignored = (f"expected_returns_ignored:{requested}",) if expected_returns is not None and requested != "robust_mean_risk" else ()
+        alias_warnings = (*alias_warnings, *ignored)
         constraints = constraints or OptimiserConstraints()
         current_for_fallback: pd.Series | None = None
         try:
@@ -149,7 +151,8 @@ class PortfolioOptimiser:
         try:
             self._validate_inputs()
             if requested in SKFOLIO_METHODS:
-                return self._solve_skfolio(requested, constraints, current_weights)
+                solution = self._solve_skfolio(requested, constraints, current_weights)
+                return replace(solution, warnings=(*ignored, *solution.warnings))
             if requested not in METHODS:
                 raise ValueError(f"unsupported optimiser method: {requested}")
             current = _normalise_series(current_weights, self.ids, default=0.0)
@@ -405,7 +408,7 @@ class PortfolioOptimiser:
             volatility = self.returns.std(ddof=1).replace(0.0, np.nan).fillna(np.inf)
             return _normalise_positive(1.0 / volatility, self.ids, constraints)
         if method == "minimum_variance":
-            return _project_weights(_minimum_variance(self.covariance), constraints, self.ids, current)
+            return _project_weights(_minimum_variance(self.covariance, constraints, self.ids), constraints, self.ids, current)
         if method == "equal_risk_contribution":
             return _equal_risk_contribution(self.covariance, constraints, self.ids)
         if method == "hrp_like":
@@ -578,15 +581,23 @@ def _normalise_positive(values: pd.Series, ids: list[str], constraints: Optimise
     return _project_weights(values / float(values.sum()) * (1.0 - constraints.cash_weight), constraints, ids, None)
 
 
-def _minimum_variance(covariance: pd.DataFrame) -> pd.Series:
-    ids = list(covariance.index)
-    inverse = np.linalg.pinv(covariance.to_numpy(float))
-    ones = np.ones(len(ids))
-    weights = inverse @ ones
-    denominator = float(ones @ weights)
-    if denominator <= 0 or not np.isfinite(denominator):
-        raise np.linalg.LinAlgError("minimum-variance system has no stable positive solution")
-    return pd.Series(weights / denominator, index=ids)
+def _minimum_variance(covariance: pd.DataFrame, constraints: OptimiserConstraints, ids: list[str]) -> pd.Series:
+    """Minimum variance under the box, invested-total and group constraints (SLSQP, KKT optimum)."""
+    from scipy.optimize import minimize  # lazy; scipy ships with scikit-learn, a base dependency
+
+    matrix = covariance.reindex(index=ids, columns=ids).to_numpy(float)
+    scaled = matrix / max(float(np.mean(np.diag(matrix))), 1e-300)  # O(1) objective for the solver tolerance
+    invested = 1.0 - float(constraints.cash_weight)
+    limits = [{"type": "eq", "fun": lambda w: float(w.sum()) - invested, "jac": lambda w: np.ones_like(w)}]
+    for members, limit in _group_masks(constraints, ids):
+        limits.append({"type": "ineq", "fun": lambda w, m=members, cap=limit: cap - float(w[m].sum()), "jac": lambda w, m=members: -m.astype(float)})
+    start = _project_feasible(np.full(len(ids), invested / len(ids)), constraints, ids)
+    result = minimize(lambda w: float(w @ scaled @ w), start, jac=lambda w: 2.0 * (scaled @ w), method="SLSQP",
+                      bounds=[(float(constraints.min_weight), float(constraints.max_weight))] * len(ids),
+                      constraints=limits, options={"ftol": 1e-12, "maxiter": 1000})
+    if not result.success or not np.isfinite(result.x).all():
+        raise np.linalg.LinAlgError(f"minimum-variance solver did not converge: {result.message}")
+    return pd.Series(result.x, index=ids)
 
 
 def _equal_risk_contribution(covariance: pd.DataFrame, constraints: OptimiserConstraints, ids: list[str]) -> pd.Series:
@@ -605,6 +616,7 @@ def _equal_risk_contribution(covariance: pd.DataFrame, constraints: OptimiserCon
 
 
 def _hrp_like(covariance: pd.DataFrame, constraints: OptimiserConstraints, ids: list[str]) -> pd.Series:
+    universe, ids = ids, sorted(ids)  # the ordering seeds from the first id: sort so column order cannot matter
     matrix = covariance.reindex(index=ids, columns=ids).to_numpy(float)
     volatility = np.sqrt(np.maximum(np.diag(matrix), 1e-12))
     correlation = matrix / np.outer(volatility, volatility)
@@ -634,7 +646,7 @@ def _hrp_like(covariance: pd.DataFrame, constraints: OptimiserConstraints, ids: 
             weights[left] *= left_share
             next_clusters.extend((left, right))
         clusters = next_clusters
-    return _project_weights(pd.Series(weights * (1.0 - constraints.cash_weight), index=ids), constraints, ids, None)
+    return _project_weights(pd.Series(weights * (1.0 - constraints.cash_weight), index=ids).reindex(universe), constraints, universe, None)
 
 
 def _cluster_variance(matrix: np.ndarray, cluster: list[int]) -> float:
@@ -680,13 +692,22 @@ def _cvar(returns: pd.DataFrame, constraints: OptimiserConstraints, ids: list[st
                 "observations": int(len(matrix)),
             },
         )
-    weights = _equal_weights(ids, constraints).to_numpy(float)
-    for _ in range(150):
-        portfolio = matrix @ weights
-        tail = matrix[np.argsort(portfolio, kind="stable")[:tail_size]]
-        gradient = -tail.mean(axis=0)
-        weights = _project_array(weights - 0.05 * gradient, constraints, None, ids)
-    return pd.Series(weights, index=ids)
+    from scipy import sparse
+    from scipy.optimize import linprog  # lazy; scipy ships with scikit-learn, a base dependency
+
+    # min z + sum(u) / tail_size subject to u_t >= -r_t.w - z, u >= 0: the mean of the tail_size worst losses.
+    observations, count = matrix.shape
+    cost = np.concatenate([np.zeros(count), [1.0], np.full(observations, 1.0 / tail_size)])
+    tail_rows = sparse.hstack([sparse.csr_matrix(-matrix), sparse.csr_matrix(-np.ones((observations, 1))), -sparse.identity(observations)])
+    group_rows = [sparse.hstack([sparse.csr_matrix(members.astype(float)), sparse.csr_matrix((1, 1 + observations))]) for members, _ in _group_masks(constraints, ids)]
+    upper = sparse.vstack([tail_rows, *group_rows]).tocsr()
+    upper_bounds = np.concatenate([np.zeros(observations), [limit for _, limit in _group_masks(constraints, ids)]])
+    total = sparse.hstack([sparse.csr_matrix(np.ones((1, count))), sparse.csr_matrix((1, 1 + observations))]).tocsr()
+    bounds = [(float(constraints.min_weight), float(constraints.max_weight))] * count + [(None, None)] + [(0.0, None)] * observations
+    result = linprog(cost, A_ub=upper, b_ub=upper_bounds, A_eq=total, b_eq=[1.0 - float(constraints.cash_weight)], bounds=bounds, method="highs")
+    if result.status != 0 or result.x is None:
+        raise np.linalg.LinAlgError(f"cvar linear programme did not solve: {result.message}")
+    return pd.Series(result.x[:count], index=ids)
 
 
 def _robust_mean_risk(means: pd.Series, covariance: pd.DataFrame, observations: int, constraints: OptimiserConstraints, ids: list[str]) -> pd.Series:

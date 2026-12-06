@@ -30,15 +30,18 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
+from numbers import Real
 from typing import Iterable, Mapping, Sequence
+
+from etf_cockpit.core.values import finite_non_bool_float_or_none
 
 # Statement line items (INT-03): parsed and stored like the fields above; the quality scores below use them.
 # F6: sector inputs (REIT FFO legs, bank and insurer lines) follow the same line-item rules.
 LINE_ITEM_FLOW_FIELDS = ("sga", "rd_expense", "stock_based_compensation", "gross_buybacks", "share_issuance",
                          "gain_on_property_sales", "real_estate_impairment", "credit_loss_provision", "net_interest_income",
-                         "premiums_earned", "claims_incurred", "acquisition_cost_amortization")
+                         "premiums_earned", "claims_incurred", "acquisition_cost_amortization", "preferred_dividends")
 LINE_ITEM_BALANCE_FIELDS = ("current_assets", "current_liabilities", "receivables", "inventory", "retained_earnings", "ppe_net", "goodwill",
-                            "intangibles_ex_goodwill", "loans_net")
+                            "intangibles_ex_goodwill", "loans_net", "preferred_equity")
 # Per-share items are neither currency amounts nor cumulative: each is reported for its own period and never differenced.
 LINE_ITEM_PER_SHARE_FIELDS = ("eps_diluted", "shares_diluted")
 LINE_ITEM_FIELDS = LINE_ITEM_FLOW_FIELDS + LINE_ITEM_BALANCE_FIELDS + LINE_ITEM_PER_SHARE_FIELDS
@@ -110,7 +113,7 @@ class Period:
     field_sources: Mapping[str, str] = field(default_factory=dict)
     source_ref: str = ""
     value_status: Mapping[str, str] = field(default_factory=dict)  # per-field state when not plain "observed"
-    available_at: datetime | None = None  # share publication; known_at may be a later acquisition
+    available_at: datetime | None = None  # optional source publication or availability time
 
     def has_numeric(self, *names: str) -> bool:
         """Every name carries a finite number, whatever its evidence state."""
@@ -188,11 +191,7 @@ class Window:
 
 
 def _finite(value: object) -> float | None:
-    try:
-        number = float(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return None
-    return number if math.isfinite(number) else None
+    return finite_non_bool_float_or_none(value)  # a flag is not a reported amount
 
 
 def as_utc(value: object) -> datetime | None:
@@ -230,12 +229,20 @@ def _not_meaningful(key: str, label: str, reason: str, *, formula: str = "", uni
 # ---------------------------------------------------------------------------------------------
 
 
+def statement_usable_at(known_at: datetime, available_at: datetime | None) -> datetime:
+    """Earliest cutoff at which a statement with these timestamps may be used."""
+    return max(known_at, available_at) if available_at is not None else known_at
+
+
 def known_periods(periods: Iterable[Period], decision_time: datetime) -> list[Period]:
     """Latest known statement versions; share publications use ``latest_reported_shares``."""
 
     best: dict[tuple[date, str], Period] = {}
     for period in periods:
-        if period.period_type == "SHARES" or period.known_at > decision_time:
+        if period.period_type == "SHARES":
+            continue
+        usable_at = statement_usable_at(period.known_at, period.available_at)
+        if usable_at > decision_time:
             continue
         key = (period.period_end, period.period_type)
         current = best.get(key)
@@ -245,8 +252,9 @@ def known_periods(periods: Iterable[Period], decision_time: datetime) -> list[Pe
         current_rank = int(any(token in current_source for token in ("sec", "esef", "oam", "filing", "official")))
         candidate_key = (source_rank, source, period.source_ref)
         current_key = (current_rank, current_source, current.source_ref) if current is not None else None
-        if current is None or period.known_at > current.known_at or (
-            period.known_at == current.known_at and candidate_key > current_key
+        current_usable_at = statement_usable_at(current.known_at, current.available_at) if current is not None else None
+        if current_usable_at is None or usable_at > current_usable_at or (
+            usable_at == current_usable_at and candidate_key > current_key
         ):
             best[key] = period
     return sorted(best.values(), key=lambda item: (item.period_end, item.period_type))
@@ -409,7 +417,7 @@ def roe(net_income_parent: float | None, equity_open: float | None, equity_close
         return _unavailable(key, label, "needs net income to parent and closing parent equity", formula=formula)
     if equity_close <= 0:
         return _not_meaningful(key, label, "closing parent equity was zero or negative", formula=formula)
-    return Metric(key, label, net_income_parent / equity_close, "ratio", OK, formula=formula)
+    return Metric(key, label, float(net_income_parent) / float(equity_close), "ratio", OK, formula=formula)
 
 
 def effective_tax_rate(income_tax: float | None, pretax_income: float | None) -> float | None:
@@ -500,16 +508,26 @@ def debt_to_equity(ib_debt: float | None, equity_parent: float | None) -> Metric
 
 
 def market_cap(price: float | None, shares: float | None) -> float | None:
-    if _finite(price) is None or _finite(shares) is None or price <= 0 or shares <= 0:
+    if not isinstance(price, Real) or not isinstance(shares, Real):
         return None
-    return price * shares
+    price = finite_non_bool_float_or_none(price)
+    shares = finite_non_bool_float_or_none(shares)
+    if price is None or shares is None or price <= 0 or shares <= 0:
+        return None
+    value = price * shares
+    return value if math.isfinite(value) and value > 0 else None
 
 
 def enterprise_value(mcap: float | None, net_debt_value: float | None, minority: float | None) -> float | None:
-    if (_finite(mcap) is None or _finite(net_debt_value) is None
-            or (minority is not None and _finite(minority) is None)):
+    minority = 0.0 if minority is None else minority
+    if not all(isinstance(value, Real) for value in (mcap, net_debt_value, minority)):
         return None
-    return mcap + net_debt_value + (minority or 0.0)
+    mcap = finite_non_bool_float_or_none(mcap)
+    net_debt_value = finite_non_bool_float_or_none(net_debt_value)
+    minority = finite_non_bool_float_or_none(minority)
+    if mcap is None or net_debt_value is None or minority is None:
+        return None
+    return _finite(mcap + net_debt_value + minority)
 
 
 def multiple(key: str, label: str, numerator: float | None, denominator: float | None, *, formula: str, denominator_name: str) -> Metric:
@@ -536,6 +554,8 @@ def dividend_yield(dividends_per_share_12m: float | None, price: float | None) -
     key, label, formula = "dividend_yield", "Dividend yield", "dividends per share paid over the trailing 12 months / price"
     if _finite(dividends_per_share_12m) is None or _finite(price) is None or price <= 0:
         return _unavailable(key, label, "needs dividends per share (12 months) and a price", formula=formula)
+    if dividends_per_share_12m < 0:
+        return _not_meaningful(key, label, "trailing dividends per share are negative", formula=formula)
     return Metric(key, label, dividends_per_share_12m / price, "ratio", OK, formula=formula)
 
 
@@ -545,7 +565,13 @@ def cagr(start: float | None, end: float | None, years: float, *, key: str, labe
         return _unavailable(key, label, "needs the first and last value of the window", formula=formula)
     if start <= 0 or end <= 0:
         return _not_meaningful(key, label, "start or end value is zero or negative", formula=formula)
-    return Metric(key, label, (end / start) ** (1.0 / years) - 1.0, "ratio", OK, formula=formula)
+    try:
+        value = math.expm1((math.log(end) - math.log(start)) / years)
+    except OverflowError:
+        value = math.inf
+    if not math.isfinite(value):
+        return _not_meaningful(key, label, "growth rate is outside the representable range", formula=formula)
+    return Metric(key, label, value, "ratio", OK, formula=formula)
 
 
 def percentile_rank(history: Sequence[float], current: float | None) -> float | None:
@@ -584,8 +610,8 @@ def implied_growth_from_pe(pe: float | None, payout: float | None, cost_of_equit
         return _unavailable(key, label, "needs a positive payout ratio (dividends / net income)", formula=formula)
     if cost_of_equity <= -1.0 or pe <= 0:
         return _not_meaningful(key, label, "cost of equity or P/E is outside the valid Gordon range", formula=formula)
-    g = (cost_of_equity * pe - payout) / (pe + payout)
-    if g <= -1.0 or g >= cost_of_equity:
+    g = (cost_of_equity - payout / pe) / (1.0 + payout / pe)  # divided through by P/E: no overflow for large P/E
+    if not math.isfinite(g) or g <= -1.0 or g >= cost_of_equity:
         return _not_meaningful(key, label, "implied growth is not between -100 % and the cost of equity", formula=formula)
     return Metric(key, label, g, "ratio", OK, formula=formula)
 
@@ -776,6 +802,12 @@ def interest_cover(ebit: float | None, interest_expense: float | None) -> Metric
     if abs(interest_expense) <= 0:
         return _not_meaningful(key, label, "interest expense is zero: no cover multiple", formula=formula, unit="multiple")
     return Metric(key, label, ebit / abs(interest_expense), "multiple", OK, formula=formula)
+
+
+def split_factor(splits: Sequence[tuple[date, float]], after: date, through: date) -> float:
+    """Shares per pre-split share for the splits dated in (``after``, ``through``]; 1.0 when none."""
+
+    return math.prod(ratio for day, ratio in splits if after < day <= through)
 
 
 def dilution(shares_open: float | None, shares_close: float | None) -> Metric:

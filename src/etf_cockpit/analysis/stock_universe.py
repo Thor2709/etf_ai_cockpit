@@ -25,6 +25,7 @@ from etf_cockpit.analysis.stock_labels import country_label, sector_label
 from etf_cockpit.analysis.stock_evidence import AnalystInputs, MarketInputs, StockEvidence, build_stock_evidence, metric_freshness_reason
 from etf_cockpit.analysis.stock_peers import COHORT_LEVELS, PeerIndex, PeerPick, PeerProfile, auto_peers, effective_peers
 from etf_cockpit.core.frame_signature import columns_key
+from etf_cockpit.core.pandas_values import aware_utc_timestamp_or_none
 from etf_cockpit.core.paths import ROOT
 from etf_cockpit.data import stock_fundamentals as store
 from etf_cockpit.data.stock_peer_picks import load_user_peers
@@ -103,6 +104,9 @@ class UniverseEvidence:
     periods: dict[str, list[sm.Period]] = field(default_factory=dict)
     config: dict[str, Any] = field(default_factory=dict)
     excluded: dict[str, str] = field(default_factory=dict)  # instrument_id -> reason it has no evidence
+
+
+_DIVIDEND_MAX_GAP_DAYS = 10  # longest stretch without a stored bar that still counts as a fully observed dividend year
 
 
 def _blank(value: object) -> bool:
@@ -281,11 +285,27 @@ _KERNEL_REASONS = (  # by kernel status: the reasons close_on gives
 )
 
 
+def _valuation_price_cutoffs(frame: pd.DataFrame) -> pd.Series:
+    """Apply the valuation day boundary and every recorded provenance cutoff."""
+    days = frame["date"].dt.tz_localize(None)
+    cutoffs = (days.dt.normalize() + pd.Timedelta(days=1)).dt.tz_localize("UTC")
+    for column in ("known_at", "available_at"):
+        if column in frame:
+            values = frame[column]
+            stamp = (
+                values.dt.tz_convert("UTC")
+                if isinstance(values.dtype, pd.DatetimeTZDtype)
+                else pd.to_datetime(values.map(aware_utc_timestamp_or_none), utc=True)
+            )
+            cutoffs = cutoffs.where(cutoffs >= stamp, stamp).where(stamp.notna() & cutoffs.notna())
+    return cutoffs
+
+
 def as_traded_kernel_ready(frame: pd.DataFrame) -> bool:
     """True when ``as_traded_prefixes`` gives what ``market_inputs`` gives for every prefix of ``frame``.
 
     That needs one instrument's bars on strictly rising tz-naive days, numeric closes and splits, action evidence,
-    and no carried full-series factors.
+    and no carried full-series factors. Eligible bars must form a prefix at every cutoff.
     """
 
     if frame.empty or "as_traded_split_factor" in frame or "etf_id" in frame:
@@ -297,7 +317,12 @@ def as_traded_kernel_ready(frame: pd.DataFrame) -> bool:
     if frame["date"].dtype.kind != "M" or frame["date"].dt.tz is not None:
         return False
     days = frame["date"].to_numpy(dtype="datetime64[D]")
-    return bool(not np.isnat(days).any() and (np.diff(days.astype(np.int64)) > 0).all())
+    if np.isnat(days).any() or not (np.diff(days.astype(np.int64)) > 0).all():
+        return False
+    if "known_at" not in frame and "available_at" not in frame:
+        return True
+    cutoffs = _valuation_price_cutoffs(frame)
+    return bool(cutoffs.notna().all() and cutoffs.is_monotonic_increasing)
 
 
 def as_traded_prefixes(frame: pd.DataFrame, versions: Sequence[tuple[int, datetime]]) -> list[AsTraded | None]:
@@ -309,10 +334,10 @@ def as_traded_prefixes(frame: pd.DataFrame, versions: Sequence[tuple[int, dateti
     """
 
     days = frame["date"].to_numpy(dtype="datetime64[D]")
-    # a stored day is known from the next midnight UTC (market_inputs)
-    cuts = np.array([pd.Timestamp(when).tz_convert("UTC").tz_localize(None) - pd.Timedelta(days=1) for _, when in versions], dtype="datetime64[ns]")
+    cuts = np.array([pd.Timestamp(when).tz_convert("UTC").tz_localize(None) for _, when in versions], dtype="datetime64[ns]")
     bars_end = np.array([end for end, _ in versions], dtype=np.int64)
-    known_end = np.minimum(bars_end, np.searchsorted(days.astype("datetime64[ns]"), cuts, side="right"))
+    bar_cutoffs = _valuation_price_cutoffs(frame).to_numpy(dtype="datetime64[ns]")
+    known_end = np.minimum(bars_end, np.searchsorted(bar_cutoffs, cuts, side="right"))
     decision_month = np.array([(when.year - 1970) * 12 + when.month - 1 for _, when in versions], dtype=np.int64)
     price, status, offsets, rows, values = etf_kernels.as_traded_month_end_series(
         frame["close"].to_numpy(dtype=float),
@@ -350,22 +375,38 @@ def market_inputs(
     minor = (config.get("reporting", {}) or {}).get("minor_currency_units", {}) or {}
     if frame.empty:
         return MarketInputs(unavailable_reason="no stored price rows for this instrument")
-    days = frame["date"].dt.tz_localize(None) if frame["date"].dt.tz is not None else frame["date"]  # the stored day, as d.date()
-    # a stored day is known from the next midnight UTC
-    known = frame[days.dt.normalize() + pd.Timedelta(days=1) <= pd.Timestamp(decision_time).tz_convert("UTC").tz_localize(None)]
+    known = frame[_valuation_price_cutoffs(frame) <= pd.Timestamp(decision_time).tz_convert("UTC")]
     if known.empty:
         return MarketInputs(unavailable_reason="no stored price is known at the decision time")
     last = known.iloc[-1]
     price_date = last["date"].date()
+    ambiguous_dates: set[date] = set()
+    if {"source", "currency"} <= set(known.columns):
+        # Older Yahoo bars can retain the pence label after scaling the values.
+        ambiguous = known["source"].eq("yfinance") & known["currency"].isin(minor)
+        ambiguous_dates = set(known.loc[ambiguous, "date"].dt.date)
+    if price_date in ambiguous_dates:
+        return MarketInputs(price_date=price_date, unavailable_reason="currency_unit_ambiguous: stored Yahoo quote unit is unverified")
     if as_traded is None:
         close_on = _as_traded_closes(frame)
         close, price_reason = close_on(price_date)
     else:
         (close, price_reason), series = as_traded
-    quote = (snapshot or {}).get("quote_currency") or (str(last.get("currency")) if pd.notna(last.get("currency")) else "")
-    quote_major, _factor = sm.minor_unit(str(quote), minor)
+    raw_bar_currency = last.get("currency")
+    bar_currency = str(raw_bar_currency).strip() if not _blank(raw_bar_currency) else ""
+    raw_snap_currency = (snapshot or {}).get("quote_currency")
+    snap_currency = str(raw_snap_currency).strip() if not _blank(raw_snap_currency) else ""
+    if bar_currency:
+        price_currency = bar_currency
+        quote_major, _factor = sm.minor_unit(bar_currency, minor)
+    elif snap_currency:
+        quote_major, _factor = sm.minor_unit(snap_currency, minor)
+        price_currency = quote_major
+    else:
+        price_currency = ""
+        quote_major = ""
     fx_rate = None
-    if reporting_currency and quote:
+    if reporting_currency and quote_major:
         reporting_major, _ = sm.minor_unit(reporting_currency, minor)
         if reporting_major != quote_major:
             fx_rate, _day = store.fx_rate(f"{quote_major}{reporting_major}", price_date, fx, decision_time=decision_time)
@@ -374,15 +415,24 @@ def market_inputs(
     if "dividends" in known.columns:
         start = pd.Timestamp(price_date) - pd.Timedelta(days=365)
         window = known[(known["date"] > start) & (known["date"].dt.date <= price_date)]
+        # every part of the year must be observed: a missing stretch can hide a payment, so zero is only verified when covered
         history_complete = bool(not known.empty and known["date"].iloc[0] <= start and not window.empty)
+        observed = pd.concat([pd.Series([start]), window["date"]]).sort_values()
         values = pd.to_numeric(window["dividends"], errors="coerce")
         if history_complete and values.notna().all():
             # Provider dividends share the stored close's split-adjusted units.
             # Express both legs in the traded share units at the valuation date.
             if close is None:
                 dividend_reason = price_reason
+            elif ambiguous_dates.intersection(window["date"].dt.date):
+                dividend_reason = "currency_unit_ambiguous: trailing-year Yahoo dividend unit is unverified"
+            elif "currency" in window and bar_currency and window["currency"].dropna().ne(bar_currency).any():
+                dividend_reason = "currency_mismatch: trailing-year dividends use different quote units"
             elif not _evidenced(window["actions_evidenced"]).all():
                 dividend_reason = "actions_evidence_missing: trailing-year dividend rows are not evidenced"
+            elif observed.diff().max() > pd.Timedelta(days=_DIVIDEND_MAX_GAP_DAYS):
+                # a stretch without stored bars can hide a payment: zero is only verified where the year is observed
+                dividend_reason = "incomplete_dividend_year: stored bars leave part of the trailing year unobserved"
             else:
                 dividends = float(values.sum()) * close / float(last["close"])
         else:
@@ -400,20 +450,46 @@ def market_inputs(
             for index in month_ends.index
             if (value := close_on(index.date())[0]) is not None
         )
+    if series and "currency" in known.columns and price_currency:
+        currencies_by_date = {
+            day.date(): (str(cur).strip() if not _blank(cur) else "")
+            for day, cur in zip(known["date"], known["currency"])
+        }
+        normalised_series: list[tuple[date, float]] = []
+        for sample_date, value in series:
+            if sample_date in ambiguous_dates:
+                continue
+            sample_cur = currencies_by_date.get(sample_date, "")
+            if not sample_cur or sample_cur == price_currency:
+                normalised_series.append((sample_date, value))
+                continue
+            converted, _reason = sm.to_currency(value, sample_cur, price_currency, fx_rate=None, minor_units=minor)
+            if converted is not None:
+                normalised_series.append((sample_date, converted))
+        series = tuple(normalised_series)
     shares = sm._finite((snapshot or {}).get("shares_outstanding"))
     snap_time = sm.as_utc((snapshot or {}).get("known_at"))
     provider_cap = sm._finite((snapshot or {}).get("market_cap_provider"))
     if provider_cap is not None and (snap_time is None or snap_time > decision_time):
         provider_cap = None  # a snapshot not known at the decision time is not independent evidence
-    if provider_cap is not None and reporting_currency and quote:
+    if provider_cap is not None and snap_time.date() != price_date:
+        # move the dated provider cap to the price date with the split-adjusted close, so a price move alone never vetoes the check
+        closes = known.set_index(known["date"].dt.date)["close"]
+        then = sm._finite(closes[closes.index <= snap_time.date()].iloc[-1]) if (closes.index <= snap_time.date()).any() else None
+        now = sm._finite(last["close"])
+        provider_cap = None if then is None or now is None or then <= 0 or now <= 0 else provider_cap * now / then
+    cap_currency = snap_currency or bar_currency
+    if provider_cap is not None and reporting_currency and cap_currency:
         reporting_major, _ = sm.minor_unit(reporting_currency, minor)
-        if reporting_major != quote_major:
-            provider_cap = None if fx_rate is None else provider_cap * fx_rate  # same-date FX, else no comparison
+        cap_major, _ = sm.minor_unit(cap_currency, minor)
+        if reporting_major != cap_major:
+            cap_fx = fx_rate if cap_major == quote_major else store.fx_rate(f"{cap_major}{reporting_major}", price_date, fx, decision_time=decision_time)[0]
+            provider_cap = None if cap_fx is None else provider_cap * cap_fx  # same-date FX, else no comparison
     elif provider_cap is not None:
         provider_cap = None
     return MarketInputs(
         price=close,
-        price_currency=quote_major or None,
+        price_currency=price_currency or None,
         price_date=price_date,
         fx_to_reporting=fx_rate,
         dividends_per_share_12m=dividends,
@@ -423,7 +499,26 @@ def market_inputs(
         shares_fallback_known_at=snap_time,
         market_cap_provider=provider_cap,
         unavailable_reason=price_reason,
+        **_split_events(known),
     )
+
+
+def _split_events(frame: pd.DataFrame) -> dict[str, object]:
+    """Evidenced split events and the first date from which every stored row carries action evidence."""
+
+    if frame.empty or not {"stock_splits", "actions_evidenced"} <= set(frame.columns):
+        return {"splits": (), "splits_evidenced_from": date.max}  # no split history: no share count can be aligned
+    dates = frame["date"].dt.date.to_numpy()
+    evidenced = _evidenced(frame["actions_evidenced"])
+    ratios = pd.to_numeric(frame["stock_splits"], errors="coerce").to_numpy(dtype=float)
+    unevidenced = np.flatnonzero(~evidenced | ~np.isfinite(ratios) | (ratios < 0))
+    if not len(unevidenced):  # the stored history carries every action from its first row
+        return {"splits": tuple((day, float(ratio)) for day, ratio in zip(dates, ratios) if ratio > 0), "splits_evidenced_from": date.min}
+    start = int(unevidenced[-1]) + 1  # a split can hide in or before the last unevidenced row
+    if start >= len(dates):
+        return {"splits": (), "splits_evidenced_from": date.max}
+    events = tuple((dates[i], float(ratios[i])) for i in range(start, len(dates)) if ratios[i] > 0)
+    return {"splits": events, "splits_evidenced_from": dates[start]}
 
 
 def analyst_inputs(row: Mapping[str, Any] | None) -> AnalystInputs | None:

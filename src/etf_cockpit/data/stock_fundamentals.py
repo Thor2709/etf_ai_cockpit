@@ -30,7 +30,9 @@ import pandas as pd
 import pyarrow.parquet as pq
 import yaml
 
-from etf_cockpit.analysis.stock_metrics import PERIOD_FIELDS, USABLE_STATUSES, VALUE_STATUSES, Period, as_utc
+from etf_cockpit.analysis.stock_metrics import (
+    PERIOD_FIELDS, USABLE_STATUSES, VALUE_STATUSES, Period, as_utc, statement_usable_at,
+)
 from etf_cockpit.core.atomic_io import atomic_write_bytes, parquet_payload, validate_parquet_file
 from etf_cockpit.core.paths import ROOT
 from etf_cockpit.data import stock_sources as src
@@ -38,6 +40,7 @@ from etf_cockpit.data.fundamentals import CONSTITUENT_METRIC_KEYS, CONSTITUENT_M
 from etf_cockpit.data.esef_provider import fetch_stock_fundamentals as fetch_esef_fundamentals
 from etf_cockpit.data.fx_data import load_fx_rates
 from etf_cockpit.data.sec_edgar_provider import fetch_stock_fundamentals as fetch_sec_fundamentals
+from etf_cockpit.data.sec_pit_facts import fact_known_at
 
 CONFIG_NAME = "stock_fundamentals_v1.yaml"
 ANALYST_FIELDS = ("eps_current", "eps_90d_ago", "revisions_up_30d", "revisions_down_30d")
@@ -180,40 +183,27 @@ def _same(left: object, right: object) -> bool:
         return left == right
 
 
+def _statement_stamp(value: object, source: object) -> datetime | None:
+    if str(source) in {"sec_edgar", "sec_dei"}:
+        text = str(value).strip()
+        if len(text) == 10 and as_utc(text) is not None:
+            return as_utc(fact_known_at({"filed": text}, {}))
+    return as_utc(value)
+
+
+def _period_version_key(row: Mapping[str, Any]) -> str:
+    stamp = _statement_stamp(row.get("known_at"), row.get("source"))
+    return "" if stamp is None else stamp.astimezone(timezone.utc).isoformat(timespec="microseconds")
+
+
 def append_period_rows(existing: pd.DataFrame, instrument_id: str, rows: Iterable[Mapping[str, Any]]) -> tuple[pd.DataFrame, int]:
-    """Append rows whose values differ from the latest stored version of the same (period, source)."""
-
-    frame = existing
-    added = []
-    latest: dict[tuple[str, ...], pd.Series] = {}
-
-    def version_key(row: Mapping[str, Any]) -> tuple[str, ...]:
-        key = (str(row["period_end"]), str(row["period_type"]), str(row["source"]))
-        # Filing identity and publication belong to a reported count even when
-        # its value is unchanged; re-fetching the same filing stays idempotent.
-        if str(row["period_type"]) == "SHARES":
-            key += (str(row.get("source_ref")), str(row.get("available_at")), str(row.get("known_at")))
-        return key
-
-    mine = frame[frame["instrument_id"].astype(str) == instrument_id]
-    for _, row in mine.sort_values("known_at", kind="mergesort").iterrows():
-        latest[version_key(row)] = row
-    for row in rows:
-        key = version_key(row)
-        previous = latest.get(key)
-        record = {column: row.get(column) for column in PERIOD_COLUMNS}
-        record["instrument_id"] = instrument_id
-        if previous is not None and all(
-            _same(previous.get(name), record.get(name))
-            for name in (*PERIOD_FIELDS, *FIELD_CURRENCY_COLUMNS, *ANALYST_FIELDS, *STATE_COLUMNS, "currency")
-        ):
-            continue
-        added.append(record)
-        latest[key] = pd.Series(record)
+    """Append changes against the stored versions visible at each incoming vintage."""
+    ordered = sorted(rows, key=_period_version_key)
+    added = append_period_rows_batch(existing, instrument_id, ordered)
     if not added:
-        return frame, 0
+        return existing, 0
     new = pd.DataFrame(added, columns=PERIOD_COLUMNS)
-    combined = new if frame.empty else _concat([frame, new], PERIOD_COLUMNS)
+    combined = new if existing.empty else _concat([existing, new], PERIOD_COLUMNS)
     return combined, len(added)
 
 
@@ -234,7 +224,7 @@ def append_period_rows_batch(
     """
     mine = existing.loc[existing["instrument_id"].astype(str) == instrument_id]
     ordered = mine.sort_values("known_at", kind="mergesort").copy()
-    ordered["__visible_at"] = ordered["known_at"].astype(str)
+    ordered["__visible_at"] = [_period_version_key(row) for row in ordered.to_dict("records")]
     ordered["__rank"] = range(len(ordered))
     visible = ordered.sort_values("__visible_at", kind="mergesort").to_dict("records")
     latest: dict[tuple[str, ...], dict[str, Any]] = {}
@@ -256,7 +246,7 @@ def append_period_rows_batch(
     next_visible = 0
     next_rank = len(ordered)
     for row in rows:
-        cutoff = str(row["known_at"])
+        cutoff = _period_version_key(row)
         while next_visible < len(visible) and visible[next_visible]["__visible_at"] <= cutoff:
             stored = visible[next_visible]
             key = version_key(stored)
@@ -365,7 +355,7 @@ def _cluster_rows(visible: Sequence[dict[str, Any]], snap_days: int) -> list[dic
 
 
 def _row_period(row: Mapping[str, Any], fields: Mapping[str, str]) -> Period | None:
-    known = as_utc(row.get("known_at"))
+    known = _statement_stamp(row.get("known_at"), row.get("source"))
     end = as_utc(row.get("period_end"))
     if known is None or end is None:
         return None
@@ -387,7 +377,7 @@ def _row_period(row: Mapping[str, Any], fields: Mapping[str, str]) -> Period | N
         values=values,
         field_sources=dict(fields),
         source_ref=str(row.get("source_ref") or ""),
-        available_at=as_utc(row.get("available_at")),
+        available_at=_statement_stamp(row.get("available_at"), row.get("source")),
     )
 
 
@@ -492,6 +482,8 @@ def _merged_view(
         tuple(sorted((k, float(v)) for k, v in values.items() if k in PERIOD_FIELDS)),
         tuple(sorted((k, str(v)) for k, v in values.items() if k.startswith("_") and k.endswith("_currency"))),
         str(primary.get("currency")),
+        str(primary.get("source")),
+        tuple(sorted(field_sources.items())),
         tuple(sorted(field_status.items())),
     )
     if signature == last.get(key):
@@ -521,7 +513,7 @@ def periods_for(instrument_id: str, frame: pd.DataFrame, chain: Sequence[str], *
     rank = {name: index for index, name in enumerate(chain)}
     reported = []
     for _, row in mine[mine["period_type"].astype(str) == "SHARES"].iterrows():
-        available, known = as_utc(row.get("available_at")), as_utc(row.get("known_at"))
+        available, known = (_statement_stamp(row.get(name), row.get("source")) for name in ("available_at", "known_at"))
         if available is None or known is None:
             continue
         period = _row_period({**dict(row), "known_at": max(available, known)}, {"shares_outstanding": str(row["source"])})
@@ -531,7 +523,9 @@ def periods_for(instrument_id: str, frame: pd.DataFrame, chain: Sequence[str], *
     for row in rows:
         row["_rank"] = rank.get(str(row.get("source")), len(rank))
         row["_end"] = as_utc(row.get("period_end"))
-        row["_known"] = as_utc(row.get("known_at"))
+        known_at = _statement_stamp(row.get("known_at"), row.get("source"))
+        available_at = _statement_stamp(row.get("available_at"), row.get("source"))
+        row["_known"] = None if known_at is None else statement_usable_at(known_at, available_at)
     rows = [row for row in rows if row["_end"] is not None and row["_known"] is not None]
     # Compatibility is decided per publication moment from the evidence known at that moment only:
     # a row is never discarded because of a source that was first known later (point-in-time replay).
@@ -642,6 +636,7 @@ def fx_rate(
 
     rows = fx[fx["pair"].astype(str) == pair]
     best: tuple[bool, date, datetime, float] | None = None
+    conflict = False
     for _, row in rows.iterrows():
         canonical = bool(row.get("_canonical_fx", False))
         if canonical and decision_time is None:
@@ -660,9 +655,12 @@ def fx_rate(
             continue
         observed = known or datetime.min.replace(tzinfo=timezone.utc)
         candidate = (not canonical, when.date(), observed, rate)
-        if best is None or candidate[:3] >= best[:3]:
+        if best is None or candidate[:3] > best[:3]:
             best = candidate
-    if best is None:
+            conflict = False
+        elif candidate[:3] == best[:3] and rate != best[3]:
+            conflict = True
+    if best is None or conflict:
         return None, None
     return best[3], best[1].isoformat()
 
@@ -861,8 +859,21 @@ def refresh_stock_fundamentals(
     if snapshot_rows:
         _write(paths["snapshots"], _concat([snapshots, pd.DataFrame(snapshot_rows, columns=SNAPSHOT_COLUMNS)], SNAPSHOT_COLUMNS))
     if fx_rows:
-        merged = _concat([fx, pd.DataFrame(fx_rows, columns=FX_COLUMNS)], FX_COLUMNS)
-        _write(paths["fx"], merged.drop_duplicates(["pair", "date"], keep="first"))
+        incoming = pd.DataFrame(fx_rows, columns=FX_COLUMNS).drop_duplicates()
+        fx_key = ["pair", "date"]
+        recent = fx.assign(_stamp=pd.to_datetime(fx["known_at"], errors="coerce", format="mixed", utc=True))
+        recent = recent.loc[recent["_stamp"].le(stamp)]
+        latest = recent.loc[recent["_stamp"].eq(recent.groupby(fx_key)["_stamp"].transform("max"))]
+        latest = latest.drop_duplicates(subset=[*fx_key, "rate"]).drop_duplicates(fx_key, keep=False)
+        previous = latest[fx_key + ["rate"]].rename(columns={"rate": "_previous"})
+        comparison = incoming.merge(previous, on=fx_key, how="left", validate="many_to_one")
+        changed = comparison.loc[
+            comparison["rate"].ne(comparison["_previous"]) | comparison.duplicated(fx_key, keep=False), FX_COLUMNS
+        ]
+        stored_keys = pd.MultiIndex.from_frame(fx[FX_COLUMNS])
+        additions = changed.loc[~pd.MultiIndex.from_frame(changed).isin(stored_keys)]
+        if not additions.empty:
+            _write(paths["fx"], _concat([fx, additions], FX_COLUMNS))
     skipped = produce_constituent_metrics([target.instrument_id for target in targets], root=root, config=cfg)
     if skipped:
         for instrument_id in report.per_instrument:

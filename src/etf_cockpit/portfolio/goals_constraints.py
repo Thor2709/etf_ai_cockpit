@@ -221,12 +221,18 @@ def evaluate_constraints(
         str(getattr(row, "instrument_id", "")): _finite_or_none(getattr(row, "target_weight", None))
         for row in rows
     }
+    invalid_weights = sorted(
+        str(getattr(row, "instrument_id", "")) for row in rows
+        if getattr(row, "target_weight", None) is not None and _finite_or_none(getattr(row, "target_weight", None)) is None
+    )
     weights = {key: value for key, value in weights.items() if key and value is not None}
     candidate_weights = getattr(candidate, "targets", None)
     if not rows and isinstance(candidate_weights, Mapping):
         # The candidate contract stores only positive targets; omission means
         # the user explicitly selected a zero target for that instrument.
-        weights = {str(key): float(value) for key, value in candidate_weights.items()}
+        weights = {str(key): _finite_or_none(value) for key, value in candidate_weights.items()}
+        invalid_weights = sorted(key for key, value in weights.items() if value is None)
+        weights = {key: value for key, value in weights.items() if value is not None}
     if not rows and candidate is None:
         return tuple(
             _unavailable_result(name, "after_trade_allocations_unavailable")
@@ -267,7 +273,9 @@ def evaluate_constraints(
         cash_weight = _finite_or_none(getattr(candidate, "cash_weight", None))
         results.append(_compare_minimum("cash_reserve_weight", cash_weight, policy.cash_reserve_weight, "after-trade cash reserve"))
     if policy.max_position_weight is not None:
-        if not weights:
+        for instrument_id in invalid_weights:  # a non-finite weight cannot pass a cap
+            results.append(_unavailable_result(f"max_position_weight:{instrument_id}", "after_trade_weight_invalid"))
+        if not weights and not invalid_weights:
             results.append(ConstraintResult("max_position_weight", "not_applicable", None, policy.max_position_weight, "No after-trade positions are present.", False))
         else:
             for instrument_id, weight in sorted(weights.items()):

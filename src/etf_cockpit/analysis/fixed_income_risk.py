@@ -151,7 +151,7 @@ def calculate_fixed_income_risk(item: FixedIncomeRiskInput) -> FixedIncomeRiskRe
         else:
             dy = shock.parallel_bps / Decimal("10000")
             approx = (
-                base.curve_model_value
+                base.curve_dirty_value
                 * (-base.modified_duration * dy + base.convexity * dy * dy / Decimal("2"))
                 * scale
             )
@@ -161,7 +161,7 @@ def calculate_fixed_income_risk(item: FixedIncomeRiskInput) -> FixedIncomeRiskRe
             -base.modified_duration
             * item.spread_shock_bps
             / Decimal("10000")
-            * base.curve_model_value
+            * base.curve_dirty_value
             * scale
             if item.spread_shock_bps is not None
             else None
@@ -173,8 +173,8 @@ def calculate_fixed_income_risk(item: FixedIncomeRiskInput) -> FixedIncomeRiskRe
         )
         default = (
             -item.default_probability
-            * (Decimal("1") - item.recovery_rate)
-            * item.position_face_value
+            * max(Decimal("0"), base.curve_dirty_value - item.recovery_rate * Decimal("100"))
+            * scale
             if item.default_probability is not None and item.recovery_rate is not None
             else None
         )

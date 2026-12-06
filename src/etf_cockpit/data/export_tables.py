@@ -2,10 +2,38 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+import re
 
 import pandas as pd
 
 from etf_cockpit.core.atomic_io import atomic_write_bytes, parquet_payload, validate_parquet_file
+
+_NUMERIC_TEXT_RE = re.compile(r"^[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?%?$")
+
+
+def _neutralize_csv_value(value: object) -> object:
+    if not isinstance(value, str) or not value:
+        return value
+    stripped = value.lstrip(" \t\r\n")
+    if not stripped:
+        return value
+    if stripped[0] in ("=", "+", "@") or value[0] in ("\t", "\r", "\n"):
+        if _NUMERIC_TEXT_RE.fullmatch(stripped) and value[0] not in ("\t", "\r", "\n"):
+            return value
+        return "'" + value
+    if stripped[0] == "-" and not _NUMERIC_TEXT_RE.fullmatch(stripped):
+        return "'" + value
+    return value
+
+
+def _sanitize_csv_frame(frame: pd.DataFrame) -> pd.DataFrame:
+    safe = frame.copy()
+    safe.columns = [_neutralize_csv_value(str(col)) for col in safe.columns]
+    for column in safe.columns:
+        series = safe[column]
+        if pd.api.types.is_object_dtype(series) or pd.api.types.is_string_dtype(series):
+            safe[column] = series.map(_neutralize_csv_value)
+    return safe
 
 
 @dataclass(frozen=True)
@@ -38,7 +66,8 @@ def export_table(table_id: str, frame: pd.DataFrame | None, destination: Path) -
     try:
         output.parent.mkdir(parents=True, exist_ok=True)
         if output.suffix.lower() == ".csv":
-            atomic_write_bytes(output, frame.to_csv(index=False).encode("utf-8"), lambda path: pd.read_csv(path))
+            safe_frame = _sanitize_csv_frame(frame)
+            atomic_write_bytes(output, safe_frame.to_csv(index=False).encode("utf-8"), lambda path: pd.read_csv(path))
         else:
             atomic_write_bytes(output, parquet_payload(frame), validate_parquet_file)
     except Exception as exc:

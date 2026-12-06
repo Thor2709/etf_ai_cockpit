@@ -343,12 +343,11 @@ def _cluster_risk_contributions(
     weights: Mapping[str, float],
     min_pair_samples: int,
 ) -> dict[str, float] | None:
-    """Estimate covariance-adjusted cluster risk while retaining singleton weight.
+    """Each cluster's share of portfolio variance from Euler risk contributions.
 
-    The multiplier compares each cluster's covariance variance with the variance
-    implied by its weighted average constituent volatility.  A singleton has a
-    multiplier of one, so its published contribution remains its selected
-    portfolio weight rather than collapsing to zero because it has no peer.
+    A cluster's share is the sum of ``w_i (Sigma w)_i`` over its members divided by the total over all
+    clusters, so both weight and volatility (and covariance) enter; a non-positive portfolio variance is
+    unavailable.
     """
 
     if not weights:
@@ -369,25 +368,18 @@ def _cluster_risk_contributions(
     if not pd.notna(variances.to_numpy()).all() or (variances < 0.0).any():
         return None
 
+    # Euler decomposition: instrument i contributes w_i (Sigma w)_i to the portfolio variance w'Sigma w.
+    vector = np.array([float(weights[member]) for member in selected])
+    marginal = covariance.to_numpy(float) @ vector
+    if float(vector @ marginal) <= 0.0:
+        return None
+    contribution = dict(zip(selected, vector * marginal))
     raw_contributions: dict[str, float] = {}
     for members in groups.values():
-        selected_members = [member for member in members if member in weights and member in covariance.columns]
-        if not selected_members:
+        selected_members = [member for member in members if member in contribution]
+        if not selected_members or sum(float(weights[member]) for member in selected_members) <= 0.0:
             continue
-        cluster_id = "cluster_" + "_".join(sorted(members))
-        cluster_weight = sum(float(weights[member]) for member in selected_members)
-        if cluster_weight <= 0.0:
-            continue
-        vector = pd.Series({member: float(weights[member]) for member in selected_members})
-        sub_covariance = covariance.loc[selected_members, selected_members]
-        cluster_variance = float(vector.to_numpy() @ sub_covariance.to_numpy() @ vector.to_numpy())
-        weighted_average_variance = sum(
-            (float(weights[member]) / cluster_weight) * float(variances.loc[member])
-            for member in selected_members
-        )
-        denominator = cluster_weight * cluster_weight * weighted_average_variance
-        multiplier = cluster_variance / denominator if denominator > 0.0 else 1.0
-        raw_contributions[cluster_id] = max(0.0, cluster_weight * multiplier)
+        raw_contributions["cluster_" + "_".join(sorted(members))] = sum(float(contribution[member]) for member in selected_members)
     total = sum(raw_contributions.values())
     if total <= 0.0:
         return {}

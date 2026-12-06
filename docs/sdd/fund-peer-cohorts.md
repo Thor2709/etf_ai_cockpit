@@ -12,11 +12,16 @@ scope rules remain on their existing paths. Every new contract has
 
 The dimension order is vehicle, mandate, disclosure benchmark or classified
 objective, geography and sector, asset class, currency hedge, distribution
-policy, applicable duration and rating, fee tier, and dealing class. A known
-prefix of that order defines the available leaf and its progressively broader
-parents. Unknown or conflicted values stop target refinement; candidate funds
-without a value cannot match a cohort level that needs it. Missing vehicle
-classification leaves no safe fund parent and the engine abstains.
+policy, applicable duration and rating, fee tier, and dealing class. The engine
+skips unavailable target dimensions and keeps the remaining order for its
+leaf and parent levels. Fallback removes optional dimensions in reverse order.
+The vehicle and a known asset class stay in every parent level.
+Candidate funds need values for every dimension in the selected level.
+Missing vehicle classification leaves no safe fund parent and the engine abstains.
+
+New fund cohort hashes include the fund-specific rule version
+fund-peer-rules.v2. Historical results retain their original hashes and
+membership. The stored stock peer projection uses its existing rule version.
 
 Fund classification leaves require the existing minimum leaf confidence.
 Distribution policy and returns come from the fund share-class and slice-A

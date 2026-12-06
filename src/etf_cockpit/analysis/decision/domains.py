@@ -644,14 +644,20 @@ def _gate_result(
     metric_id = definition.metric_id
     if evidence is None:
         return GateResult(metric_id, "UNAVAILABLE", None, "", None, "MISSING_INPUT")
-    if evidence.status.upper() in {"N/A", "NA", "NOT_APPLICABLE"}:
+    status = evidence.status.strip().upper()
+    if status in {"N/A", "NA", "NOT_APPLICABLE"}:
         return GateResult(metric_id, "N/A", evidence.raw_value, evidence.unit, None, "METRIC_INAPPLICABLE")
     if (
         _parse_time(evidence.known_at) > decision
         or _parse_time(evidence.effective_at) > decision
     ):
         return GateResult(metric_id, "UNAVAILABLE", None, evidence.unit, None, "FUTURE_EVIDENCE_EXCLUDED")
-    if evidence.raw_value is None or evidence.status.upper() == "UNAVAILABLE":
+    if status in {"BLOCKED", "ERROR", "MISSING"}:
+        reason = evidence.reason_code or "GATE_EVIDENCE_BLOCKED"
+        return GateResult(metric_id, "BLOCKED", None, evidence.unit, False, reason)
+    if evidence.freshness <= 0.0:
+        return GateResult(metric_id, "BLOCKED", None, evidence.unit, False, "STALE_EVIDENCE")
+    if evidence.raw_value is None or status == "UNAVAILABLE":
         return GateResult(metric_id, "UNAVAILABLE", None, evidence.unit, None, evidence.reason_code)
     threshold = definition.gate_threshold
     operator = definition.gate_operator

@@ -111,7 +111,7 @@ class CanonicalComponent:
 
     @property
     def eligible(self) -> bool:
-        if self.raw_metric is None or not math.isfinite(float(self.raw_metric)):
+        if self.raw_metric is None or isinstance(self.raw_metric, bool) or not math.isfinite(float(self.raw_metric)):
             return False
         if not self.source_id or self.status.casefold() != "ok":
             return False
@@ -932,7 +932,10 @@ def _legacy_composite(
         return None
     result = sum(weight * float(values[key]) for key, weight in active_weights.items()) / weight_total
     for key, penalty in (penalties or {}).items():
-        result -= max(0.0, float(penalty))
+        penalty_value = _number(penalty)
+        if penalty_value is None:
+            return None
+        result -= max(0.0, penalty_value)
     return round(_clamp(result), 4)
 
 
