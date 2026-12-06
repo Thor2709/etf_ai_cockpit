@@ -183,39 +183,13 @@ def _same(left: object, right: object) -> bool:
 
 
 def append_period_rows(existing: pd.DataFrame, instrument_id: str, rows: Iterable[Mapping[str, Any]]) -> tuple[pd.DataFrame, int]:
-    """Append rows whose values differ from the latest stored version of the same (period, source)."""
-
-    frame = existing
-    added = []
-    latest: dict[tuple[str, ...], pd.Series] = {}
-
-    def version_key(row: Mapping[str, Any]) -> tuple[str, ...]:
-        key = (str(row["period_end"]), str(row["period_type"]), str(row["source"]))
-        # Filing identity and publication belong to a reported count even when
-        # its value is unchanged; re-fetching the same filing stays idempotent.
-        if str(row["period_type"]) == "SHARES":
-            key += (str(row.get("source_ref")), str(row.get("available_at")), str(row.get("known_at")))
-        return key
-
-    mine = frame[frame["instrument_id"].astype(str) == instrument_id]
-    for _, row in mine.sort_values("known_at", kind="mergesort").iterrows():
-        latest[version_key(row)] = row
-    for row in rows:
-        key = version_key(row)
-        previous = latest.get(key)
-        record = {column: row.get(column) for column in PERIOD_COLUMNS}
-        record["instrument_id"] = instrument_id
-        if previous is not None and all(
-            _same(previous.get(name), record.get(name))
-            for name in (*PERIOD_FIELDS, *FIELD_CURRENCY_COLUMNS, *ANALYST_FIELDS, *STATE_COLUMNS, "currency")
-        ):
-            continue
-        added.append(record)
-        latest[key] = pd.Series(record)
+    """Append changes against the stored versions visible at each incoming vintage."""
+    ordered = sorted(rows, key=lambda row: str(row["known_at"]))
+    added = append_period_rows_batch(existing, instrument_id, ordered)
     if not added:
-        return frame, 0
+        return existing, 0
     new = pd.DataFrame(added, columns=PERIOD_COLUMNS)
-    combined = new if frame.empty else _concat([frame, new], PERIOD_COLUMNS)
+    combined = new if existing.empty else _concat([existing, new], PERIOD_COLUMNS)
     return combined, len(added)
 
 
@@ -494,6 +468,8 @@ def _merged_view(
         tuple(sorted((k, float(v)) for k, v in values.items() if k in PERIOD_FIELDS)),
         tuple(sorted((k, str(v)) for k, v in values.items() if k.startswith("_") and k.endswith("_currency"))),
         str(primary.get("currency")),
+        str(primary.get("source")),
+        tuple(sorted(field_sources.items())),
         tuple(sorted(field_status.items())),
     )
     if signature == last.get(key):

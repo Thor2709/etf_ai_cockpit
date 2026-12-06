@@ -68,6 +68,33 @@ def test_statement_restatement_waits_for_availability_in_direct_and_merged_reads
     assert merged[-1].known_at == revision_public
 
 
+def test_out_of_order_filing_preserves_earlier_equal_value_and_remains_idempotent() -> None:
+    may = _row("sec_edgar", "2026-05-01T00:00:00+00:00", 100.0)
+    june = _row("sec_edgar", "2026-06-01T00:00:00+00:00", 100.0)
+    frame, _ = store.append_period_rows(pd.DataFrame(columns=store.PERIOD_COLUMNS), "AAA", [june])
+    frame, added = store.append_period_rows(frame, "AAA", [may, june])
+    assert added == 1
+    assert store.append_period_rows(frame, "AAA", [june, may])[1] == 0
+    versions = store.periods_for("AAA", frame, ["sec_edgar"])
+    cutoff = datetime(2026, 5, 15, tzinfo=UTC)
+    assert sm.known_periods(versions, cutoff)[0].values["revenue"] == 100.0
+
+
+def test_same_value_source_upgrade_retains_original_and_official_lineage() -> None:
+    verified = {"reporting_standard": "us-gaap", "consolidation_scope": "consolidated",
+                "share_class": "all_classes", "period_days": 365}
+    rows = pd.DataFrame([
+        {"instrument_id": "AAA", **_row("yfinance", "2026-05-01T00:00:00+00:00", 100.0), **verified},
+        {"instrument_id": "AAA", **_row("sec_edgar", "2026-06-01T00:00:00+00:00", 100.0), **verified},
+    ])
+    versions = store.periods_for("AAA", rows, ["sec_edgar", "yfinance"])
+    early = sm.known_periods(versions, datetime(2026, 5, 15, tzinfo=UTC))[0]
+    late = sm.known_periods(versions, datetime(2026, 6, 1, tzinfo=UTC))[0]
+    assert early.values["revenue"] == late.values["revenue"] == 100.0
+    assert early.field_sources["revenue"] == "yfinance"
+    assert late.field_sources["revenue"] == "sec_edgar"
+
+
 def test_merge_does_not_mix_currencies_and_snaps_period_ends() -> None:
     frame = pd.DataFrame(columns=store.PERIOD_COLUMNS)
     frame, _ = store.append_period_rows(frame, "AAA", [_row("sec_edgar", "2026-02-10T00:00:00+00:00", 100.0, end="2025-12-31", currency="USD")])
