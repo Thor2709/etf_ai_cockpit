@@ -289,8 +289,11 @@ def price_implied_state_weight(price: float, reference_value: float, improvement
     return {"status": "resolved", "price_implied_weight": weight, "conditional_pricing_weight": True, "mis_specified": not 0 <= weight <= 1, "execution_allowed": False}
 
 
-def implementation_shortfall(*, reference_price: float, filled_quantity: float, fill_price: float, unfilled_quantity: float = 0.0, end_price: float | None = None, fees: float = 0.0) -> dict[str, object]:
-    """Require fill inputs and a finite end price for any unfilled quantity."""
+def implementation_shortfall(*, reference_price: float, filled_quantity: float, fill_price: float, unfilled_quantity: float = 0.0, end_price: float | None = None, fees: float = 0.0, side: str = "buy") -> dict[str, object]:
+    """Signed shortfall (positive is a cost) for a buy or sell; any unfilled quantity needs a finite end price."""
+
+    if side not in {"buy", "sell"}:
+        return {"status": "unavailable", "reason_code": "SIDE_INVALID"}
 
     reference, filled, fill, unfilled, end, fee = map(_num, (reference_price, filled_quantity, fill_price, unfilled_quantity, end_price, fees))
     if None in (reference, filled, fill, unfilled, fee) or reference <= 0 or filled < 0 or unfilled < 0:
@@ -300,8 +303,8 @@ def implementation_shortfall(*, reference_price: float, filled_quantity: float, 
         return {"status": "unavailable", "reason_code": "FILL_SIMULATION_MISSING"}
     if unfilled > 0 and end is None:
         return {"status": "unavailable", "reason_code": "END_PRICE_MISSING"}
-    opportunity = unfilled * max(0.0, end - reference) if unfilled > 0 else 0.0
-    implementation = filled * (fill - reference) + fee + opportunity
+    opportunity = unfilled * (end - reference) if unfilled > 0 else 0.0
+    implementation = (1.0 if side == "buy" else -1.0) * (filled * (fill - reference) + opportunity) + fee
     return {"status": "resolved", "shortfall": implementation, "shortfall_pct": implementation / (reference * total_quantity), "filled_quantity": filled, "unfilled_quantity": unfilled, "execution_allowed": False}
 
 
@@ -342,7 +345,7 @@ def executable_order(quantity: float, asks: Iterable[Mapping[str, object]] | Non
     qty, fee = _num(quantity), _num(fees)
     if qty is None or qty <= 0 or fee is None or fee < 0:
         raise ValueError("quantity and non-negative fees are required")
-    levels = tuple(asks or ())
+    levels = tuple(sorted(asks or (), key=lambda row: px if (px := _num(row.get("price"))) is not None and px > 0 else -math.inf))
     if levels:
         remaining, cost, filled = qty, 0.0, 0.0
         for row in levels:

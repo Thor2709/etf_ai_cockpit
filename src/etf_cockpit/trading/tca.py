@@ -151,9 +151,11 @@ class TCACalculator:
             if direction is not None and quantity is not None and price is not None and reference is not None
             else None
         )
+        fee_currency = _text(fill.get("fee_currency"))
+        fee_in_fill_currency = fee_currency is None or currency is None or fee_currency.upper() == currency.upper()
         realised_total = (
             realised_slippage + fee
-            if realised_slippage is not None and fee is not None and currency is not None
+            if realised_slippage is not None and fee is not None and currency is not None and fee_in_fill_currency
             else None
         )
 
@@ -211,9 +213,11 @@ class TCACalculator:
             limitations.append("forecast_currency_or_order_quantity_unavailable")
         if currency is None:
             limitations.append("fill_currency_unavailable")
+        if not fee_in_fill_currency:
+            limitations.append("fee_currency_differs_from_fill_currency")
         variance = realised_total - estimated_total if realised_total is not None and estimated_total is not None else None
-        filled_value = quantity * price if quantity is not None and price is not None else None
-        realised_cost_bps = realised_total / filled_value * 10_000.0 if realised_total is not None and filled_value and filled_value > 0 else None
+        arrival_value = quantity * reference if quantity is not None and reference is not None else None
+        realised_cost_bps = realised_total / arrival_value * 10_000.0 if realised_total is not None and arrival_value and arrival_value > 0 else None
         filled_quantity = _number((linked_order or {}).get("filled_quantity"))
         fill_quantity_completes_order = (
             fill_is_completion

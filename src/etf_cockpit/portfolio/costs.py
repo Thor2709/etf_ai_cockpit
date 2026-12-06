@@ -451,15 +451,17 @@ def estimate_rebalance_cost(
     )
 
 
-def compare_realised_fill(estimate: CostEstimate, *, reference_price: float, fill_price: float, filled_value_eur: float | None = None) -> dict[str, object]:
-    """Return TCA-style evidence without changing the prior estimate."""
+def compare_realised_fill(estimate: CostEstimate, *, reference_price: float, fill_price: float, filled_value_eur: float | None = None, side: str = "buy") -> dict[str, object]:
+    """Return TCA-style evidence without changing the prior estimate; positive impact is a cost."""
 
+    if side not in {"buy", "sell"}:
+        raise ValueError("side must be buy or sell")
     reference = _valid_quote(reference_price)
     fill = _valid_quote(fill_price)
     realised_bps = (
         None
         if reference is None or reference <= 0.0 or fill is None or fill <= 0.0
-        else abs(fill - reference) / reference * 10_000.0
+        else (fill - reference) / reference * 10_000.0 * (1.0 if side == "buy" else -1.0)
     )
     return {
         "estimate_id": estimate.estimate_id,
@@ -467,6 +469,7 @@ def compare_realised_fill(estimate: CostEstimate, *, reference_price: float, fil
         "estimated_cost_bps": estimate.total_cost_bps,
         "estimated_cost_eur": estimate.total_cost_eur,
         "realised_price_impact_bps": None if realised_bps is None else round(realised_bps, 8),
+        "absolute_slippage_bps": None if realised_bps is None else round(abs(realised_bps), 8),
         "filled_value_eur": None if filled_value_eur is None else round(_non_negative(filled_value_eur), 8),
         "estimate_kind": estimate.estimate_kind,
         "execution_allowed": False,

@@ -527,6 +527,8 @@ class EventDrivenBacktest:
             record["filled"] = filled + quantity
             record["fill_count"] = count
             remaining = max(0.0, request.quantity - float(record["filled"]))
+            if remaining <= 1e-9 * max(1.0, request.quantity):
+                record["filled"], remaining = request.quantity, 0.0
             fill = FillEvent(
                 timestamp=market.timestamp,
                 order_id=order_id,

@@ -25,8 +25,8 @@ def backtest_candle_templates(
     stop and target is marked ambiguous and receives no assumed exit fill.
     """
 
-    if not math.isfinite(float(stop_pct)) or not math.isfinite(float(target_pct)) or stop_pct <= 0 or target_pct <= 0:
-        raise ValueError("stop_pct and target_pct must be finite positive numbers")
+    if not math.isfinite(float(stop_pct)) or not math.isfinite(float(target_pct)) or stop_pct <= 0 or stop_pct >= 1 or target_pct <= 0:
+        raise ValueError("stop_pct must be in (0, 1) and target_pct a finite positive number")
 
     prepared = [prepare_adjusted_ohlcv(candle) for candle in candles]
     rows: list[dict[str, object]] = []
