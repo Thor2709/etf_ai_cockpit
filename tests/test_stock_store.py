@@ -124,6 +124,43 @@ def test_fx_rate_rejects_an_observation_not_yet_known_at_the_decision_time() -> 
     assert store.fx_rate("GBPEUR", date(2026, 9, 30), fx, decision_time=decision) == (None, None)
 
 
+def test_stock_fx_refresh_preserves_original_and_corrected_rates(tmp_path) -> None:
+    target = store.StockTarget("AAA", "A", "A")
+    session = date(2026, 10, 8)
+
+    def refresh(day: int, rate: float) -> None:
+        now = datetime(2026, 10, day, tzinfo=UTC)
+        store.refresh_stock_fundamentals(
+            [target], root=tmp_path, now=now, config={**CONFIG, "sources": {"chain": ["yfinance"]}},
+            environ={}, yfinance_fetch=lambda _symbol, _config, now: src.FetchResult(
+                "yfinance", status="ok", snapshot={"quote_currency": "USD", "financial_currency": "EUR",
+                                                    "known_at": now.isoformat(), "status": "ok"},
+            ),
+            fx_fetch=lambda *_: [(session.isoformat(), rate)],
+        )
+
+    refresh(9, 0.90)
+    refresh(10, 0.95)
+    refresh(11, 0.95)
+    fx = store.read_fx(tmp_path, include_canonical=False)
+    assert list(fx["rate"]) == [0.90, 0.95]
+    assert store.fx_rate("USDEUR", session, fx, decision_time=datetime(2026, 10, 9, tzinfo=UTC))[0] == 0.90
+    assert store.fx_rate("USDEUR", session, fx, decision_time=datetime(2026, 10, 10, tzinfo=UTC))[0] == 0.95
+
+
+def test_fx_rate_blocks_conflicts_at_the_latest_stamp() -> None:
+    session = date(2026, 10, 8)
+    latest = datetime(2026, 10, 10, tzinfo=UTC)
+    fx = pd.DataFrame({
+        "pair": "USDEUR",
+        "date": session.isoformat(),
+        "rate": [0.90, 0.95, 0.96],
+        "known_at": [datetime(2026, 10, 9, tzinfo=UTC), latest, latest],
+    })
+    assert store.fx_rate("USDEUR", session, fx, decision_time=latest) == (None, None)
+    assert store.fx_rate("USDEUR", session, fx.iloc[::-1], decision_time=latest) == (None, None)
+
+
 def test_no_data_reason_names_the_last_fetch_outcome() -> None:
     snaps = pd.DataFrame(columns=store.SNAPSHOT_COLUMNS)
     when = datetime(2026, 10, 9, tzinfo=UTC)

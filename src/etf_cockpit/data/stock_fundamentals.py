@@ -621,6 +621,7 @@ def fx_rate(
 
     rows = fx[fx["pair"].astype(str) == pair]
     best: tuple[bool, date, datetime, float] | None = None
+    conflict = False
     for _, row in rows.iterrows():
         canonical = bool(row.get("_canonical_fx", False))
         if canonical and decision_time is None:
@@ -639,9 +640,12 @@ def fx_rate(
             continue
         observed = known or datetime.min.replace(tzinfo=timezone.utc)
         candidate = (not canonical, when.date(), observed, rate)
-        if best is None or candidate[:3] >= best[:3]:
+        if best is None or candidate[:3] > best[:3]:
             best = candidate
-    if best is None:
+            conflict = False
+        elif candidate[:3] == best[:3] and rate != best[3]:
+            conflict = True
+    if best is None or conflict:
         return None, None
     return best[3], best[1].isoformat()
 
@@ -840,8 +844,21 @@ def refresh_stock_fundamentals(
     if snapshot_rows:
         _write(paths["snapshots"], _concat([snapshots, pd.DataFrame(snapshot_rows, columns=SNAPSHOT_COLUMNS)], SNAPSHOT_COLUMNS))
     if fx_rows:
-        merged = _concat([fx, pd.DataFrame(fx_rows, columns=FX_COLUMNS)], FX_COLUMNS)
-        _write(paths["fx"], merged.drop_duplicates(["pair", "date"], keep="first"))
+        incoming = pd.DataFrame(fx_rows, columns=FX_COLUMNS).drop_duplicates()
+        fx_key = ["pair", "date"]
+        recent = fx.assign(_stamp=pd.to_datetime(fx["known_at"], errors="coerce", format="mixed", utc=True))
+        recent = recent.loc[recent["_stamp"].le(stamp)]
+        latest = recent.loc[recent["_stamp"].eq(recent.groupby(fx_key)["_stamp"].transform("max"))]
+        latest = latest.drop_duplicates(subset=[*fx_key, "rate"]).drop_duplicates(fx_key, keep=False)
+        previous = latest[fx_key + ["rate"]].rename(columns={"rate": "_previous"})
+        comparison = incoming.merge(previous, on=fx_key, how="left", validate="many_to_one")
+        changed = comparison.loc[
+            comparison["rate"].ne(comparison["_previous"]) | comparison.duplicated(fx_key, keep=False), FX_COLUMNS
+        ]
+        stored_keys = pd.MultiIndex.from_frame(fx[FX_COLUMNS])
+        additions = changed.loc[~pd.MultiIndex.from_frame(changed).isin(stored_keys)]
+        if not additions.empty:
+            _write(paths["fx"], _concat([fx, additions], FX_COLUMNS))
     skipped = produce_constituent_metrics([target.instrument_id for target in targets], root=root, config=cfg)
     if skipped:
         for instrument_id in report.per_instrument:
