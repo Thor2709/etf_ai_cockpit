@@ -151,6 +151,8 @@ def test_new37_ignored_expected_returns_are_flagged() -> None:
 
 
 def test_new36_skfolio_turnover_aligns_current_weights_by_label() -> None:
+    pytest.importorskip("cvxpy")
+    pytest.importorskip("skfolio")
     from etf_cockpit.portfolio.optimiser_skfolio import solve_skfolio
 
     returns = _returns({"A": 0.005, "B": 0.03, "C": 0.02}, rows=300)
