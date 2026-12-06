@@ -210,9 +210,14 @@ def forecast_fund_return(item: FundForecastInput) -> FundReturnDistribution:
             "adjustment": adjustment,
         }
     )
+    # The conformal adjustment widens each side of the median, as for q05 and q95.
+    calibrated = tuple(
+        value - adjustment if value < q50 else value + adjustment if value > q50 else value
+        for value in baseline_values
+    )
     benchmark_probability = (
-        Decimal(sum(value > item.benchmark_return for value in baseline_values))
-        / Decimal(len(baseline_values))
+        Decimal(sum(value > item.benchmark_return for value in calibrated))
+        / Decimal(len(calibrated))
         if item.benchmark_return is not None and record.benchmark_id is not None
         else None
     )
@@ -227,8 +232,8 @@ def forecast_fund_return(item: FundForecastInput) -> FundReturnDistribution:
         q05=q05 - adjustment,
         q50=q50,
         q95=q95 + adjustment,
-        loss_probability=Decimal(sum(value < 0 for value in baseline_values))
-        / Decimal(len(baseline_values)),
+        loss_probability=Decimal(sum(value < 0 for value in calibrated))
+        / Decimal(len(calibrated)),
         beat_benchmark_probability=benchmark_probability,
         reason_codes=tuple(reason_codes),
     )

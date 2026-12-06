@@ -257,7 +257,7 @@ def buyback_accretion(book_value: float, intrinsic_value: float, count: float, q
         raise ValueError("valid pre-buyback book, value and counts are required")
     post_book_per_ec = (book - q * px) / (n - q)
     post_value_per_ec = (value - q * px) / (n - q)
-    return {"book_per_ec_before": book / n, "book_per_ec_after": post_book_per_ec, "book_accretion": post_book_per_ec - book / n, "intrinsic_per_ec_before": value / n, "intrinsic_per_ec_after": post_value_per_ec, "intrinsic_accretion": post_value_per_ec - value / n if px < value / n else 0.0, "intrinsic_accretion_eligible": px < value / n, "execution_allowed": False}
+    return {"book_per_ec_before": book / n, "book_per_ec_after": post_book_per_ec, "book_accretion": post_book_per_ec - book / n, "intrinsic_per_ec_before": value / n, "intrinsic_per_ec_after": post_value_per_ec, "intrinsic_accretion": post_value_per_ec - value / n, "intrinsic_accretion_eligible": px < value / n, "execution_allowed": False}
 
 
 def scenario_value(scenarios: Iterable[Mapping[str, object]] | None) -> dict[str, object]:

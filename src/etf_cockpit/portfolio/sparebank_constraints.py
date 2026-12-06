@@ -79,7 +79,7 @@ def _ok(value: object, *, low: float = 0.0, strict: bool = False) -> bool:
 def confidence_factor(pairs: tuple[tuple[float, str], ...], factors: Mapping[str, float]) -> float | None:
     """Probability-weighted evidence-confidence shrinkage; unknown class or empty evidence is unavailable."""
 
-    if not pairs or any(conf not in factors for _, conf in pairs):
+    if not pairs or any(conf not in factors or not math.isfinite(p) or p < 0 for p, conf in pairs):
         return None
     total = sum(p for p, _ in pairs)
     if not math.isfinite(total) or total <= 0:

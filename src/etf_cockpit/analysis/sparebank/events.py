@@ -134,7 +134,7 @@ def rights_issue(old_shares: float, book_value: float, subscription_price: float
     new = old * rights_ratio if old is not None else None
     total = old + new if None not in (old, new) else None
     terp = (old * cum + new * strike) / total if None not in (old, cum, new, strike, total) and total else None
-    right = cum - terp if None not in (cum, terp) else None
+    right = max(0.0, cum - terp) if None not in (cum, terp) else None
     return {"status": "resolved" if terp is not None else "partial", "old_shares": old, "new_shares": new, "book_value_per_share_before": book / old if None not in (book, old) and old else None, "book_value_per_share_after": (book + new * strike) / total if None not in (book, new, strike, total) and total else None, "terp": terp, "right_value": right, "dilution_is_not_wealth_loss": True}
 
 

@@ -29,7 +29,7 @@ _COMMON = frozenset(
 )
 _METRICS = {
     "reit": _COMMON | {
-        "net_income", "depreciation_amortisation", "property_sale_gains",
+        "net_income", "depreciation_amortisation", "property_sale_gains", "real_estate_impairment",
         "ffo", "recurring_adjustments", "affo", "nav", "occupancy_rate",
         "weighted_average_lease_maturity", "loan_to_value",
     },
@@ -163,7 +163,8 @@ def real_asset_adapter_definitions() -> tuple[AdapterDefinition, ...]:
 
 def real_asset_formula_registry() -> tuple[RealAssetFormulaDefinition, ...]:
     definitions = {
-        "ffo": "net income + depreciation/amortisation - property sale gains",
+        "ffo": "net income + depreciation/amortisation - property sale gains + real estate impairment",
+        "real_estate_impairment": "impairment of depreciable real estate; added back to FFO (Nareit 2018)",
         "affo": "FFO - maintenance capex + recurring adjustments; expansion capex excluded",
         "maintenance_capex": "recurring spend required to sustain current asset cash flows",
         "expansion_capex": "growth spend that expands capacity; never deducted as maintenance",
@@ -400,6 +401,7 @@ def _derived_reit_results(
                     numbers["net_income"]
                     + numbers["depreciation_amortisation"]
                     - numbers["property_sale_gains"]
+                    + numbers["real_estate_impairment"]
                 )  # type: ignore[operator]
             else:
                 value = (
@@ -431,8 +433,8 @@ def _derived_reit_results(
     if "ffo" not in by_metric:
         ffo = make(
             "ffo",
-            ("net_income", "depreciation_amortisation", "property_sale_gains"),
-            "net income + depreciation/amortisation - property sale gains",
+            ("net_income", "depreciation_amortisation", "property_sale_gains", "real_estate_impairment"),
+            "net income + depreciation/amortisation - property sale gains + real estate impairment",
         )
         derived.append(ffo)
         by_metric["ffo"] = ffo
@@ -470,14 +472,14 @@ def _checks(
         ratio("interest_coverage", "ebitda", "interest_expense", "EBITDA / interest expense"),
     ]
     if model == "reit":
-        required = ("net_income", "depreciation_amortisation", "property_sale_gains", "ffo")
+        required = ("net_income", "depreciation_amortisation", "property_sale_gains", "real_estate_impairment", "ffo")
         if all(values.get(key) is not None for key in required) and not same_period(*required):
-            checks.append(RealAssetCheck("ffo_reconciliation", "unavailable", None, "currency", "net income + D&A - property sale gains", "period_mismatch"))
+            checks.append(RealAssetCheck("ffo_reconciliation", "unavailable", None, "currency", "net income + D&A - property sale gains + real estate impairment", "period_mismatch"))
         elif all(values.get(key) is not None for key in required):
-            expected = values["net_income"] + values["depreciation_amortisation"] - values["property_sale_gains"]  # type: ignore[operator]
-            checks.append(RealAssetCheck("ffo_reconciliation", "available" if math.isclose(expected, values["ffo"] or 0.0) else "failed", values["ffo"], "currency", "net income + D&A - property sale gains", "reconciled" if math.isclose(expected, values["ffo"] or 0.0) else "statement_mismatch"))
+            expected = values["net_income"] + values["depreciation_amortisation"] - values["property_sale_gains"] + values["real_estate_impairment"]  # type: ignore[operator]
+            checks.append(RealAssetCheck("ffo_reconciliation", "available" if math.isclose(expected, values["ffo"] or 0.0) else "failed", values["ffo"], "currency", "net income + D&A - property sale gains + real estate impairment", "reconciled" if math.isclose(expected, values["ffo"] or 0.0) else "statement_mismatch"))
         else:
-            checks.append(RealAssetCheck("ffo_reconciliation", "unavailable", None, "currency", "net income + D&A - property sale gains", "required_statement_inputs_unavailable"))
+            checks.append(RealAssetCheck("ffo_reconciliation", "unavailable", None, "currency", "net income + D&A - property sale gains + real estate impairment", "required_statement_inputs_unavailable"))
         required_affo = ("ffo", "maintenance_capex", "recurring_adjustments", "affo")
         if all(values.get(key) is not None for key in required_affo) and not same_period(*required_affo):
             checks.append(RealAssetCheck("affo_reconciliation", "unavailable", None, "currency", "FFO - maintenance capex + recurring adjustments; expansion capex excluded", "period_mismatch"))

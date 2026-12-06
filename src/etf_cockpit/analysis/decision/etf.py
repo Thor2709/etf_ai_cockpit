@@ -889,8 +889,13 @@ def _expected_return_record(
             return None, method
         if ter.get("unit") != "decimal_fraction" or drag.get("unit") != "decimal_fraction":
             return None, method
+        index_horizon = _finite(index.get("horizon_days"))
+        if index_horizon is None or index_horizon <= 0:
+            return None, method
         components.extend((("ter", ter), ("structural_drag", drag)))
-        value = float(index["value"]) - float(ter["value"]) - float(drag["value"]) - float(trading["value"])
+        # TER and structural drag are annual rates; the index forecast covers ``horizon_days`` sessions.
+        annual_drag = float(ter["value"]) + float(drag["value"])
+        value = float(index["value"]) - annual_drag * index_horizon / 252.0 - float(trading["value"])
 
     effective = _max_timestamp([item.get("effective_at") for _, item in components])
     known = _max_timestamp([item.get("known_at") for _, item in components])

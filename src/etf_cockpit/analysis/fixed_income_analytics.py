@@ -476,7 +476,10 @@ def accrued_interest(valuation: FixedIncomeValuationInput) -> Decimal:
         )
         if full <= 0:
             raise FixedIncomeAnalyticsError("coupon accrual period is invalid")
-        amount = flow.amount * Decimal(str(elapsed / full))
+        if item.day_count in {DayCountConvention.ACT_360, DayCountConvention.ACT_365F}:
+            amount = item.face_value * item.coupon_rate * Decimal(str(elapsed))
+        else:
+            amount = flow.amount * Decimal(str(elapsed / full))
         if (
             flow.ex_coupon_date is not None
             and flow.ex_coupon_date <= item.settlement_date < flow.payment_date

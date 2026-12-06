@@ -328,7 +328,7 @@ def test_tracking_method_uses_td_without_adding_ter_and_records_fallback(tmp_pat
     )
     fallback_drivers = {item.metric_id: item for item in without_reliable_td.drivers}
     assert fallback_drivers["expected_etf_return"].raw_value == pytest.approx(
-        0.12 - economics.fund_metrics["ter"] - 0.003 - trading_cost
+        0.12 - (economics.fund_metrics["ter"] + 0.003) * 3 / 252 - trading_cost  # annual fees scaled to 3 sessions (audit NEW-49)
     )
     assert fallback_drivers["expected_etf_return_method"].reason_code == (
         "INDEX_MINUS_TER_MINUS_STRUCTURAL_DRAG_MINUS_TRADING_COSTS"

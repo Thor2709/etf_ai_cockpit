@@ -156,6 +156,7 @@ class FundAnalysisInput:
     distribution_history_complete: bool | None = None
     lifecycle_history_complete: bool = False
     fx_rates: pd.DataFrame | None = None
+    reported_total_return: Decimal | None = None  # independent figure in the selected currency
 
 
 @dataclass(frozen=True)
@@ -711,15 +712,14 @@ def _decomposition(
             gross_local_return = units * end_nav.nav_per_share / start_nav.nav_per_share - Decimal("1")
             distribution_return = gross_local_return - nav_change
             fee_return = accrued_fee_return
-            selected_return = (Decimal("1") + gross_local_return + fee_return) * (
+            selected_return = (Decimal("1") + gross_local_return) * (Decimal("1") + fee_return) * (
                 Decimal("1") + (fx_return or Decimal("0"))
             ) - Decimal("1")
             reconciled = (
                 Decimal("1")
                 + nav_change
                 + distribution_return
-                + fee_return
-            ) * (Decimal("1") + (fx_return or Decimal("0"))) - Decimal("1")
+            ) * (Decimal("1") + fee_return) * (Decimal("1") + (fx_return or Decimal("0"))) - Decimal("1")
             residual = selected_return - reconciled
             fields.update(
                 nav_change_return=nav_change,
@@ -731,6 +731,10 @@ def _decomposition(
             if abs(residual) > config.reconciliation_tolerance:
                 status = "insufficient_evidence"
                 blockers = (*blockers, "return_reconciliation_exceeds_tolerance")
+            reported = item.reported_total_return
+            if reported is not None and abs(selected_return - reported) > config.reconciliation_tolerance:
+                status = "insufficient_evidence"
+                blockers = (*blockers, "reported_total_return_mismatch")
     return FundReturnDecomposition(
         contract_version=FUND_RETURN_CONTRACT,
         fund_id=item.fund_id,

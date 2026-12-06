@@ -183,11 +183,7 @@ def calculate_fixed_income_return_decomposition(
             if scenario.spread_pnl is not None
             else None
         )
-        default = (
-            scenario.default_pnl / position_value
-            if scenario.default_pnl is not None
-            else None
-        )
+        default = _default_return(item, denominator)
         costs = (
             scenario.liquidity_pnl / position_value
             if scenario.liquidity_pnl is not None
@@ -311,16 +307,15 @@ def _unavailable(
 def _default_return(
     item: FixedIncomeReturnInput, dirty_price: Decimal
 ) -> Decimal | None:
-    """Expected default loss (PD x LGD on face value) as a return on dirty value.
+    """Expected default loss as a return on dirty value: PD x (dirty value - recovery on face).
 
-    This is the same basis the curve path derives from the canonical risk
-    engine: loss on position face value divided by the starting dirty value.
+    The holder loses at most the dirty value, so the return is never below -100%.
     """
 
     if item.default_probability is None or item.recovery_rate is None:
         return None
-    loss_per_100_face = (
-        item.default_probability * (Decimal("1") - item.recovery_rate) * Decimal("100")
+    loss_per_100_face = item.default_probability * max(
+        Decimal("0"), dirty_price - item.recovery_rate * Decimal("100")
     )
     return -loss_per_100_face / dirty_price
 

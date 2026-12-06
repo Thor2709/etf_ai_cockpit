@@ -329,8 +329,9 @@ def test_conformal_calibration_is_point_in_time_and_falls_back_to_parent() -> No
     assert calibrated.status == "calibrated"
     assert calibrated.q05 == Decimal("0.0045")
     assert calibrated.q95 == Decimal("0.2855")
-    assert calibrated.loss_probability == Decimal("0")
-    assert calibrated.beat_benchmark_probability == Decimal("0.6333333333333333333333333333")
+    # One of 30 conformally widened values is below zero (audit NEW-14/prob).
+    assert calibrated.loss_probability == Decimal(1) / Decimal(30)
+    assert calibrated.beat_benchmark_probability == Decimal("0.6")  # same widened distribution (audit NEW-14/prob)
     assert calibrated.calibration_fallback_path == ("leaf",)
     assert calibrated.calibration_id
 

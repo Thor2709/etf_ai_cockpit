@@ -636,7 +636,7 @@ def _lookthrough_exposures(
             or selected.freshness != "fresh"
             or not selected.source_id
             or not selected.source_checksum
-            or selected.authority not in {"issuer", "vendor", "manual_unverified"}
+            or selected.authority not in set(_AUTHORITY_RANKS) - {"unknown"}
         ):
             unknown_security += amount
             add("security", "Unknown/Unmapped", amount, "unknown", root, path)
