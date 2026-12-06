@@ -574,8 +574,10 @@ def _counts_check(run: pd.DataFrame, admitted: list[str], thresholds: ReadinessT
         return _fail("unavailable: score rows lack instrument_id, asset_type or final_combined_score_10")
     rows = run.loc[run["instrument_id"].astype(str).isin(admitted), ["instrument_id", "asset_type", "final_combined_score_10"]].copy()
     rows["instrument_id"] = rows["instrument_id"].astype(str)
-    score = pd.to_numeric(rows["final_combined_score_10"], errors="coerce").astype(float)
-    rows["score"] = score.where(np.isfinite(score))
+    raw_score = rows["final_combined_score_10"]
+    is_boolean = raw_score.map(lambda value: isinstance(value, (bool, np.bool_)))
+    score = pd.to_numeric(raw_score, errors="coerce").astype(float)
+    rows["score"] = score.where(score.between(0.0, 10.0) & ~is_boolean)
     rows["kind"] = rows["asset_type"].astype(str).str.strip().str.casefold()
     # One instrument is one row: exact duplicates collapse, conflicting duplicates are rejected (never counted).
     distinct = rows.groupby("instrument_id").agg(
@@ -606,8 +608,14 @@ def _family_check(run: pd.DataFrame, admitted: list[str], context: _Context, cap
     needed = {"instrument_id", "asset_type", "freshness_status", "pit_terms_unavailable", "missing_components"}
     if not needed.issubset(run.columns):
         return _fail(f"unavailable: score rows lack {', '.join(sorted(needed - set(run.columns)))}")
-    unique = run.drop_duplicates("instrument_id", keep="first")
-    rows = unique.set_index(unique["instrument_id"].astype(str))
+    metadata = sorted(needed - {"instrument_id"})
+    rows = run[["instrument_id", *metadata]].copy()
+    rows["instrument_id"] = rows["instrument_id"].astype(str)
+    rows = rows.loc[rows["instrument_id"].isin(admitted)]
+    for column in metadata:
+        rows[column] = rows[column].map(lambda value: value if isinstance(value, str) else None)
+    rows = rows.drop_duplicates().set_index("instrument_id")
+    conflicting = set(rows.index[rows.index.duplicated(keep=False)])
     missing_by_family: dict[str, list[str]] = {}
     not_fresh: list[str] = []
     unclassified: list[str] = []
@@ -615,6 +623,8 @@ def _family_check(run: pd.DataFrame, admitted: list[str], context: _Context, cap
     unavailable_metadata: list[str] = []
     complete = 0
     for key in admitted:
+        if key in conflicting:
+            continue
         if key not in rows.index:
             not_scored.append(key)
             continue
@@ -628,7 +638,7 @@ def _family_check(run: pd.DataFrame, admitted: list[str], context: _Context, cap
         if not all(isinstance(value, str) for value in fields) or not isinstance(row["freshness_status"], str):
             unavailable_metadata.append(key)  # null or malformed availability metadata is unavailable, never apparent completeness
             continue
-        absent = {part for value in fields for part in value.split("|") if part.strip()}
+        absent = {part.strip() for value in fields for part in value.split("|") if part.strip()}
         missing = [family for family in context.weighted[policy] if family in absent]
         for family in missing:
             missing_by_family.setdefault(f"missing:{family}", []).append(key)
@@ -639,6 +649,8 @@ def _family_check(run: pd.DataFrame, admitted: list[str], context: _Context, cap
             complete += 1
     share = complete / len(admitted)
     gaps: dict[str, list[str]] = dict(missing_by_family)
+    if conflicting:
+        gaps["metadata_conflict"] = sorted(conflicting)
     for label, ids in (("not_fresh", not_fresh), ("unclassified_asset_type", unclassified), ("not_scored", not_scored), ("metadata_unavailable", unavailable_metadata)):
         if ids:
             gaps[label] = ids

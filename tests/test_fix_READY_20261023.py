@@ -225,3 +225,32 @@ def test_rv_sg_5_universe_counts_distinct_instruments_and_finite_scores() -> Non
     inputs = _inputs()
     inputs.history.loc[inputs.history["instrument_id"].eq("STK2"), "final_combined_score_10"] = float("inf")
     assert _evaluate(inputs).dates[0].checks["universe_counts"].counts["scoreable_stocks"] == 2
+
+
+@pytest.mark.parametrize("score", (True, -1.0, 1000.0))
+def test_readiness_excludes_out_of_domain_stock_scores(score: float | bool) -> None:
+    inputs = _inputs()
+    inputs.history["final_combined_score_10"] = inputs.history["final_combined_score_10"].astype(object)
+    inputs.history.loc[inputs.history["instrument_id"].eq("STK1"), "final_combined_score_10"] = score
+    counts = _evaluate(inputs).dates[0].checks["universe_counts"]
+    assert not counts.passed
+    assert counts.counts["scoreable_stocks"] == 2
+
+
+def test_readiness_rejects_conflicting_family_metadata_in_either_row_order() -> None:
+    inputs = _inputs()
+    conflict = inputs.history.loc[inputs.history["instrument_id"].eq("STK1")].assign(freshness_status="stale")
+    original = inputs.history
+    for rows in ([original, conflict], [conflict, original]):
+        inputs.history = pd.concat(rows, ignore_index=True)
+        family = _evaluate(inputs).dates[0].checks["family_completeness"]
+        assert not family.passed
+        assert family.gaps["metadata_conflict"] == ("STK1",)
+
+
+def test_readiness_detects_missing_family_with_padding() -> None:
+    inputs = _inputs()
+    inputs.history.loc[inputs.history["instrument_id"].eq("STK1"), "missing_components"] = " stock_value "
+    family = _evaluate(inputs).dates[0].checks["family_completeness"]
+    assert not family.passed
+    assert family.gaps["missing:stock_value"] == ("STK1",)
