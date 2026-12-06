@@ -14,7 +14,9 @@ conflicting sources leak into an earlier decision.
 Identity is stable across listings and revisions. Evidence retains valid,
 publication/acceptance, retrieval and knowledge chronology, provenance and
 revision identity. Conflicts and missing chronology remain explicit and fail
-closed; they are never silently merged or zero-filled.
+closed; they are never silently merged or zero-filled. Statement reconciliation
+only combines facts with matching fiscal period, unit, currency, consolidation
+scope and dimensions.
 
 ISSUE-0182 builds the research panel from explicit local observations or the
 captured membership ledger at each decision time. Feature groups retain their

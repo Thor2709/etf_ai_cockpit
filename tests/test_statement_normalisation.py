@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 import inspect
 from pathlib import Path
@@ -87,6 +88,32 @@ def test_coverage_and_identities_report_missing_and_failed_evidence_explicitly()
     failed = normalise_statement_facts([_fact("assets", 100), _fact("liabilities", 40), _fact("equity", 55)])
     assert reconcile_statement_identities(failed)["status"] == "failed"
     assert reconcile_statement_identities(normalise_statement_facts([_fact("revenue", 10)]))["status"] == "unavailable"
+
+
+def test_as_known_view_waits_for_separately_recorded_availability() -> None:
+    earlier = _fact("revenue", 100.0, source_id="original")
+    revision = replace(
+        _fact("revenue", 120.0, filed="2025-02-01", form="10-K/A", source_id="revision"),
+        known_at="2025-02-01T12:00:00Z", available_at="2025-03-01T12:00:00Z",
+    )
+    assert statement_view([earlier, revision], "as_known_at", as_known_at="2025-02-15").iloc[0]["value"] == 100.0
+    assert statement_view([earlier, revision], "as_known_at", as_known_at="2025-03-01T12:00:00Z").iloc[0]["value"] == 120.0
+
+
+def test_reconciliation_rejects_incompatible_statement_legs() -> None:
+    assets = replace(_fact("assets", 100.0, start=None), consolidation_scope="consolidated")
+    liabilities = replace(_fact("liabilities", 40.0, start=None), consolidation_scope="consolidated")
+    equity = replace(_fact("equity", 60.0, start=None), consolidation_scope="consolidated")
+
+    for incompatible_equity in (
+        replace(equity, currency="EUR", unit="EUR"),
+        replace(equity, consolidation_scope="separate"),
+        replace(equity, dimensions="segment:US"),
+    ):
+        result = reconcile_statement_identities(normalise_statement_facts([assets, liabilities, incompatible_equity]))
+        assert result["status"] == "unavailable"
+        assert result["checked"] == 0
+    assert reconcile_statement_identities(normalise_statement_facts([assets, liabilities, equity]))["status"] == "passed"
 
 
 def test_reconciliation_checks_cash_flow_components_with_optional_fx() -> None:
