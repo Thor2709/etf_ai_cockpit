@@ -294,7 +294,7 @@ def build_daily_portfolio_snapshots(
         daily_return = float((current["total_value"] - current["external_flow"]) / previous["total_value"] - 1.0)
         if math.isfinite(daily_pnl):
             snapshots.at[index, "investment_pnl"] = daily_pnl
-        if math.isfinite(daily_return) and daily_return >= -1.0:
+        if math.isfinite(daily_return) and daily_return >= -1.0 and float(previous["total_value"]) > 0.0:  # V(t-1) <= 0: undefined
             snapshots.at[index, "period_return"] = daily_return
         if pd.notna(prior_capital):
             next_capital = float(prior_capital + current["external_flow"])

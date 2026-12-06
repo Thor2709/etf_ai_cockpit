@@ -73,7 +73,7 @@ def solve_skfolio(
                 options["right_inequality"] = np.array([float(limit) for _, limit in group_masks])
             if turnover_limit is not None:
                 # skfolio's own ``max_turnover`` caps each asset's trade; the native limit is the L1 sum.
-                previous = current.to_numpy(float)
+                previous = current.reindex(returns.columns).fillna(0.0).to_numpy(float)  # label-aligned
                 options["add_constraints"] = lambda w: [cvxpy.norm1(w - previous) <= float(turnover_limit)]
             estimator = MeanRisk(
                 objective_function=ObjectiveFunction.MINIMIZE_RISK,

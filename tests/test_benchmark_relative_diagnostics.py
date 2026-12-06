@@ -70,15 +70,16 @@ def _evidence(
 
 
 def _complete() -> list[AttributionEvidence]:
+    # Each dimension is an alternative decomposition of the same relative return (audit NEW-72).
     return [
-        _evidence("instrument", "ETF-A", 0.002),
+        _evidence("instrument", "ETF-A", 0.008),
         _evidence(
-            "look_through", "Issuer-X", 0.001, lineage="indirect", parent_bucket="ETF-A"
+            "look_through", "Issuer-X", 0.008, lineage="indirect", parent_bucket="ETF-A"
         ),
-        _evidence("sector_theme", "Technology", 0.001),
-        _evidence("country", "US", 0.001),
-        _evidence("currency_fx", "EURUSD", 0.001),
-        _evidence("factor", "Momentum", 0.002),
+        _evidence("sector_theme", "Technology", 0.008),
+        _evidence("country", "US", 0.008),
+        _evidence("currency_fx", "EURUSD", 0.008),
+        _evidence("factor", "Momentum", 0.008),
         _evidence("residual", "unexplained", 0.002),
     ]
 
@@ -120,23 +121,20 @@ def test_partial_look_through_conserves_unresolved_coverage_without_renormalisin
     None
 ):
     rows = _complete()
-    rows[1] = replace(
-        rows[1], contribution=0.0005, coverage=0.75, unresolved_weight=0.25
-    )
-    rows[-1] = replace(rows[-1], contribution=0.0025)
+    rows[1] = replace(rows[1], coverage=0.75, unresolved_weight=0.25)
     report = _build(rows)
     look_through = report.dimensions[1]
     assert report.status == "partial"
     assert look_through.coverage == 0.75
     assert look_through.unresolved_weight == 0.25
-    assert look_through.contributions[0].contribution == 0.0005
+    assert look_through.contributions[0].contribution == 0.008
     assert report.reconciliation_gap == pytest.approx(0.0)
 
 
 def test_legitimate_zero_is_available() -> None:
     rows = _complete()
     rows[4] = replace(rows[4], contribution=0.0)
-    rows[-1] = replace(rows[-1], contribution=0.003)
+    rows.append(_evidence("currency_fx", "USDJPY", 0.008))
     report = _build(rows)
     assert report.dimensions[4].status == "available"
     assert report.dimensions[4].contributions[0].contribution == 0.0

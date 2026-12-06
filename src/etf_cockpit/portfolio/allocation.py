@@ -31,15 +31,18 @@ def target_frame(config: AppConfig) -> pd.DataFrame:
 
 def allocation_frame(config: AppConfig, holdings: pd.DataFrame) -> pd.DataFrame:
     targets = target_frame(config)
-    merged = targets.merge(holdings, on="etf_id", how="left")
-    merged["current_weight"] = merged["current_weight"].fillna(0.0)
-    merged["market_value_eur"] = merged["market_value_eur"].fillna(0.0)
+    merged = targets.merge(holdings, on="etf_id", how="outer")
+    targeted = merged["target_weight"].notna()
+    # A target without a holding is a zero position; a holding without a target keeps its weight and has no target.
+    merged.loc[targeted, "current_weight"] = merged.loc[targeted, "current_weight"].fillna(0.0)
+    merged.loc[targeted, "market_value_eur"] = merged.loc[targeted, "market_value_eur"].fillna(0.0)
     merged["drift"] = merged["current_weight"] - merged["target_weight"]
     merged["drift_status"] = "inside"
     merged.loc[merged["drift"] > merged["soft_band"], "drift_status"] = "over_soft"
     merged.loc[merged["drift"] < -merged["soft_band"], "drift_status"] = "under_soft"
     merged.loc[merged["drift"] > merged["hard_band"], "drift_status"] = "over_hard"
     merged.loc[merged["drift"] < -merged["hard_band"], "drift_status"] = "under_hard"
+    merged.loc[~targeted, "drift_status"] = "untargeted"
     return merged
 
 

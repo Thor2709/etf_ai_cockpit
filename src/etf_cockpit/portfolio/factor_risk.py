@@ -733,10 +733,10 @@ def _simple_beta_baseline(returns: pd.DataFrame) -> list[dict[str, object]]:
     if returns.empty:
         return []
     market = returns.mean(axis=1, skipna=True)
-    variance = float(market.var(ddof=1))
     rows: list[dict[str, object]] = []
     for instrument_id in returns.columns:
         joined = pd.concat([returns[instrument_id], market], axis=1).dropna()
+        variance = float(joined.iloc[:, 1].var(ddof=1)) if len(joined) >= 3 else float("nan")  # same dates as the covariance
         beta = float(joined.iloc[:, 0].cov(joined.iloc[:, 1]) / variance) if len(joined) >= 3 and variance > 0 else float("nan")
         rows.append({"instrument_id": str(instrument_id), "beta": beta, "observations": int(len(joined)), "method": "equal_weight_market_beta"})
     return rows

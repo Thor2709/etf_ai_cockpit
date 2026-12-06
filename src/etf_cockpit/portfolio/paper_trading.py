@@ -2263,7 +2263,7 @@ class PaperLedger:
                 pending_contributions.remove(item)
                 state["cash"] += item[2]
                 state["net_external_flows"] += item[2]
-                state["equity_peak"] += float(item[2])
+                state["twr_base"] += float(item[2])
 
         state: dict[str, object] = {
             "opened": False,
@@ -2271,7 +2271,10 @@ class PaperLedger:
             "initial_cash": Decimal("0"),
             "cash": Decimal("0"),
             "net_external_flows": Decimal("0"),
-            "equity_peak": 0.0,
+            # Drawdown runs on a time-weighted index: flows move the base equity, never the index.
+            "twr_index": 1.0,
+            "twr_peak": 1.0,
+            "twr_base": 0.0,
             "orders": {},
             "rejections": {},
             "deferred": {},
@@ -2306,7 +2309,7 @@ class PaperLedger:
                     base_currency=str(payload["base_currency"]),
                     initial_cash=_decimal_number(payload["initial_cash"], "initial_cash", non_negative=True),
                     cash=_decimal_number(payload["initial_cash"], "initial_cash", non_negative=True),
-                    equity_peak=float(payload["initial_cash"]),
+                    twr_base=float(payload["initial_cash"]),
                     account_type=str(payload.get("account_type", "paper")),
                 )
                 state["cost_policy"] = payload.get("cost_policy")
@@ -2388,7 +2391,7 @@ class PaperLedger:
                     movement = Decimal("0")
                 state["cash"] += movement
                 state["net_external_flows"] += movement
-                state["equity_peak"] += float(movement)
+                state["twr_base"] += float(movement)
                 if state["cash"] < 0:
                     raise PaperLedgerIntegrityError("An active external flow overdrew cash.")
                 state["external_flows"][flow_id] = dict(payload)
@@ -2534,7 +2537,7 @@ class PaperLedger:
         amount = _decimal_number(payload["amount"], "amount", positive=True)
         movement = amount if kind == "contribution" else -amount
         state["net_external_flows"] += movement
-        state["equity_peak"] += float(movement)
+        state["twr_base"] += float(movement)
         quantity = _decimal_number(payload["quantity"], "quantity", non_negative=True)
         price = _decimal_number(payload["price"], "price", positive=True)
         fx = _decimal_number(payload["fx_rate"], "fx_rate", positive=True)
@@ -2763,9 +2766,10 @@ class PaperLedger:
         wins = [value for value in trade_pnls if value > 0]
         losses = [value for value in trade_pnls if value < 0]
         win_rate = None if not trade_pnls else len(wins) / len(trade_pnls)
-        payoff_ratio = None if not wins or not losses else sum(wins) / abs(sum(losses))
-        peak = float(state.get("equity_peak", initial_cash))
-        drawdown = None if equity is None or peak <= 0 else (equity - peak) / peak
+        payoff_ratio = None if not wins or not losses else (sum(wins) / len(wins)) / abs(sum(losses) / len(losses))
+        base = float(state["twr_base"])
+        index = None if equity is None or base <= 0 else float(state["twr_index"]) * equity / base
+        drawdown = None if index is None else index / max(float(state["twr_peak"]), index) - 1.0
         try:
             from etf_cockpit.trading.incidents import IncidentJournal
 
@@ -2819,7 +2823,11 @@ def _update_equity_peak(state: dict[str, object]) -> None:
             return
         marked_value += float(position.get("quantity", 0.0)) * float(position["mark_price"]) * float(position.get("mark_fx_rate", 1.0))
     equity = float(state.get("cash", 0.0)) + marked_value
-    state["equity_peak"] = max(float(state.get("equity_peak", 0.0)), equity)
+    base = float(state["twr_base"])
+    if base > 0:  # link the index over the period since the last complete valuation
+        state["twr_index"] = float(state["twr_index"]) * equity / base
+        state["twr_peak"] = max(float(state["twr_peak"]), float(state["twr_index"]))
+    state["twr_base"] = equity
 
 
 def _shadow_prefix_hash(prices: pd.DataFrame, executed: pd.Timestamp) -> str:

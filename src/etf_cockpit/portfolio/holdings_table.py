@@ -58,9 +58,10 @@ def build_portfolio_holdings_table(
 ) -> dict[str, object]:
     """Join bound snapshots and an exact run; absent facts remain unavailable.
 
-    Snapshot reconciliation is deliberately exact: if the supplied saved
-    holding values do not equal the selected performance snapshot's securities
-    value, the projection reports a conflict instead of applying a tolerance.
+    Snapshot reconciliation is exact up to float rounding (1e-12 relative,
+    1e-9 absolute): if the supplied saved holding values do not equal the
+    selected performance snapshot's securities value, the projection reports a
+    conflict.
     Forecast gains use only the selected stored distribution quantiles and the
     canonical currency projection supplied by the application layer.
     """
@@ -170,14 +171,14 @@ def build_portfolio_holdings_table(
         reconciliation = _cell(None, "selected_snapshot_value_reconciliation_unavailable")
     else:
         held_total = math.fsum(value for value in holding_values if value is not None)
-        if held_total == performance_value:
+        if math.isclose(held_total, performance_value, rel_tol=1e-12, abs_tol=1e-9):
             reconciliation = _cell(True)
         else:
             reconciliation = _cell(None, "holding_values_do_not_reconcile_to_performance_snapshot")
             conflicts.append("holding_values_do_not_reconcile_to_performance_snapshot")
     if performance_value is None or performance_cash_value is None or performance_total_value is None:
         portfolio_value_reconciliation = _cell(None, "canonical_security_cash_total_values_unavailable")
-    elif performance_value + performance_cash_value != performance_total_value:
+    elif not math.isclose(performance_value + performance_cash_value, performance_total_value, rel_tol=1e-12, abs_tol=1e-9):
         portfolio_value_reconciliation = _cell(None, "canonical_security_cash_total_values_do_not_reconcile")
         conflicts.append("canonical_security_cash_total_values_do_not_reconcile")
     else:

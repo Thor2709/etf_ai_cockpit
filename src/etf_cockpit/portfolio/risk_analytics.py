@@ -11,7 +11,8 @@ def exposure_limit_report(config: AppConfig, allocation: pd.DataFrame) -> pd.Dat
     limits = config.risks.portfolio_limits
     for _, row in allocation.iterrows():
         current = float(row.get("current_weight", 0.0) or 0.0)
-        limit = min(float(row.get("max_weight", 1.0) or 1.0), limits.max_single_etf_weight)
+        row_cap = pd.to_numeric(row.get("max_weight"), errors="coerce")
+        limit = min(float(row_cap) if pd.notna(row_cap) else 1.0, limits.max_single_etf_weight)  # 0.0 is a zero cap
         rows.append(_limit_row("etf", str(row["etf_id"]), current, limit))
 
     for column, limit, kind in [
@@ -74,6 +75,7 @@ def return_correlation_matrix(prices: pd.DataFrame, etf_ids: list[str] | None = 
     # missing price day is a gap (its two adjacent returns are dropped), never one bridged
     # multi-day return pasted next to single-day returns of the other assets.
     pivot = pivot[usable_columns]
+    pivot = pivot.where(pivot > 0)  # a log return needs positive prices
     returns = np.log(pivot / pivot.shift(1)).replace([np.inf, -np.inf], np.nan).dropna(how="any")
     if len(returns) < 2:
         result = pd.DataFrame(index=usable_columns, columns=usable_columns, dtype=float)

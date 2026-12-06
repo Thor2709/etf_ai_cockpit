@@ -640,7 +640,7 @@ def marginal_active_risk(
         return None
     if any(held not in ids for held, weight in weights.items() if weight):
         return None
-    matrix = covariance.to_numpy(float)
+    matrix = covariance.reindex(index=ids, columns=ids).to_numpy(float)  # rows and columns in one order
     active = np.asarray([float(weights.get(name, 0.0)) for name in ids], dtype=float)
     active[ids.index(benchmark_id)] -= 1.0
     if not np.isfinite(matrix).all() or not np.isfinite(active).all():

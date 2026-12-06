@@ -583,7 +583,7 @@ def _tail_risk_report(returns: pd.DataFrame, weights: pd.Series, prices: pd.Data
     if clean.empty:
         return {"status": "unavailable", "portfolio": {}, "tail_dependence": {}, "liquidity_adjusted": {"status": "unavailable"}}
     vector = weights.reindex(clean.columns).fillna(0.0).to_numpy(float)
-    portfolio = clean @ vector
+    portfolio = np.log1p(np.expm1(clean) @ vector)  # log return of the rebalanced simple-return mix
     threshold = float(portfolio.quantile(0.05))
     losses = portfolio[portfolio <= threshold]
     # Wealth starts at 1.0 before the first return so an immediate loss is a drawdown.

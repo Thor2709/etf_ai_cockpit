@@ -96,7 +96,7 @@ def test_d109_n003_factor_contributions_reconcile_with_instrument_total() -> Non
         StressScenario("eq", "Equity -10%", {"equity": -0.10}), allocation, factor_exposures=exposures, notional=100_000
     )
 
-    assert result.total_pnl == pytest.approx(-15_000.0)
+    assert result.total_pnl == pytest.approx(-5_000.0)  # the factor shock replaces the equity asset-class shock (audit CALC-042)
     assert sum(float(row["pnl"]) for row in result.factor_contributions) == pytest.approx(result.total_pnl)
     by_factor = {row["factor"]: row["pnl"] for row in result.factor_contributions}
     assert by_factor["residual"] == pytest.approx(0.0)
