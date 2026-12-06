@@ -73,7 +73,9 @@ data at its filed date. The FX store keeps one rate per quote day and currency
 against EUR (`prefer_ecb_rates`, applied by every FX writer): the ECB rate where
 the ECB publishes one, else the Yahoo rate (for example CLP, COP, and TWD after
 2020). A reader takes a row only from its own `available_at`, so before the
-Yahoo close only the ECB rate of that day is visible. The macro path
+Yahoo close only the ECB rate of that day is visible. The separate stock FX
+snapshot store appends corrections with their own knowledge times. An as-of
+lookup uses the eligible vintage and withholds ties with conflicting rates. The macro path
 `ecb_provider` keeps its `inferred` rows; it does not feed the FX store.
 Reconstructed rows count as historical evidence for proof and tuning. Their
 values can include later revisions: a later dividend or split rescales earlier
