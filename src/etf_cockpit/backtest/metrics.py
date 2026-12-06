@@ -70,7 +70,10 @@ def tail_event_diagnostics(
         "worst_10d_return": _window_return(observed_returns, 10),
         "worst_drawdown_start": _as_date(drawdown_start),
         "worst_drawdown_end": _as_date(drawdown_end),
-        "worst_drawdown_duration_days": drawdown_duration,
+        "worst_drawdown_duration_days": (
+            (pd.Timestamp(drawdown_end) - pd.Timestamp(drawdown_start)).days
+            if isinstance(raw.index, pd.DatetimeIndex) and drawdown_start is not None else None
+        ),
         "worst_drawdown_duration_sessions": drawdown_duration,
         "observed_session_count": int((raw.notna() & (raw > 0)).sum()),
         "loss_cluster_max_days": longest_cluster,

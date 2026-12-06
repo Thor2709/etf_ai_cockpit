@@ -220,7 +220,8 @@ def test_horizon_scores_count_effective_dates_not_forecasts() -> None:
     row = scores.iloc[0]
     assert row["forecasts"] == 100 and row["effective_dates"] == 5 and row["status"] == "ok"
     assert row["coverage_80"] == 1.0 and row["sharpness_80"] == pytest.approx(0.2)
-    assert row["crps"] == pytest.approx(2 * row["pinball"]) and 0 <= row["brier"] <= 1
+    # CRPS integrates the interpolated quantile function (audit CALC-063); test_audit_20261206_wp04 checks its value.
+    assert row["crps"] > 0 and 0 <= row["brier"] <= 1
     fewer = horizon_calibration_scores(pd.DataFrame(rows[:20]))
     assert fewer.iloc[0]["effective_dates"] == 1 and fewer.iloc[0]["status"] == "insufficient_effective_dates"
     assert fewer.iloc[0]["pinball_se"] is None or np.isnan(fewer.iloc[0]["pinball_se"])

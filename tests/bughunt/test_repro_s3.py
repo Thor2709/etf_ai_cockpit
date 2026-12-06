@@ -45,9 +45,9 @@ def test_s3_01_valid_score_evidence_passes_authority():
 
 def test_s3_02_log_forecast_units_are_respected():
     p = pd.DataFrame({
-        "etf_id": ["X"] * 8,
-        "date": pd.date_range("2026-01-01", periods=8),
-        "adjusted_close": [100, 100, 100, 100, 100, 110, 110, 110],
+        "etf_id": ["X"] * 9,
+        "date": pd.date_range("2025-12-31", periods=9),  # one pre-origin close sets the MASE scale
+        "adjusted_close": [99, 100, 100, 100, 100, 100, 110, 110, 110],
     })
     f = pd.DataFrame([dict(
         etf_id="X", model_name="baseline", forecast_date="2026-01-01", horizon_days=5,

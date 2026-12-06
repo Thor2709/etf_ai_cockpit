@@ -256,8 +256,8 @@ def test_fractional_horizon_rejected() -> None:
 
 def test_calibration_offset_forecast_uses_written_session_return() -> None:
     # RV-MS-2: 2024-01-02T20:00-05:00 is the 2 January session; its 5-session return is Jan 2 -> Jan 9 (102/100).
-    dates = pd.bdate_range("2024-01-02", periods=9)
-    prices = pd.DataFrame({"etf_id": "AAA", "date": dates, "adjusted_close": [100.0, 110.0, 99.0, 100.0, 101.0, 102.0, 130.0, 90.0, 95.0]})
+    dates = pd.bdate_range("2024-01-01", periods=10)  # 1 January: one pre-origin close sets the MASE scale
+    prices = pd.DataFrame({"etf_id": "AAA", "date": dates, "adjusted_close": [99.0, 100.0, 110.0, 99.0, 100.0, 101.0, 102.0, 130.0, 90.0, 95.0]})
     forecasts = pd.DataFrame([{
         "model_name": "baseline", "etf_id": "AAA", "forecast_date": "2024-01-02T20:00:00-05:00",
         "horizon_days": 5, "expected_return": float(np.log(102.0 / 100.0)), "target_id": "adj_close_log_return_5d",

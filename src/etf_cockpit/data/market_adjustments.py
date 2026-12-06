@@ -881,7 +881,10 @@ def apply_total_return_adjustments(
         total_return = (values[-1] * ratio + security_cash) / values[0] - 1.0
         return _mark_canonical_adjustment(AdjustmentResult(
             "available",
-            pd.DataFrame({"raw_close": values, "adjusted_close": adjusted}),
+            # Undated prices cannot reinvest cash on its ex-date, so the total-return adjusted_close is withheld
+            # when cash was paid; the split-only sequence stays in price_adjusted_close and adjusted_prices.
+            pd.DataFrame({"raw_close": values, "price_adjusted_close": adjusted,
+                          "adjusted_close": math.nan if security_cash else adjusted}),
             convention,
             resolved.reconciliations,
             (),

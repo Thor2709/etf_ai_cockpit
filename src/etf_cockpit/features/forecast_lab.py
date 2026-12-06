@@ -997,7 +997,7 @@ def _pooled_mase(evaluated: pd.DataFrame, price_lookup: Mapping[str, pd.DataFram
             scales[key] = (
                 None
                 if prices is None or prices.empty
-                else float(_promotion_mase_scale(pd.to_numeric(prices["adjusted_close"], errors="coerce"), horizon))
+                else _promotion_mase_scale(pd.to_numeric(prices["adjusted_close"], errors="coerce"), horizon)
             )
         scale = scales[key]
         if scale is not None and scale > 0 and np.isfinite(error):

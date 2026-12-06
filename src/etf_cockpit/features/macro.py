@@ -263,7 +263,7 @@ def _proxy_summary(
     if sample.empty:
         return {"proxy": name, "status": "unavailable", "instrument_ids": candidates, "reason": "Proxy has no usable local history.", "source": "local adjusted_close price snapshot", "freshness_status": "unavailable"}
     proxy_returns = returns[candidates].tail(20)
-    period_return = sample.iloc[-1].div(sample.iloc[max(0, len(sample) - 21)]).sub(1).median() if len(sample) > 1 else None
+    period_return = sample.iloc[-1].div(sample.iloc[len(sample) - 21]).sub(1).median() if len(sample) >= 21 else None
     volatility = proxy_returns.std(skipna=True).median() * (252**0.5) if not proxy_returns.empty else None
     return {
         "proxy": name,

@@ -11,7 +11,6 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 import math
 from pathlib import Path
-from statistics import NormalDist
 from typing import Any, Mapping
 
 import pandas as pd
@@ -480,7 +479,9 @@ def _trade_log(records: list[dict[str, Any]], shadow: PaperLedger, head: Mapping
 def _t_value(degrees: int, confidence: float) -> float:
     if math.isclose(confidence, 0.95) and degrees <= len(_T_95):
         return _T_95[degrees - 1]
-    return NormalDist().inv_cdf(0.5 + confidence / 2.0)
+    from scipy.stats import t  # lazy: only untabulated confidence levels need it
+
+    return float(t.ppf(0.5 + confidence / 2.0, degrees))
 
 
 def _monthly_returns(snapshots: pd.DataFrame) -> pd.Series:

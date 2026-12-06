@@ -417,8 +417,10 @@ def test_macro_freshness_uses_passed_as_of_date_and_excludes_future_prices() -> 
 
 def test_macro_decision_time_excludes_same_day_prices_after_explicit_as_of_date(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(macro, "validate_benchmark_reference", lambda *_args, **_kwargs: "BENCH")
+    history = [{"date": f"{day.date()}T18:00:00Z", "etf_id": "EQUITY", "adjusted_close": 100.0} for day in pd.bdate_range(end="2024-01-08", periods=19)]
     prices = pd.DataFrame(
-        [
+        history  # a 20-day return needs 21 bars (audit NEW-85)
+        + [
             {"date": "2024-01-09T18:00:00Z", "etf_id": "EQUITY", "adjusted_close": 100.0},
             {"date": "2024-01-10T10:00:00Z", "etf_id": "EQUITY", "adjusted_close": 110.0},
             {"date": "2024-01-10T12:00:00Z", "etf_id": "EQUITY", "adjusted_close": 999.0},
