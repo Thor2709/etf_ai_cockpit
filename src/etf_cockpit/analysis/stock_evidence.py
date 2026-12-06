@@ -510,9 +510,9 @@ class _Builder:
                 None if opening is None else opening.values["equity_parent"],
                 None if close is None else close.values["equity_parent"],
             )
-            if close is not None and opening is not None and (
-                self._period_currency_mismatch(close, ("equity_parent",), window.currency)
-                or self._period_currency_mismatch(opening, ("equity_parent",), window.currency)
+            if close is not None and any(
+                self._period_currency_mismatch(balance, ("equity_parent",), window.currency)
+                for balance in (close, opening) if balance is not None
             ):
                 base = _missing("roe", "currency_mismatch between income and equity")
             elif identity_reason is not None:
@@ -735,13 +735,12 @@ class _Builder:
             self.metrics["net_debt"] = _missing("net_debt", reason, "debt + leases - cash and short-term investments")
         else:
             cash_field = "cash_sti" if latest.values.get("cash_sti") is not None else "cash"
-            cash_value = latest.values.get(cash_field)
             balance_fields = ["ib_debt", cash_field]
             balance_currency = self._period_currency(latest, balance_fields)
             if str(latest.values.get("__currency_cash_sti") or "") == "currency_mismatch":
                 self.metrics["net_debt"] = _missing("net_debt", "currency_mismatch between cash and short-term investments")
                 latest = None
-            elif cash_value is None:
+            elif latest.blocked_state("cash_sti") or not latest.has(cash_field):
                 self.metrics["net_debt"] = _missing("net_debt", "cash and short-term investments are unavailable on the latest debt balance", "debt + leases - cash and short-term investments")
                 latest = None
             elif balance_currency is None:
@@ -752,6 +751,9 @@ class _Builder:
             lease_currency_mismatch = str(latest.values.get("__currency_lease_liabilities") or "") == "currency_mismatch"
             if lease_currency_mismatch or (lease is not None and self._period_currency_mismatch(latest, ("lease_liabilities",), balance_currency)):
                 self.metrics["net_debt"] = _missing("net_debt", "currency_mismatch between debt and lease liabilities")
+                latest = None
+            elif latest.blocked_state("lease_liabilities") or (lease is not None and not latest.has("lease_liabilities")):
+                self.metrics["net_debt"] = _missing("net_debt", "lease liabilities are unavailable on the latest debt balance")
                 latest = None
         if latest is not None:
             lease = latest.values.get("lease_liabilities")
