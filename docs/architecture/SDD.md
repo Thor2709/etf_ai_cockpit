@@ -335,6 +335,9 @@ them. Source policy selects only eligible evidence and preserves conflicts.
 Statement versions become usable at the later of the recorded knowledge and
 availability times when both exist. Older statement rows that only supply
 knowledge time retain that cutoff.
+Deduplication compares against versions visible at the incoming cutoff. Merged
+statement history retains changes in source authority and field lineage, even
+when the reported values agree.
 
 Returns require adjusted, corporate-action-aware total-return evidence.
 Instrument classification determines compatible metrics, peers and strategy
