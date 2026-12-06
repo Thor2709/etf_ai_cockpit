@@ -116,6 +116,28 @@ def test_edgar_differences_cumulative_flows_into_discrete_quarters_as_originally
     assert by_key[("2025-12-31", "Q")]["cfo"] == 60.0 and by_key[("2025-09-30", "Q")]["cfo"] == 50.0
 
 
+def test_edgar_withholds_conflicting_flows_before_differencing() -> None:
+    payload = _companyfacts()
+    facts = payload["facts"]["us-gaap"]["Revenues"]["units"]["USD"]
+    facts[0]["accn"] = "original"
+    facts.extend([
+        dict(facts[0]),
+        {**facts[3], "val": 999.0},
+    ])
+    rows = src.parse_edgar_companyfacts(payload, CONFIG, source_ref="test")
+    by_key = {(row["period_end"], row["period_type"]): row for row in rows}
+    assert by_key[("2025-03-31", "Q")]["revenue"] == 100.0
+    assert by_key[("2025-09-30", "Q")]["revenue"] == 123.0
+    for period_type in ("Q", "FY"):
+        row = by_key[("2025-12-31", period_type)]
+        assert "revenue" not in row
+        assert json.loads(row["value_status"])["revenue"] == "conflicted"
+        assert row["known_at"] == "2026-02-10"
+
+    facts.reverse()
+    assert src.parse_edgar_companyfacts(payload, CONFIG, source_ref="test") == rows
+
+
 def test_edgar_balance_items_sum_parts_and_attach_cover_page_shares() -> None:
     rows = src.parse_edgar_companyfacts(_companyfacts(), CONFIG, source_ref="test")
     fy = next(r for r in rows if r["period_end"] == "2025-12-31" and r["period_type"] == "FY")

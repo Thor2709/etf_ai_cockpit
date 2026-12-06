@@ -555,16 +555,16 @@ def parse_edgar_companyfacts(payload: Mapping[str, Any], config: Mapping[str, An
         latest = filing_ends.get((filed, str(fact.get("accn") or "")), end)
         return end == latest and 0 <= _days(end, filed) <= max_lag
     selected_flow_concepts: dict[tuple[str, str, str], str] = {}
-    flow_cumulative: dict[str, dict[tuple[str, str], tuple[float, str, str]]] = defaultdict(dict)
-    def collect_flow(name: str, concept_names: Sequence[str]) -> dict[tuple[str, str], tuple[float, str, str]]:
+    flow_cumulative: dict[str, dict[tuple[str, str], tuple[float | None, str, str]]] = defaultdict(dict)
+    def collect_flow(name: str, concept_names: Sequence[str]) -> dict[tuple[str, str], tuple[float | None, str, str]]:
         nonlocal currency
-        merged: dict[tuple[str, str], tuple[float, str, str]] = {}
+        merged: dict[tuple[str, str], tuple[float | None, str, str]] = {}
         for concept_name in concept_names:  # higher-priority concept wins per period
             concept = gaap.get(concept_name)
             if not concept:
                 continue
             unit, entries = _unit_values(concept, shares=False)
-            local: dict[tuple[str, str], tuple[float, str, str]] = {}
+            local: dict[tuple[str, str], tuple[float | None, str, str]] = {}
             for entry in entries:
                 start, end, filed, value = entry.get("start"), entry.get("end"), _valid_filed(entry.get("filed")), _number(entry.get("val"))
                 if not (start and end and filed) or value is None or not original(end, filed, entry):
@@ -572,6 +572,9 @@ def parse_edgar_companyfacts(payload: Mapping[str, Any], config: Mapping[str, An
                 key = (start, end)
                 if key not in local or filed < local[key][1]:
                     local[key] = (value, filed, unit)
+                elif filed == local[key][1] and value != local[key][0]:
+                    # A filing date alone cannot order conflicting accession evidence.
+                    local[key] = (None, filed, unit)
             for key, item in local.items():
                 # As originally reported: the earliest-filed concept wins a period; a later-filed
                 # lower-priority concept never suppresses it and the configured concept order
@@ -625,7 +628,9 @@ def parse_edgar_companyfacts(payload: Mapping[str, Any], config: Mapping[str, An
                     # missing PP&E leg of total capex for this period.
                     continue
                 elif unit != base[2]:
-                    combined[key] = (0.0, max(filed, base[1]), "currency_mismatch")
+                    combined[key] = (None, max(filed, base[1]), "currency_mismatch")
+                elif value is None or base[0] is None:
+                    combined[key] = (None, max(filed, base[1]), unit)
                 else:
                     combined[key] = (value + base[0], max(filed, base[1]), unit)
             flow_cumulative[name] = combined if main else {}
@@ -672,7 +677,7 @@ def parse_edgar_companyfacts(payload: Mapping[str, Any], config: Mapping[str, An
         quarter_candidates[(name, end)].append({"kind": kind, "value": value, "unit": unit, "filed": list(filed), "days": days, "concepts": concepts, "start": start})
 
     for name, cumulative in flow_cumulative.items():
-        chains: dict[str, list[tuple[str, float, str, str]]] = defaultdict(list)
+        chains: dict[str, list[tuple[str, float | None, str, str]]] = defaultdict(list)
         for (start, end), (value, filed, unit) in cumulative.items():
             chains[start].append((end, value, filed, unit))
         for start, links in sorted(chains.items()):
@@ -685,9 +690,11 @@ def parse_edgar_companyfacts(payload: Mapping[str, Any], config: Mapping[str, An
                     entry.setdefault("period_days", length)
                     if name not in LINE_ITEM_FIELDS:
                         row_start.setdefault((end, "FY"), start)
-                    if unit == "currency_mismatch":
+                    if value is None:
+                        entry.pop(name, None)
                         entry[f"{name}_currency"] = unit
-                    else:
+                        statuses[(end, "FY")][name] = "conflicted"
+                    elif name not in statuses[(end, "FY")]:
                         entry[name] = value
                         if name == "net_income_parent":
                             entry["_income_concepts"] = {concept_of(name, start, end)}
@@ -707,6 +714,8 @@ def parse_edgar_companyfacts(payload: Mapping[str, Any], config: Mapping[str, An
                         derived_start = (date.fromisoformat(previous_end) + timedelta(days=1)).isoformat()
                         if unit != previous_unit or unit == "currency_mismatch":
                             put_quarter(name, end, "inferred", None, "currency_mismatch", [filed, previous_filed], step, set(), derived_start)
+                        elif value is None or previous_value is None:
+                            put_quarter(name, end, "inferred", None, unit, [filed, previous_filed], step, set(), derived_start)
                         else:
                             put_quarter(name, end, "inferred", value - previous_value, unit, [filed, previous_filed], step, {concept_of(name, start, end), concept_of(name, start, previous_end)}, derived_start)
                         previous_end, previous_value, previous_filed, previous_unit = end, value, filed, unit
@@ -715,7 +724,7 @@ def parse_edgar_companyfacts(payload: Mapping[str, Any], config: Mapping[str, An
         # direct discrete quarters reported on their own (3-month facts), visited in a fixed order
         for (start, end), (value, filed, unit) in sorted(cumulative.items()):
             if 75 <= _days(start, end) <= 110:
-                put_quarter(name, end, "direct", None if unit == "currency_mismatch" else value, unit, [filed], _days(start, end), {concept_of(name, start, end)}, start)
+                put_quarter(name, end, "direct", value, unit, [filed], _days(start, end), {concept_of(name, start, end)}, start)
 
     for (name, end), candidates in sorted(quarter_candidates.items()):
         entry = row(end, "Q")
@@ -728,6 +737,9 @@ def parse_edgar_companyfacts(payload: Mapping[str, Any], config: Mapping[str, An
         units = {candidate["unit"] for candidate in candidates}
         if "currency_mismatch" in units or len(units) > 1:
             entry[f"{name}_currency"] = "currency_mismatch"
+            statuses[(end, "Q")][name] = "conflicted"
+            continue
+        if any(candidate["value"] is None for candidate in candidates):
             statuses[(end, "Q")][name] = "conflicted"
             continue
         direct = [candidate for candidate in candidates if candidate["kind"] == "direct"]

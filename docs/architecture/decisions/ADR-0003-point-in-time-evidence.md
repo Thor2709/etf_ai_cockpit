@@ -26,6 +26,11 @@ missing benchmark bar leaves the excess label unavailable. Validation keeps each
 decision date together and excludes training
 labels unavailable at the first validation decision.
 
+For SEC companyfacts flows, agreeing duplicates for the same concept, period
+and earliest eligible filing date count once. Disagreement at that date
+withholds the flow and any cumulative difference that uses it. A later filing
+does not repair the original observation.
+
 ### Per-bar price stamps (amendment 2026-11-20)
 
 Every daily price bar carries `ingested_at`, `known_at`, `available_at` and
