@@ -22,7 +22,11 @@ availability times. Adjusted EUR forward labels use the Xetra session calendar
 for VWCE and use only outcome evidence known by the next session open. A
 missing benchmark bar leaves the excess label unavailable. Validation keeps each
 decision date together and excludes training
-labels unavailable at the first validation decision.
+labels unavailable at the first validation decision. Rank replay uses the
+latest stamped revision of the entry session at the decision cutoff. It
+ignores unstamped outcomes and honors any explicit outcome cutoff. At the same
+session and stamp, equivalent evidence collapses and conflicting evidence
+leaves the return unavailable.
 
 ### Per-bar price stamps (amendment 2026-11-20)
 
