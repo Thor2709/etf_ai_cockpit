@@ -319,8 +319,9 @@ risk and proposal policy. **Boundary:** evidence snapshot plus policy and
 authority-matrix versions. **Services:** `portfolio/proposal_policy.py`,
 `governance/gate_policy.py`, `governance/capability_scope.py` and typed
 application proposal contracts. **Persistence:** local proposal/review or paper
-evidence only. **Failure:** any missing/conflicted gate blocks or requires
-manual review; UI/model/LLM output cannot bypass it. **Audit:** gate reasons,
+evidence only. **Failure:** reject non-finite or negative current and target
+quantities. A missing or conflicted gate blocks the proposal or requires manual
+review. UI, model and LLM output cannot bypass these checks. **Audit:** gate reasons,
 policy checksums, proposal state and literal `execution_allowed=false`. This
 flow is **PARTIALLY IMPLEMENTED** and has no broker-write authority.
 
