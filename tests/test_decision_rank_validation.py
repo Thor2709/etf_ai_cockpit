@@ -47,6 +47,41 @@ def _policy():
     )
 
 
+def test_rank_validation_keeps_returns_when_rank_ic_is_undefined() -> None:
+    rows = pd.DataFrame({
+        "decision_time": ["2025-01-02"] * 2 + ["2025-02-03"] * 2,
+        "ranker": "QV",
+        "instrument_id": ["A", "B"] * 2,
+        "score": [2.0, 1.0] * 2,
+        "net_return": [0.2, 0.1, -0.4, -0.4],
+        "benchmark_net_return": [0.05, 0.05, None, None],
+    })
+    metrics = rank_validation_metrics(rows, "QV", policy=_policy())
+    assert metrics["decision_count"] == 2
+    assert metrics["rank_ic_count"] == 1
+    assert metrics["status"] == "insufficient_evidence"
+    assert math.isclose(metrics["net_return_mean"], -0.10)
+    assert math.isclose(metrics["excess_vs_benchmark"], 0.15)
+
+
+def test_rank_validation_pairs_only_dates_with_complete_comparator_coverage() -> None:
+    rows = pd.DataFrame({
+        "decision_time": ["2025-01-02"] * 2 + ["2025-02-03"] * 2,
+        "ranker": "QV",
+        "instrument_id": ["A", "B"] * 2,
+        "score": [2.0, 1.0] * 2,
+        "net_return": [0.20, 0.10, -0.40, -0.41],
+        "benchmark_net_return": [0.05, 0.05, 0.06, None],
+        "cash_net_return": [0.01, None, 0.02, 0.02],
+        "round_trip_cost_bps": 20.0,
+    })
+    metrics = rank_validation_metrics(rows, "QV", policy=replace(_policy(), top_n=2))
+    assert math.isclose(metrics["excess_vs_benchmark"], 0.10)
+    assert math.isclose(metrics["excess_vs_cash"], -0.425)
+    assert metrics["benchmark_decision_count"] == metrics["cash_decision_count"] == 1
+    assert metrics["investable_long_only"]["same_universe_dates_costs"] is None
+
+
 def _pit_inputs(policy=None):
     cutoff = datetime(2024, 1, 1, 23, 59, 59, tzinfo=timezone.utc)
     decision_time = cutoff.isoformat().replace("+00:00", "Z")
