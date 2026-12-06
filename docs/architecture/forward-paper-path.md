@@ -137,6 +137,9 @@ No `availability_basis` column for prices: no price reader exists (it stays an F
 - Historical backfills must not write sessions that already have forward rows: they skip such sessions before the fingerprint check and keep the forward rows unchanged.
 
 **C5 Readiness and recorder binding.**
+- Readiness counts scores in the 0–10 range and excludes booleans. Conflicting
+  duplicate family metadata cannot count as complete. Trim whitespace around
+  stored missing-component names before comparing them with weighted families.
 - The driver computes S (rule in §3 step b) and H = `_readiness_snapshot_id` (unchanged), and evaluates readiness(S) on the forward run.
 - It calls `run_paper_bots(as_of=<clock>, root, decision_session=S, snapshot_hash=H, challenger_engines=...)`.
 - The recorder reads the same store and run as readiness: `load_backfill_score_history` with both provenances, rows for S with `snapshot_hash == H`. It no longer reads `_load_published_score_history` (`paper_bots.py:171`) or the publication bindings. It gates readiness on S, not on `cutoff.date()` (`paper_bots.py:133`).
