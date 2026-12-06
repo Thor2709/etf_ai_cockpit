@@ -1378,34 +1378,34 @@ def _forward_return(
         )
         if len(all_sessions) >= holding_period_sessions:
             target_session = all_sessions[holding_period_sessions - 1]
-    frame = prices.loc[prices["instrument_id"].astype(str).eq(instrument_id)].copy()
-    if outcome_known_by is None:
-        return _forward_returns(frame, [cutoff], [target_session])[0]
-    frame["_known"] = frame["known_at"].map(_aware_timestamp)
-    if "_date" not in frame:
-        frame["_date"] = frame["date"].map(_date_value)
-    frame["_close"] = pd.to_numeric(frame["adjusted_close"], errors="coerce")
-    frame = frame.loc[frame["_date"].notna()]
-    frame = frame.sort_values(["_date", "_known"], kind="stable")
+    frame = prices.loc[prices["instrument_id"].astype(str).eq(instrument_id)]
+    return _forward_returns(frame, [cutoff], [target_session], outcome_known_by=outcome_known_by)[0]
+
+
+def _forward_return_with_revisions(
+    frame: pd.DataFrame, cutoff: pd.Timestamp, target_session: date | None, outcome_known_by: pd.Timestamp | None,
+) -> tuple[float | None, str]:
+    """Resolve dated price revisions after selecting the eligible evidence."""
+    frame = frame.assign(_close=pd.to_numeric(frame["adjusted_close"], errors="coerce"))
     entry_rows = frame.loc[
         frame["_date"].map(lambda value: value <= cutoff.date())
-        & frame["_known"].notna()
         & frame["_known"].le(cutoff)
-        & frame["_close"].map(_finite)
-        & frame["_close"].gt(0)
     ]
     if entry_rows.empty:
         return None, "entry_price_unavailable_at_decision_time"
     entry_date = entry_rows["_date"].max()
-    entry_candidates = entry_rows.loc[entry_rows["_date"].eq(entry_date)]
-    entry_candidates = entry_candidates.loc[entry_candidates["_known"].eq(entry_candidates["_known"].max())]
-    if len(entry_candidates) != 1:
+    entry_candidates = _latest_price_rows(entry_rows.loc[entry_rows["_date"].eq(entry_date)])
+    if entry_candidates is None:
         return None, "entry_price_ambiguous"
-    entry = float(entry_candidates.iloc[0]["_close"])
+    entry_value = entry_candidates.iloc[0]["_close"]
+    if not _finite(entry_value) or float(entry_value) <= 0:
+        return None, "entry_price_unavailable_at_decision_time"
+    entry = float(entry_value)
     if target_session is None:
         return None, "forward_price_window_not_matured"
     future = frame.loc[frame["_date"].map(lambda value: cutoff.date() < value <= target_session)]
-    future = future.loc[future["_known"].notna() & future["_known"].le(outcome_known_by)]
+    if outcome_known_by is not None:
+        future = future.loc[future["_known"].le(outcome_known_by)]
     outcome_columns = tuple(column for column in ("_close", "delisted", "delisting_return") if column in future)
     known_outcomes = _latest_price_rows(future, outcome_columns)
     if known_outcomes is None:
@@ -1438,46 +1438,44 @@ def _delisting_outcome(reported_return: object, terminal_price: object, entry: f
 
 def _forward_returns(
     frame: pd.DataFrame, cutoffs: Sequence[pd.Timestamp], targets: Sequence[date | None],
+    *, outcome_known_by: pd.Timestamp | None = None,
 ) -> list[tuple[float | None, str]]:
-    """Forward returns of one instrument at many cut-offs (no outcome-knowledge bound), all in one 2-D mask.
-
-    ``frame`` holds one instrument's price rows; ``targets[j]`` is the target session of ``cutoffs[j]`` (``None``:
-    the window has not matured).  Rows sort by session, then knowledge time with unknown times last.
-    """
+    """Resolve stamped forward returns for one instrument, batching the unique-session case."""
     dates = frame["_date"] if "_date" in frame else frame["date"].map(_date_value)
     frame, dates = frame.loc[dates.notna()], dates.loc[dates.notna()]
     known = pd.to_datetime(
         frame["_known_at"] if "_known_at" in frame else frame["known_at"].map(_aware_timestamp), utc=True
     ).to_numpy(dtype="datetime64[ns]")
-    stamps = known.view(np.int64)
-    known_ok = ~np.isnat(known)
+    stamped = ~np.isnat(known)
+    frame, dates, known = frame.iloc[stamped], dates.iloc[stamped], known[stamped]
+    if outcome_known_by is not None or dates.duplicated().any():
+        evidence = frame.assign(_date=dates.to_numpy(), _known=pd.to_datetime(known, utc=True))
+        return [
+            _forward_return_with_revisions(evidence, cutoff, target, outcome_known_by)
+            for cutoff, target in zip(cutoffs, targets, strict=True)
+        ]
     days = pd.to_datetime(dates).to_numpy(dtype="datetime64[D]").view(np.int64)
-    order = np.lexsort((np.where(known_ok, stamps, np.iinfo(np.int64).max), days))
-    days, stamps, known_ok = days[order], stamps[order], known_ok[order]
+    order = np.argsort(days, kind="stable")
+    days, stamps = days[order], known.view(np.int64)[order]
     close = pd.to_numeric(frame["adjusted_close"], errors="coerce").to_numpy(dtype=float, na_value=np.nan)[order]
     flagged = np.flatnonzero(frame["delisted"].map(_true_flag).to_numpy(dtype=bool)[order]) if "delisted" in frame else np.empty(0, np.int64)
     reported = frame["delisting_return"].to_numpy(dtype=object)[order] if "delisting_return" in frame else None
 
     cut_days = np.array([cutoff.date() for cutoff in cutoffs], dtype="datetime64[D]").view(np.int64)
     cut_stamps = np.array([cutoff.value for cutoff in cutoffs], dtype=np.int64)
-    usable = (known_ok & np.isfinite(close) & (close > 0))[None, :] & (days[None, :] <= cut_days[:, None]) & (stamps[None, :] <= cut_stamps[:, None])
-    entry_days = np.where(usable, days[None, :], np.iinfo(np.int64).min).max(axis=1, initial=np.iinfo(np.int64).min)
-    at_entry = usable & (days[None, :] == entry_days[:, None])
-    entry_counts = at_entry.sum(axis=1)
-    entry_rows = at_entry.argmax(axis=1) if len(days) else np.zeros(len(cutoffs), np.int64)
+    usable = (days[None, :] <= cut_days[:, None]) & (stamps[None, :] <= cut_stamps[:, None])
+    entry_rows = np.where(usable, np.arange(len(days)), -1).max(axis=1, initial=-1)
     future_starts = np.searchsorted(days, cut_days, "right")
     results: list[tuple[float | None, str]] = []
     for position, target in enumerate(targets):
-        if entry_counts[position] == 0:
+        entry_row = entry_rows[position]
+        if entry_row < 0 or not np.isfinite(close[entry_row]) or close[entry_row] <= 0:
             results.append((None, "entry_price_unavailable_at_decision_time"))
-            continue
-        if entry_counts[position] != 1:
-            results.append((None, "entry_price_ambiguous"))
             continue
         if target is None:
             results.append((None, "forward_price_window_not_matured"))
             continue
-        entry = float(close[entry_rows[position]])
+        entry = float(close[entry_row])
         target_day = np.datetime64(target, "D").astype(np.int64)
         start = future_starts[position]
         low = max(int(np.searchsorted(days, target_day, "left")), start)
