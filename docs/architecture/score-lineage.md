@@ -78,3 +78,6 @@ Stock ROE requires the closing equity and income window to have compatible
 currencies, including when an opening balance is absent. Net debt requires
 usable reported cash and any reported lease liabilities. An explicit evidence
 failure blocks the metric and its dependent valuation multiples.
+
+Strict research ratios require each input to state its currency, accounting
+scope and period end. Flow inputs also need a common reporting start date.

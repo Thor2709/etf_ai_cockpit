@@ -520,6 +520,34 @@ def test_profitability_bank_delegation_suppresses_industrial_metrics(monkeypatch
     assert unclassified["balance_sheet"]["metrics"]["current_ratio"]["status"] == "unavailable"
 
 
+def test_strict_profitability_requires_the_same_flow_interval_and_complete_context() -> None:
+    rows = pd.DataFrame([
+        {"canonical_metric": "net_income", "value": 30.0, "start": "2025-07-01"},
+        {"canonical_metric": "revenue", "value": 100.0, "start": "2025-07-01"},
+    ]).assign(
+        currency="EUR", consolidation_scope="consolidated", end="2025-09-30",
+        fiscal_period="Q3", fiscal_year=2025, filed="2025-10-20",
+    )
+
+    def margin(frame):
+        return profitability_analysis(frame, sector="industrial", strict_comparability=True)["metrics"]["net_margin"]
+
+    assert margin(rows)["value"] == 0.3
+    for column, value, reason in (
+        ("start", "2025-01-01", "period_start_mismatch"),
+        ("start", None, "period_start_unavailable"),
+        ("currency", None, "currency_unavailable"),
+        ("consolidation_scope", None, "accounting_scope_unavailable"),
+    ):
+        mixed = rows.copy()
+        mixed.loc[1, column] = value
+        if reason == "period_start_mismatch":
+            mixed.loc[1, "value"] = 300.0
+        evidence = margin(mixed)
+        assert evidence["value"] is None
+        assert reason in evidence["limitation"]
+
+
 def test_profitability_rejects_mixed_currency_peer_frame() -> None:
     target = _statements().assign(currency="USD", consolidation_scope="consolidated")
     peers = _statements().assign(instrument_id="PEER-1", currency="EUR", consolidation_scope="consolidated")

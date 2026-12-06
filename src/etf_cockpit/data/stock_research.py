@@ -2348,6 +2348,12 @@ def _accounting_scope(row: Mapping[str, object]) -> str:
     return _text(_first_present(row.get("consolidation_scope"), row.get("accounting_scope")))
 
 
+_COMPARABLE_FLOW_METRICS = {
+    "revenue", "gross_profit", "operating_income", "net_income", "cash_from_operations", "exceptional_items",
+    "income_before_tax", "tax_expense", "interest_expense",
+}
+
+
 def _period_observations(frame: pd.DataFrame, components: tuple[str, ...]) -> tuple[dict[tuple[str, str, str], dict[str, object]], str]:
     if frame.empty or "canonical_metric" not in frame.columns:
         return {}, "statement_evidence_unavailable"
@@ -2368,28 +2374,40 @@ def _period_observations(frame: pd.DataFrame, components: tuple[str, ...]) -> tu
     observations: dict[tuple[str, str, str], dict[str, object]] = {}
     for key in common:
         rows = [grouped[metric][key] for metric in components]
-        currencies = {_text(value).upper() for group in rows for value in group.get("currency", pd.Series(dtype="object")).tolist() if _text(value)}
-        scopes = {_accounting_scope(record) for group in rows for record in group.to_dict("records") if _accounting_scope(record)}
-        if not currencies:
+        facts = [record for group in rows for record in group.to_dict("records")]
+        currencies = {_text(fact.get("currency")).strip().upper() for fact in facts}
+        if "" in currencies:
             return {}, "currency_unavailable"
         if len(currencies) != 1:
             return {}, "currency_mismatch"
-        if not scopes:
+        scopes = {_accounting_scope(fact).strip() for fact in facts}
+        if "" in scopes:
             return {}, "accounting_scope_unavailable"
-        if len(scopes) != 1:
+        if len(scopes) != 1 or len({_text(fact.get("dimensions")).strip() for fact in facts}) > 1:
             return {}, "accounting_scope_mismatch"
-        period_ends = {_text(value) for group in rows for value in group.get("period_end", pd.Series(dtype="object")).tolist() if _text(value)}
-        if not period_ends:
+        period_ends = {_text(fact.get("period_end")).strip() for fact in facts}
+        if "" in period_ends:
             return {}, "period_end_unavailable"
         if len(period_ends) != 1:
             return {}, "period_end_mismatch"
+        period_end = next(iter(period_ends))
+        flow_starts = {
+            _text(fact.get("period_start")).strip() for fact in facts
+            if fact["canonical_metric"] in _COMPARABLE_FLOW_METRICS
+        }
+        if "" in flow_starts:
+            return {}, "period_start_unavailable"
+        if len(flow_starts) > 1:
+            return {}, "period_start_mismatch"
+        if flow_starts:
+            try:
+                if date.fromisoformat(next(iter(flow_starts))) >= date.fromisoformat(period_end):
+                    return {}, "invalid_flow_period"
+            except ValueError:
+                return {}, "invalid_flow_period"
         values: dict[str, float] = {}
-        for metric, group in zip(components, rows):
+        for metric, group in zip(components, rows, strict=True):
             selected = group.copy()
-            if "dimensions" in selected.columns:
-                dimensions = {_text(value) for value in selected["dimensions"].tolist() if _text(value)}
-                if len(dimensions) > 1:
-                    return {}, "accounting_scope_mismatch"
             for column in ("filed", "known_at", "source_id"):
                 if column not in selected.columns:
                     selected[column] = ""
@@ -2402,7 +2420,7 @@ def _period_observations(frame: pd.DataFrame, components: tuple[str, ...]) -> tu
             "values": values,
             "currency": next(iter(currencies)),
             "accounting_scope": next(iter(scopes)),
-            "period_end": next(iter(period_ends)),
+            "period_end": period_end,
         }
     return observations, ""
 
