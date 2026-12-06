@@ -25,6 +25,15 @@ _REVENUE = [100 + 5 * i + (i * i % 7) * 3 for i in range(14)]
 _REVENUE[12] += 40
 
 
+def _release_q1():
+    """The parsed 2022Q1 release: its text names the quarter, the evidence an 8-K receipt needs (REAUDIT-004)."""
+    from datetime import datetime, timezone
+    from etf_cockpit.data.sec_filing_documents import EightKFiling
+
+    return EightKFiling("8-K-2022-Q1", "8-K", "0000777001", "2022-04-28", datetime(2022, 4, 28, 20, 5, tzinfo=timezone.utc),
+                        ("2.02", "9.01"), (), "unavailable", "no_explicit_release_time", "ab" * 32, period_ends=("2022-03-31",))
+
+
 def _case():
     """Synthetic US issuer: 13 original quarters, an 8-K 2.02 before the 2022Q1 10-Q, a late 2022Q2."""
     rows = []
@@ -78,7 +87,7 @@ def _prices():
 def test_panel_sees_sec_receipt_features_only_when_available_and_never_a_late_quarter(tmp_path):
     facts, submissions = _case()
     prices, benchmark = _prices()
-    result = compute_earnings_events("ZZA", facts, submissions, prices, benchmark, country="US")
+    result = compute_earnings_events("ZZA", facts, submissions, prices, benchmark, country="US", eight_ks=[_release_q1()])
     assert result["status"] == "available"
     with BitemporalStore(tmp_path / "bitemporal") as store:
         record_earnings_events(store, "ZZA", result["events"], run_id="run-1")
@@ -131,7 +140,7 @@ def test_an_entry_close_known_after_its_session_close_is_missing_not_replaced_by
     facts, submissions = _case()
     prices, benchmark = _prices()
     prices = damage(prices)
-    events = compute_earnings_events("ZZA", facts, submissions, prices, benchmark, country="US")["events"]
+    events = compute_earnings_events("ZZA", facts, submissions, prices, benchmark, country="US", eight_ks=[_release_q1()])["events"]
 
     reaction = {e["quarter_end"]: e["features"]["filing_reaction_3s"] for e in events}["2022-03-31"]
     assert reaction == {"status": "unavailable", "reason": "ZZA:entry_close_missing"}
@@ -165,7 +174,7 @@ def test_announcement_time_comes_only_from_the_matching_8k_release_and_stays_una
 
     def release(announced, accepted=receipt, accession="8-K-2022-Q1"):
         return EightKFiling(accession, "8-K", "0000777001", "2022-04-28", accepted, ("2.02", "9.01"), (),
-                            announced, "explicit_in_release", "ab" * 32)
+                            announced, "explicit_in_release", "ab" * 32, period_ends=("2022-03-31",))
 
     def announcements(eight_ks):
         events = compute_earnings_events("ZZA", facts, submissions, prices, benchmark, country="US", eight_ks=eight_ks)["events"]

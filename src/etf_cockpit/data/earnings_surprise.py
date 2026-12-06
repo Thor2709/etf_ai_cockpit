@@ -26,7 +26,7 @@ from etf_cockpit.data.sec_pit_facts import acceptance_index, fact_known_at
 from etf_cockpit.features.feature_store import FeatureDefinition, LocalFeatureStore
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
     from etf_cockpit.data.sec_filing_documents import EightKFiling
 
@@ -71,17 +71,21 @@ def _quarters(companyfacts: dict, acceptances: dict) -> list[dict]:
     return [quarters[end] for end in sorted(quarters)]
 
 
-def _receipt(quarter: dict, tables: list[dict], acceptances: dict) -> tuple[datetime, datetime, str, str | None]:
-    """(sec_receipt_time, availability gate, source, 8-K accession) of the first filing that carries the quarter."""
-    candidates = []
+def _receipt(quarter: dict, tables: list[dict], acceptances: dict, period_ends: Mapping[str, Sequence[str]]) -> tuple[datetime, datetime, str, str | None]:
+    """(sec_receipt_time, availability gate, source, 8-K accession) of the first filing that carries the quarter.
+
+    An Item 2.02 8-K counts only when its parsed release names the quarter's end date (``period_ends`` by
+    accession): timing alone does not prove which fiscal period a release reports.
+    """
+    candidates = {}
     for table in tables:
         for accn, form, items in zip(table.get("accessionNumber", []), table.get("form", []), table.get("items", [])):
             entry = acceptances.get(accn)
             if (form == "8-K" and "2.02" in str(items).split(",") and entry and entry["accepted"]
-                    and quarter["end"] < entry["filed"] <= quarter["filed"]):
-                candidates.append((datetime.fromisoformat(entry["accepted"]), accn, entry["filed"]))
-    if len(candidates) == 1:  # several releases in the window do not prove which one carries the quarter
-        accepted, accn, filed = candidates[0]
+                    and quarter["end"] < entry["filed"] <= quarter["filed"] and quarter["end"] in period_ends.get(accn, ())):
+                candidates[accn] = (datetime.fromisoformat(entry["accepted"]), accn, entry["filed"])
+    if len(candidates) == 1:  # several releases naming the quarter (e.g. an amendment) do not prove which carried it first
+        accepted, accn, filed = next(iter(candidates.values()))
         return accepted, datetime.fromisoformat(fact_known_at({"filed": filed, "accn": accn}, acceptances)), "8-K item 2.02", accn
     entry = acceptances.get(quarter["accn"])
     accepted = datetime.fromisoformat(entry["accepted"]) if entry and entry["accepted"] else quarter["known"]
@@ -157,9 +161,10 @@ def compute_earnings_events(
     acceptances = acceptance_index(submissions, list(historical_pages))
     tables = [submissions.get("filings", {}).get("recent", {}), *historical_pages]
     quarters = _quarters(companyfacts, acceptances)
+    periods = {k.accession: k.period_ends for k in eight_ks if k.is_earnings_release}
     events = []
     for index, quarter in enumerate(quarters):
-        receipt, gate, source, accn = _receipt(quarter, tables, acceptances)
+        receipt, gate, source, accn = _receipt(quarter, tables, acceptances, periods)
         sue = _sue(quarters, index, receipt)
         exact = source == "8-K item 2.02" or bool((acceptances.get(quarter["accn"]) or {}).get("accepted"))
         announced = next((k.public_announcement_time for k in eight_ks

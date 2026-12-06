@@ -223,3 +223,128 @@ def test_009_legacy_path_rejects_boolean_scalars(scalar: str) -> None:
     assert preliminary_action(load_config(), total_score=0.9, **options) == "hold"
     options[scalar] = {"confidence": 1.0, "hard_band": 0.05}.get(scalar, 0.0)
     assert preliminary_action(load_config(), total_score=0.9, **options) == "buy"
+
+
+# ----- REAUDIT-001: an unreported preferred claim is unknown, not zero --------------------------------
+
+_YEARS = (2022, 2023, 2024, 2025)
+
+
+def _stock(**overrides):
+    from tests.test_stock_evidence import _evidence, _period
+
+    return _evidence([_period(year, **overrides) for year in _YEARS]).metrics
+
+
+def test_001_unreported_preferred_claim_blocks_pb_and_ev() -> None:
+    metrics = _stock(preferred_equity=None)  # the balance carries no preferred_equity tag
+    assert metrics["pb"].value is None and "preferred" in str(metrics["pb"].reason)
+    assert metrics["ev"].value is None and "preferred" in str(metrics["ev"].reason)
+    assert metrics["ev_ebit"].value is None
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), -5.0])
+def test_001_invalid_preferred_amount_is_not_zero(bad: float) -> None:
+    metrics = _stock(preferred_equity=bad)
+    assert metrics["pb"].value is None and metrics["ev"].value is None
+
+
+def test_001_explicit_zero_and_positive_claims_keep_their_formulas() -> None:
+    zero = _stock(preferred_equity=0.0)
+    positive = _stock(preferred_equity=400.0, preferred_dividends=40.0)
+    assert zero["pb"].value == pytest.approx(500.0 / 1200.0)
+    assert positive["pb"].value == pytest.approx(500.0 / 800.0)
+    assert positive["ev"].value == pytest.approx(zero["ev"].value + 400.0)
+    assert "preferred" in positive["pb"].formula and "preferred" in positive["ev"].formula
+
+
+def test_001_preferred_dividends_are_deducted_after_redemption() -> None:
+    # Preferred redeemed by the balance date, but the TTM window still paid its dividends.
+    redeemed = _stock(preferred_equity=0.0, preferred_dividends=40.0)
+    assert redeemed["pe"].value == pytest.approx(500.0 / (100.0 * 1.1**3 - 40.0))
+
+
+def test_001_non_positive_ordinary_equity_gives_no_pb() -> None:
+    assert _stock(preferred_equity=1200.0, preferred_dividends=0.0)["pb"].value is None
+    assert _stock(preferred_equity=1500.0, preferred_dividends=0.0)["pb"].value is None
+
+
+# ----- REAUDIT-002: a price-rolled provider cap is labelled, not independent evidence ----------------
+
+def test_002_rolled_provider_cap_carries_its_price_only_basis() -> None:
+    from tests.test_audit_20261206_wp02 import CONFIG, DECISION, NO_FX, _daily
+
+    from etf_cockpit.analysis import stock_universe as su
+
+    dates = pd_bdate("2026-06-01", "2026-10-08")
+    prices = _daily("2026-06-01", "2026-10-08", [100.0] * (len(dates) - 1) + [150.0])
+    snapshot = {"known_at": "2026-07-01T00:00:00Z", "market_cap_provider": 10e9, "shares_outstanding": 1e8, "quote_currency": "EUR"}
+    rolled = su.market_inputs(prices, snapshot, "EUR", DECISION, NO_FX, CONFIG)
+    assert "rolled" in str(rolled.market_cap_provider_basis) and "2026-07-01" in str(rolled.market_cap_provider_basis)
+    same_day = su.market_inputs(prices, {**snapshot, "known_at": "2026-10-08T21:00:00Z"}, "EUR", DECISION, NO_FX, CONFIG)
+    assert same_day.market_cap_provider_basis == "provider snapshot of 2026-10-08"
+
+
+def test_002_market_cap_source_names_a_price_rolled_cross_check() -> None:
+    from tests.test_stock_evidence import _evidence, _market, _period
+
+    basis = "provider snapshot of 2026-07-01 rolled to the price date by price only (share changes not evidenced)"
+    metrics = _evidence([_period(y) for y in _YEARS], market=_market(market_cap_provider=500.0, market_cap_provider_basis=basis)).metrics
+    assert basis in str(metrics["market_cap"].source)
+
+
+def pd_bdate(start: str, end: str):
+    import pandas as pd
+
+    return pd.bdate_range(start, end)
+
+
+# ----- REAUDIT-004: an 8-K is the quarter's release only with period evidence -------------------------
+
+def test_004_period_ends_are_read_from_the_release_text() -> None:
+    from etf_cockpit.data.sec_filing_documents import _period_ends
+
+    text = ("Results for the three and six months ended June 30, 2025 ... fiscal year ended Sept. 27, 2025; "
+            "quarter ended December 31 2025. Guidance for the year ending December 31, 2026. Dated May 1, 2025.")
+    assert _period_ends(text) == ("2025-06-30", "2025-09-27", "2025-12-31")
+
+
+def _receipt_case(period_ends: dict[str, tuple[str, ...]], accessions=("a2",)):
+    from datetime import UTC, datetime
+
+    from etf_cockpit.data.earnings_surprise import _receipt
+
+    acceptances = {"a1": {"accepted": "2025-07-10T20:00:00+00:00", "filed": "2025-07-10"},
+                   "a2": {"accepted": "2025-07-30T20:00:00+00:00", "filed": "2025-07-30"},
+                   "q": {"accepted": "2025-08-05T14:00:00+00:00", "filed": "2025-08-05"}}
+    quarter = {"end": "2025-06-30", "filed": "2025-08-05", "accn": "q", "known": datetime(2025, 8, 5, 14, tzinfo=UTC)}
+    tables = [{"accessionNumber": list(accessions), "form": ["8-K"] * len(accessions), "items": ["2.02"] * len(accessions)}]
+    return _receipt(quarter, tables, acceptances, period_ends)
+
+
+def test_004_sole_8k_without_period_evidence_falls_back_to_the_periodic_filing() -> None:
+    assert _receipt_case({})[2] == "periodic filing"  # unparsed release
+    assert _receipt_case({"a2": ("2024-12-31",)})[2] == "periodic filing"  # it updates prior-year results
+
+
+def test_004_period_evidenced_release_is_the_receipt() -> None:
+    assert _receipt_case({"a2": ("2025-06-30",)})[3] == "a2"
+    assert _receipt_case({"a2": ("2025-06-30",)}, accessions=("a2", "a2"))[3] == "a2"  # one accession listed twice
+    assert _receipt_case({"a1": ("2025-06-30",), "a2": ("2025-06-30",)}, accessions=("a1", "a2"))[2] == "periodic filing"
+    assert _receipt_case({"a2": ("2025-06-30",)}, accessions=("a1", "a2"))[3] == "a2"  # a1 names no quarter
+
+
+def test_004_stored_8k_rows_round_trip_their_period_evidence() -> None:
+    import dataclasses
+    import json
+    from datetime import UTC, datetime
+
+    from etf_cockpit.application.sec_evidence_refresh import _eight_k
+    from etf_cockpit.data.sec_filing_documents import EightKFiling
+
+    filing = EightKFiling("a", "8-K", "0000000001", "2025-07-30", datetime(2025, 7, 30, 20, tzinfo=UTC), ("2.02",), (),
+                          "unavailable", "no_explicit_release_time", "ab" * 32, period_ends=("2025-06-30",))
+    stored = json.loads(json.dumps(dataclasses.asdict(filing), default=lambda item: item.isoformat()))
+    assert _eight_k(stored) == filing
+    old = {key: value for key, value in stored.items() if key != "period_ends"}
+    assert _eight_k(old).period_ends == ()
