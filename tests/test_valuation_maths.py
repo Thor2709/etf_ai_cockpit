@@ -603,6 +603,20 @@ def test_wacc_equals_a_hand_fixture_and_the_cost_of_debt_is_a_labelled_proxy() -
     assert build_cost_of_capital_ledger({**rates, "wacc": 0.09, "wacc_inputs": _wacc_inputs()}).wacc == 0.09  # an explicit WACC alias wins
 
 
+def test_calculated_wacc_and_ledger_use_one_cost_of_equity() -> None:
+    inputs = _wacc_inputs(risk_free_rate=0.03, equity_risk_premium=0.05, beta=1.5)
+    raw = {"risk_free_rate": 0.03, "equity_risk_premium": 0.05, "beta": 1.5, "wacc_inputs": inputs}
+    ledger = build_cost_of_capital_ledger(raw)
+    assert ledger.cost_of_equity == pytest.approx(0.09675)
+    assert ledger.cost_of_equity == ledger.wacc_build["cost_of_equity"]
+    assert ledger.wacc == ledger.wacc_build["wacc"]
+
+    conflict = build_cost_of_capital_ledger({**raw, "cost_of_equity": 0.105})
+    assert conflict.cost_of_equity == 0.105 and conflict.wacc is None and conflict.conflicts
+    nested_conflict = build_cost_of_capital_ledger({**raw, "beta": 1.2})
+    assert nested_conflict.wacc is None and nested_conflict.conflicts
+
+
 def test_zero_dispersion_monte_carlo_equals_the_deterministic_dcf_and_the_key_is_absent_without_dispersion() -> None:
     def run(assumptions: dict[str, object]) -> dict[str, object]:
         return sr.valuation_analysis(_driver_frame(), instrument_id="ACME", assumptions=assumptions, as_known_at="2026-06-30T00:00:00Z")["driver_dcf"]  # type: ignore[return-value]
