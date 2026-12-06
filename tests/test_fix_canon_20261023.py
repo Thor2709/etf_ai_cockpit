@@ -170,7 +170,7 @@ def test_zero_weight_forecast_does_not_change_signal_intent(expected_return: flo
     assert action == "add"
 
 
-@pytest.mark.parametrize("score", (float("inf"), float("-inf"), float("nan")))
+@pytest.mark.parametrize("score", (float("inf"), float("-inf"), float("nan"), True))  # NEW-43
 def test_non_finite_legacy_score_has_no_signal_intent(score: float) -> None:
     action = preliminary_action(
         load_config(), total_score=score, confidence=0.9,
