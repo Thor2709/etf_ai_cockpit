@@ -1298,10 +1298,10 @@ def _factor_attribution(
         returns = inputs.factor_prices().log_returns(cutoff, set(valid["instrument_id"].astype(str)), 252)
         allocation = pd.DataFrame(
             {
-                "etf_id": selected["instrument_id"].astype(str),
-                "current_weight": 1.0 / len(selected),
-                "market_value_eur": selected["size_value"].map(_float_or_none).astype(float).fillna(1.0)
-                if "size_value" in selected
+                "etf_id": valid["instrument_id"].astype(str),
+                "current_weight": valid["instrument_id"].isin(selected["instrument_id"]).astype(float) / len(selected),
+                "market_value_eur": valid["size_value"].map(_float_or_none).astype(float).fillna(1.0)
+                if "size_value" in valid
                 else 1.0,
             }
         )
@@ -1314,10 +1314,6 @@ def _factor_attribution(
                 "momentum_120d": valid["momentum_score"],
             }
         )
-        # ``factor_risk._specific_risk`` covers every return column, but residuals exist only for allocation ids: a
-        # return column outside the selection gives no specific risk, so the report would be unavailable (no contributions)
-        if not set(map(str, returns.columns)) <= set(allocation["etf_id"].str.strip()):
-            continue
         try:
             report = build_factor_risk_report(
                 None,
@@ -2202,6 +2198,8 @@ def attach_fundamental_evidence(
     price_evidence: pd.DataFrame,
     fundamentals: pd.DataFrame,
     score_columns: Sequence[str] = ("quality_score", "value_score", "v3_score"),
+    *,
+    max_age_days: int | None = None,
 ) -> pd.DataFrame:
     """Attach supplied quality/value/v3 scores to each cutoff using only rows known by it.
 
@@ -2211,6 +2209,8 @@ def attach_fundamental_evidence(
     fundamental rankers report that date as insufficient.  Tied latest rows
     that disagree are a conflict: the instrument keeps NaN and is listed per
     cutoff in ``result.attrs["fundamental_conflicts"]``; agreeing ties collapse.
+    When a maximum age is supplied, each score expires using its own
+    ``<score>_as_of`` date when present, else the row's effective date.
     """
 
     score_columns = list(score_columns)
@@ -2228,23 +2228,34 @@ def attach_fundamental_evidence(
         funds["instrument_id"], funds["effective_at"], funds["known_at"], [cutoff for _, _, cutoff in groups]
     )
     conflicts: dict[str, list[str]] = {}
-    for position, (cutoff_text, group, _) in enumerate(groups):
+    compare_columns = score_columns + [
+        f"{column}_as_of" for column in score_columns
+        if max_age_days is not None and f"{column}_as_of" in funds
+    ]
+    for position, (cutoff_text, group, cutoff) in enumerate(groups):
         found = np.flatnonzero(last[:, position] >= 0)
         if not len(found):
             continue
         chosen: list[int] = []
         for code in found:  # sorted by instrument
             start, end = first[code, position], last[code, position]
-            tied = funds.iloc[rows[start:end + 1]][score_columns] if start < end else None
-            if tied is not None and len(tied.apply(pd.to_numeric, errors="coerce").drop_duplicates()) > 1:
+            tied = funds.iloc[rows[start:end + 1]][compare_columns] if start < end else None
+            if tied is not None:
+                tied = tied.assign(**{column: pd.to_numeric(tied[column], errors="coerce") for column in score_columns})
+            if tied is not None and len(tied.drop_duplicates()) > 1:
                 conflicts.setdefault(str(cutoff_text), []).append(str(names[code]))
                 continue
             chosen.append(rows[end])
         by_instrument = funds.iloc[chosen].set_index("instrument_id")
+        instrument_ids = group["instrument_id"].astype(str)
         for column in score_columns:
-            result.loc[group.index, column] = pd.to_numeric(
-                group["instrument_id"].astype(str).map(by_instrument[column]), errors="coerce"
-            )
+            values = pd.to_numeric(instrument_ids.map(by_instrument[column]), errors="coerce")
+            if max_age_days is not None:
+                date_column = f"{column}_as_of" if f"{column}_as_of" in by_instrument else "effective_at"
+                as_of = pd.to_datetime(instrument_ids.map(by_instrument[date_column]), errors="coerce", utc=True, format="mixed")
+                age = (cutoff.normalize() - as_of.dt.normalize()).dt.days
+                values = values.where(age.between(0, max_age_days))
+            result.loc[group.index, column] = values
     result.attrs["fundamental_conflicts"] = conflicts
     return result
 

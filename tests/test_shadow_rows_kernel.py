@@ -177,6 +177,7 @@ def _oracle_shadow_rows(service, root, prices) -> pd.DataFrame:
             for key, column, sign in service._SHADOW_METRICS:
                 metric = metrics.get(key)
                 row[column] = sign * float(metric.value) if metric is not None and metric.available else float("nan")
+                row[f"{column}_as_of"] = metric.as_of if metric is not None else None
             latest = sm.latest_balance(visible, ["total_assets"])
             prior = sm.opening_balance(visible, latest.period_end, ["total_assets"]) if latest is not None else None
             row["asset_growth_neg"] = (
@@ -184,6 +185,7 @@ def _oracle_shadow_rows(service, root, prices) -> pd.DataFrame:
                 if prior is not None and prior.currency == latest.currency and prior.values["total_assets"] > 0
                 else float("nan")
             )
+            row["asset_growth_neg_as_of"] = latest.period_end.isoformat() if latest is not None else None
             rows.append(row)
     return pd.DataFrame(rows, columns=service._SHADOW_COLUMNS)
 

@@ -45,12 +45,13 @@ def _oracle_attribution(
             ["instrument_id", "date", "adjusted_close"],
         ]
         prices_for_risk = price_rows.rename(columns={"instrument_id": "etf_id"})
+        held_weights = {instrument: 1.0 / len(selected) for instrument in selected["instrument_id"]}
         allocation = pd.DataFrame(
             {
-                "etf_id": selected["instrument_id"].astype(str),
-                "current_weight": 1.0 / len(selected),
-                "market_value_eur": selected["size_value"].map(rv._float_or_none).fillna(1.0)
-                if "size_value" in selected
+                "etf_id": valid["instrument_id"].astype(str),
+                "current_weight": valid["instrument_id"].map(held_weights).fillna(0.0),
+                "market_value_eur": valid["size_value"].map(rv._float_or_none).fillna(1.0)
+                if "size_value" in valid
                 else 1.0,
             }
         )
@@ -251,11 +252,11 @@ def test_factor_attribution_matches_the_oracle(monkeypatch) -> None:
             expected = _oracle_attribution(rows, "r", prices, policy)
         assert actual == expected
         statuses.append(actual["status"])
-        assert len(reports) == 4 and len(new_reports) == (4 if top_n == 14 else 0)
+        assert len(reports) == len(new_reports) == 4
         for new, old in zip(new_reports, reports):
             new["coverage"].pop("price_observations"), old["coverage"].pop("price_observations")
             _assert_same(new, old)
-    assert statuses == ["available", "unavailable"]
+    assert statuses == ["available", "available"]
 
 
 def test_missing_size_values_default_to_one_without_a_future_warning(monkeypatch) -> None:

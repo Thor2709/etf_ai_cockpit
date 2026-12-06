@@ -155,6 +155,20 @@ def test_eur_forward_returns_withhold_unqualified_delisting_payoffs() -> None:
         assert outcomes(pd.concat([rows, rows], ignore_index=True)) == [result]
 
 
+def test_fundamental_replay_expires_each_score_from_its_own_reporting_date() -> None:
+    prices = pd.DataFrame({
+        "instrument_id": ["A", "A"], "known_at": ["2025-02-01T23:59:59Z", "2025-02-02T00:00:00Z"],
+    })
+    fundamentals = pd.DataFrame([{
+        "instrument_id": "A", "effective_at": "2025-01-30", "known_at": "2025-01-31T00:00:00Z",
+        "quality": 0.8, "quality_as_of": "2025-01-01", "value": 0.6,
+    }])
+    result = rv.attach_fundamental_evidence(prices, fundamentals, ("quality", "value"), max_age_days=31)
+    assert result["quality"].iloc[0] == 0.8
+    assert pd.isna(result["quality"].iloc[1])
+    assert result["value"].tolist() == [0.6, 0.6]
+
+
 def _messy_prices(seed: int) -> pd.DataFrame:
     """Prices with revisions, unknown and late knowledge times, bad closes, delistings and missing sessions."""
     rng = np.random.default_rng(seed)

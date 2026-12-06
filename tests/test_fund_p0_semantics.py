@@ -506,7 +506,7 @@ def test_sparse_sec_publication_does_not_refresh_carried_stale_fields() -> None:
             dict(instrument_id="T", period_end="2023-12-31", period_type="FY", known_at="2026-10-12", currency="EUR", source="sec_edgar", shares_outstanding=11.0)]
     periods = store.periods_for("T", pd.DataFrame(rows), ["sec_edgar"])
     assert periods[-1].values["ebit"] == 20.0
-    assert periods[-1].values["__known_at_ebit"].startswith("2024-02-15")
+    assert periods[-1].values["__known_at_ebit"] == "2024-02-16T04:59:59.999999+00:00"
     assert len(sm.known_periods(periods, datetime(2024, 3, 1, tzinfo=UTC))) == 1
     evidence = build_stock_evidence("T", periods, DECISION, MarketInputs(), None, CONFIG)
     assert evidence.components["stock_quality"].freshness == "stale"

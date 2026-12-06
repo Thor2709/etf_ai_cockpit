@@ -76,7 +76,8 @@ _SHADOW_METRICS = (
     ("shareholder_yield", "shareholder_yield", 1.0),
 )
 _SHADOW_COMPONENTS = tuple(column for _, column, _ in _SHADOW_METRICS) + ("asset_growth_neg",)
-_SHADOW_COLUMNS = ["instrument_id", "effective_at", "known_at", *_SHADOW_COMPONENTS]
+_SHADOW_COLUMNS = ["instrument_id", "effective_at", "known_at", *_SHADOW_COMPONENTS,
+                   *(f"{column}_as_of" for column in _SHADOW_COMPONENTS)]
 # every price column a reader of the report reads (replay, comparators, shadow market inputs, VWCE splice); the rest stay unread
 _PRICE_COLUMNS = frozenset({
     "instrument_id", "etf_id", "date", "known_at", "adjusted_close", "delisted", "delisting_return",
@@ -276,6 +277,7 @@ def _shadow_rows(root: Path, prices: pd.DataFrame, *, reconstructed: bool = Fals
             for key, column, sign in _SHADOW_METRICS:
                 metric = metrics.get(key)
                 row[column] = sign * float(metric.value) if metric is not None and metric.available else float("nan")
+                row[f"{column}_as_of"] = metric.as_of if metric is not None else None
             latest = sm.latest_balance(visible, ["total_assets"])
             prior = sm.opening_balance(visible, latest.period_end, ["total_assets"]) if latest is not None else None
             row["asset_growth_neg"] = (
@@ -283,6 +285,7 @@ def _shadow_rows(root: Path, prices: pd.DataFrame, *, reconstructed: bool = Fals
                 if prior is not None and prior.currency == latest.currency and prior.values["total_assets"] > 0
                 else float("nan")
             )
+            row["asset_growth_neg_as_of"] = latest.period_end.isoformat() if latest is not None else None
             rows.append(row)
     result = pd.DataFrame(rows, columns=_SHADOW_COLUMNS)
     if path is not None:
@@ -403,6 +406,10 @@ def build_rank_validation_report(
                 "pit_basis": "reconstructed", "scope": scope, "decision_days": len(interval_days),
                 "unbound_index_members": _unbound_index_members(store, scope),
             }
+    from etf_cockpit.data.stock_fundamentals import load_stock_config
+
+    reporting = load_stock_config(resolved_root).get("reporting", {}) or {}
+    fundamental_max_age = int(reporting.get("max_balance_staleness_days", 400))
     shadow_rows = _shadow_rows(resolved_root, prices, reconstructed=reconstructed_pit, cache=shadow_cache)
     shadow_components = [name for name in _SHADOW_COMPONENTS if shadow_rows[name].notna().any()]
     spliced = None
@@ -483,7 +490,7 @@ def build_rank_validation_report(
         else:
             runs.append((
                 "fundamental_factors", research_policy(base_policy, fundamentals=True),
-                attach_fundamental_evidence(evidence, fundamentals),
+                attach_fundamental_evidence(evidence, fundamentals, max_age_days=fundamental_max_age),
             ))
         if not shadow_components:
             sections["shadow_quality_value"] = {
@@ -491,7 +498,9 @@ def build_rank_validation_report(
                 "reason": "no quality or value challenger has an available value in the period store; not filled",
             }
         else:
-            shadow_evidence = attach_fundamental_evidence(evidence, shadow_rows, shadow_components)
+            shadow_evidence = attach_fundamental_evidence(
+                evidence, shadow_rows, shadow_components, max_age_days=fundamental_max_age,
+            )
             for name in shadow_components:
                 if name not in shadow_evidence:
                     shadow_evidence[name] = float("nan")

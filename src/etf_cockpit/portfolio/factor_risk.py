@@ -176,7 +176,12 @@ def build_factor_risk_report(
         report["diagnostics"].update({"excluded_factors": excluded, "fit": fit_diagnostics})
         return report
     specific = _specific_risk(residuals, returns)
-    specific_volatility = pd.to_numeric(specific["specific_vol_ann"], errors="coerce")
+    weights = _weights(allocation)
+    held = weights.index[weights.ne(0.0)]
+    specific_volatility = specific.set_index("instrument_id")["specific_vol_ann"]
+    if len(held):
+        specific_volatility = specific_volatility.reindex(held)
+    specific_volatility = pd.to_numeric(specific_volatility, errors="coerce")
     if specific_volatility.isna().any() or not np.isfinite(specific_volatility.to_numpy(float)).all():
         report = _unavailable_report(
             exposures,
@@ -184,7 +189,7 @@ def build_factor_risk_report(
             factor_returns,
             empty_contributions,
             specific,
-            "specific_risk_unavailable: at least two residual observations are required for every instrument.",
+            "specific_risk_unavailable: at least two residual observations are required for each held instrument.",
             reason_code="specific_risk_unavailable",
         )
         report["diagnostics"].update({"excluded_factors": excluded, "fit": fit_diagnostics})
@@ -628,7 +633,9 @@ def _portfolio_decomposition(
     specific: pd.DataFrame,
 ) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, object]]:
     factor_names = list(covariance.columns)
-    instruments = list(exposures.index)
+    allocation_weights = _weights(allocation)
+    held = allocation_weights.index[allocation_weights.ne(0.0)]
+    instruments = list(held) if len(held) else list(exposures.index)
     exposure_matrix = exposures.reindex(index=instruments, columns=factor_names)
     specific_lookup = specific.set_index("instrument_id")["specific_vol_ann"] if not specific.empty else pd.Series(dtype=float)
     specific_values = pd.to_numeric(specific_lookup.reindex(instruments), errors="coerce")
@@ -646,7 +653,7 @@ def _portfolio_decomposition(
             "annualised_volatility": None,
             "component_share_sum": None,
         }
-    weights = _weights(allocation).reindex(instruments).fillna(0.0).to_numpy(float)
+    weights = allocation_weights.reindex(instruments).fillna(0.0).to_numpy(float)
     matrix = exposure_matrix.to_numpy(float)
     portfolio_exposure = weights @ matrix
     annual_covariance = covariance.to_numpy(float) * ANNUALISATION_FACTOR

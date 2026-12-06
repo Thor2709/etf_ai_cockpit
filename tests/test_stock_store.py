@@ -68,6 +68,21 @@ def test_statement_restatement_waits_for_availability_in_direct_and_merged_reads
     assert merged[-1].known_at == revision_public
 
 
+@pytest.mark.parametrize(("filed", "published"), [
+    ("2026-02-10", "2026-02-11T04:59:59.999999+00:00"),
+    ("2026-07-10", "2026-07-11T03:59:59.999999+00:00"),
+])
+def test_sec_date_only_evidence_uses_eastern_filing_day(filed, published) -> None:
+    rows = pd.DataFrame([{"instrument_id": "AAA", **_row("sec_edgar", filed, 100.0)}])
+    periods = store.periods_for("AAA", rows, ["sec_edgar"])
+    assert periods[0].known_at == datetime.fromisoformat(published)
+    early = datetime.fromisoformat(f"{filed}T23:59:59+00:00")
+    assert sm.known_periods(periods, early) == []
+    explicit = {"instrument_id": "AAA", **_row("sec_edgar", f"{filed}T18:00:00-05:00", 110.0)}
+    periods = store.periods_for("AAA", pd.DataFrame([explicit]), ["sec_edgar"])
+    assert sm.known_periods(periods, early)[0].values["revenue"] == 110.0
+
+
 def test_out_of_order_filing_preserves_earlier_equal_value_and_remains_idempotent() -> None:
     may = _row("sec_edgar", "2026-05-01T00:00:00+00:00", 100.0)
     june = _row("sec_edgar", "2026-06-01T00:00:00+00:00", 100.0)

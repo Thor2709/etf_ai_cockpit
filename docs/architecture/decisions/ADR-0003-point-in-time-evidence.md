@@ -30,6 +30,9 @@ ignores unstamped outcomes and honors any explicit outcome cutoff. At the same
 session and stamp, equivalent evidence collapses and conflicting evidence
 leaves the return unavailable.
 
+Date-only SEC stock-store filings become visible at the end of their filing
+day in America/New_York. Explicit publication timestamps keep their precision.
+
 For SEC companyfacts flows, agreeing duplicates for the same concept, period
 and earliest eligible filing date count once. Disagreement at that date
 withholds the flow and any cumulative difference that uses it. A later filing
@@ -123,6 +126,14 @@ This rule covers close-to-close
 research outcomes and their benchmark comparator. An executable comparison
 requires a recorded next-session opening price known by the fill time and
 matching entry and exit sessions and costs for both legs.
+
+Rank attribution estimates factors from the eligible universe. Portfolio
+specific risk and exposures use only the selected holdings; a missing risk
+estimate for a held instrument blocks decomposition.
+
+Rank validation drops stale fundamental scores at each decision cutoff.
+Shadow scores use each metric's reporting date, so a fresh filing cannot
+extend an older metric's eligibility.
 
 ## Consequences
 

@@ -734,6 +734,7 @@ def parse_edgar_companyfacts(payload: Mapping[str, Any], config: Mapping[str, An
             entry[f"{name}_currency"] = "currency_mismatch"
             statuses[(end, "Q")][name] = "conflicted"
             continue
+        entry[f"{name}_currency"] = next(iter(units))
         if any(candidate["value"] is None for candidate in candidates):
             statuses[(end, "Q")][name] = "conflicted"
             continue
@@ -747,7 +748,6 @@ def parse_edgar_companyfacts(payload: Mapping[str, Any], config: Mapping[str, An
             continue
         chosen = (direct or inferred)[0]
         entry[name] = float(chosen["value"])
-        entry[f"{name}_currency"] = chosen["unit"]
         if not direct:
             statuses[(end, "Q")][name] = "derived"
         if name == "net_income_parent":
@@ -919,8 +919,8 @@ def parse_edgar_companyfacts(payload: Mapping[str, Any], config: Mapping[str, An
                     entry["ib_debt_currency"] = "currency_mismatch"
                 entry["_filed"].extend(item[1] for item in parts.values())
         reported_currencies = {
-            entry[f"{name}_currency"] for name in FLOW_FIELDS + BALANCE_FIELDS
-            if name != "shares_outstanding" and name in entry
+            unit for name in FLOW_FIELDS + BALANCE_FIELDS if name != "shares_outstanding"
+            if (unit := entry.get(f"{name}_currency")) and unit != "currency_mismatch"
         }
         if len(reported_currencies) == 1:
             entry["currency"] = next(iter(reported_currencies))

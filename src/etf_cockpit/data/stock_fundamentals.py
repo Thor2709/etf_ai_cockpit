@@ -40,6 +40,7 @@ from etf_cockpit.data.fundamentals import CONSTITUENT_METRIC_KEYS, CONSTITUENT_M
 from etf_cockpit.data.esef_provider import fetch_stock_fundamentals as fetch_esef_fundamentals
 from etf_cockpit.data.fx_data import load_fx_rates
 from etf_cockpit.data.sec_edgar_provider import fetch_stock_fundamentals as fetch_sec_fundamentals
+from etf_cockpit.data.sec_pit_facts import fact_known_at
 
 CONFIG_NAME = "stock_fundamentals_v1.yaml"
 ANALYST_FIELDS = ("eps_current", "eps_90d_ago", "revisions_up_30d", "revisions_down_30d")
@@ -182,9 +183,22 @@ def _same(left: object, right: object) -> bool:
         return left == right
 
 
+def _statement_stamp(value: object, source: object) -> datetime | None:
+    if str(source) in {"sec_edgar", "sec_dei"}:
+        text = str(value).strip()
+        if len(text) == 10 and as_utc(text) is not None:
+            return as_utc(fact_known_at({"filed": text}, {}))
+    return as_utc(value)
+
+
+def _period_version_key(row: Mapping[str, Any]) -> str:
+    stamp = _statement_stamp(row.get("known_at"), row.get("source"))
+    return "" if stamp is None else stamp.astimezone(timezone.utc).isoformat(timespec="microseconds")
+
+
 def append_period_rows(existing: pd.DataFrame, instrument_id: str, rows: Iterable[Mapping[str, Any]]) -> tuple[pd.DataFrame, int]:
     """Append changes against the stored versions visible at each incoming vintage."""
-    ordered = sorted(rows, key=lambda row: str(row["known_at"]))
+    ordered = sorted(rows, key=_period_version_key)
     added = append_period_rows_batch(existing, instrument_id, ordered)
     if not added:
         return existing, 0
@@ -210,7 +224,7 @@ def append_period_rows_batch(
     """
     mine = existing.loc[existing["instrument_id"].astype(str) == instrument_id]
     ordered = mine.sort_values("known_at", kind="mergesort").copy()
-    ordered["__visible_at"] = ordered["known_at"].astype(str)
+    ordered["__visible_at"] = [_period_version_key(row) for row in ordered.to_dict("records")]
     ordered["__rank"] = range(len(ordered))
     visible = ordered.sort_values("__visible_at", kind="mergesort").to_dict("records")
     latest: dict[tuple[str, ...], dict[str, Any]] = {}
@@ -232,7 +246,7 @@ def append_period_rows_batch(
     next_visible = 0
     next_rank = len(ordered)
     for row in rows:
-        cutoff = str(row["known_at"])
+        cutoff = _period_version_key(row)
         while next_visible < len(visible) and visible[next_visible]["__visible_at"] <= cutoff:
             stored = visible[next_visible]
             key = version_key(stored)
@@ -341,7 +355,7 @@ def _cluster_rows(visible: Sequence[dict[str, Any]], snap_days: int) -> list[dic
 
 
 def _row_period(row: Mapping[str, Any], fields: Mapping[str, str]) -> Period | None:
-    known = as_utc(row.get("known_at"))
+    known = _statement_stamp(row.get("known_at"), row.get("source"))
     end = as_utc(row.get("period_end"))
     if known is None or end is None:
         return None
@@ -363,7 +377,7 @@ def _row_period(row: Mapping[str, Any], fields: Mapping[str, str]) -> Period | N
         values=values,
         field_sources=dict(fields),
         source_ref=str(row.get("source_ref") or ""),
-        available_at=as_utc(row.get("available_at")),
+        available_at=_statement_stamp(row.get("available_at"), row.get("source")),
     )
 
 
@@ -499,7 +513,7 @@ def periods_for(instrument_id: str, frame: pd.DataFrame, chain: Sequence[str], *
     rank = {name: index for index, name in enumerate(chain)}
     reported = []
     for _, row in mine[mine["period_type"].astype(str) == "SHARES"].iterrows():
-        available, known = as_utc(row.get("available_at")), as_utc(row.get("known_at"))
+        available, known = (_statement_stamp(row.get(name), row.get("source")) for name in ("available_at", "known_at"))
         if available is None or known is None:
             continue
         period = _row_period({**dict(row), "known_at": max(available, known)}, {"shares_outstanding": str(row["source"])})
@@ -509,8 +523,9 @@ def periods_for(instrument_id: str, frame: pd.DataFrame, chain: Sequence[str], *
     for row in rows:
         row["_rank"] = rank.get(str(row.get("source")), len(rank))
         row["_end"] = as_utc(row.get("period_end"))
-        known_at = as_utc(row.get("known_at"))
-        row["_known"] = None if known_at is None else statement_usable_at(known_at, as_utc(row.get("available_at")))
+        known_at = _statement_stamp(row.get("known_at"), row.get("source"))
+        available_at = _statement_stamp(row.get("available_at"), row.get("source"))
+        row["_known"] = None if known_at is None else statement_usable_at(known_at, available_at)
     rows = [row for row in rows if row["_end"] is not None and row["_known"] is not None]
     # Compatibility is decided per publication moment from the evidence known at that moment only:
     # a row is never discarded because of a source that was first known later (point-in-time replay).
