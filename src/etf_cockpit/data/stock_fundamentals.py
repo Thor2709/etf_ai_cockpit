@@ -30,7 +30,9 @@ import pandas as pd
 import pyarrow.parquet as pq
 import yaml
 
-from etf_cockpit.analysis.stock_metrics import PERIOD_FIELDS, USABLE_STATUSES, VALUE_STATUSES, Period, as_utc
+from etf_cockpit.analysis.stock_metrics import (
+    PERIOD_FIELDS, USABLE_STATUSES, VALUE_STATUSES, Period, as_utc, statement_usable_at,
+)
 from etf_cockpit.core.atomic_io import atomic_write_bytes, parquet_payload, validate_parquet_file
 from etf_cockpit.core.paths import ROOT
 from etf_cockpit.data import stock_sources as src
@@ -531,7 +533,8 @@ def periods_for(instrument_id: str, frame: pd.DataFrame, chain: Sequence[str], *
     for row in rows:
         row["_rank"] = rank.get(str(row.get("source")), len(rank))
         row["_end"] = as_utc(row.get("period_end"))
-        row["_known"] = as_utc(row.get("known_at"))
+        known_at = as_utc(row.get("known_at"))
+        row["_known"] = None if known_at is None else statement_usable_at(known_at, as_utc(row.get("available_at")))
     rows = [row for row in rows if row["_end"] is not None and row["_known"] is not None]
     # Compatibility is decided per publication moment from the evidence known at that moment only:
     # a row is never discarded because of a source that was first known later (point-in-time replay).

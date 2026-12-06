@@ -110,7 +110,7 @@ class Period:
     field_sources: Mapping[str, str] = field(default_factory=dict)
     source_ref: str = ""
     value_status: Mapping[str, str] = field(default_factory=dict)  # per-field state when not plain "observed"
-    available_at: datetime | None = None  # share publication; known_at may be a later acquisition
+    available_at: datetime | None = None  # optional source publication or availability time
 
     def has_numeric(self, *names: str) -> bool:
         """Every name carries a finite number, whatever its evidence state."""
@@ -230,12 +230,20 @@ def _not_meaningful(key: str, label: str, reason: str, *, formula: str = "", uni
 # ---------------------------------------------------------------------------------------------
 
 
+def statement_usable_at(known_at: datetime, available_at: datetime | None) -> datetime:
+    """Earliest cutoff at which a statement with these timestamps may be used."""
+    return max(known_at, available_at) if available_at is not None else known_at
+
+
 def known_periods(periods: Iterable[Period], decision_time: datetime) -> list[Period]:
     """Latest known statement versions; share publications use ``latest_reported_shares``."""
 
     best: dict[tuple[date, str], Period] = {}
     for period in periods:
-        if period.period_type == "SHARES" or period.known_at > decision_time:
+        if period.period_type == "SHARES":
+            continue
+        usable_at = statement_usable_at(period.known_at, period.available_at)
+        if usable_at > decision_time:
             continue
         key = (period.period_end, period.period_type)
         current = best.get(key)
@@ -245,8 +253,9 @@ def known_periods(periods: Iterable[Period], decision_time: datetime) -> list[Pe
         current_rank = int(any(token in current_source for token in ("sec", "esef", "oam", "filing", "official")))
         candidate_key = (source_rank, source, period.source_ref)
         current_key = (current_rank, current_source, current.source_ref) if current is not None else None
-        if current is None or period.known_at > current.known_at or (
-            period.known_at == current.known_at and candidate_key > current_key
+        current_usable_at = statement_usable_at(current.known_at, current.available_at) if current is not None else None
+        if current_usable_at is None or usable_at > current_usable_at or (
+            usable_at == current_usable_at and candidate_key > current_key
         ):
             best[key] = period
     return sorted(best.values(), key=lambda item: (item.period_end, item.period_type))
