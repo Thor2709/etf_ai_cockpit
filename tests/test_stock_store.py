@@ -7,6 +7,7 @@ from datetime import date, datetime, timezone
 import pandas as pd
 import pytest
 
+from etf_cockpit.analysis import stock_metrics as sm
 from etf_cockpit.analysis import stock_universe as su
 from etf_cockpit.analysis.stock_evidence import MarketInputs, build_stock_evidence
 from etf_cockpit.analysis.stock_peers import PeerProfile, auto_peers, effective_peers
@@ -43,6 +44,28 @@ def test_merge_prefers_filings_fills_gaps_and_never_leaks_later_values() -> None
     assert len(early) == 1 and "da" not in early[0].values  # yfinance was not known in March
     assert late.values["revenue"] == 100.0 and late.values["net_income_parent"] == 10.0  # filings win
     assert late.values["da"] == 5.0 and late.field_sources["da"] == "yfinance"  # gap filled, source recorded
+
+
+def test_statement_restatement_waits_for_availability_in_direct_and_merged_reads() -> None:
+    first_known = datetime(2026, 2, 1, tzinfo=UTC)
+    revision_known = datetime(2026, 2, 10, tzinfo=UTC)
+    revision_public = datetime(2026, 3, 10, tzinfo=UTC)
+    end = date(2025, 12, 31)
+    direct = [
+        sm.Period(end, "FY", first_known, "EUR", "sec_edgar", {"revenue": 100.0}),
+        sm.Period(end, "FY", revision_known, "EUR", "sec_edgar", {"revenue": 120.0}, available_at=revision_public),
+    ]
+    rows = pd.DataFrame([
+        {"instrument_id": "AAA", **_row("sec_edgar", first_known.isoformat(), 100.0)},
+        {"instrument_id": "AAA", **_row("sec_edgar", revision_known.isoformat(), 120.0),
+         "available_at": revision_public.isoformat()},
+    ])
+    merged = store.periods_for("AAA", rows, ["sec_edgar"])
+    before_public = datetime(2026, 3, 1, tzinfo=UTC)
+    for periods in (direct, merged):
+        assert sm.known_periods(periods, before_public)[0].values["revenue"] == 100.0
+        assert sm.known_periods(periods, revision_public)[0].values["revenue"] == 120.0
+    assert merged[-1].known_at == revision_public
 
 
 def test_merge_does_not_mix_currencies_and_snaps_period_ends() -> None:

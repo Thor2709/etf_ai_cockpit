@@ -332,6 +332,9 @@ Canonical identity is stable; listings and provider aliases are evidence, not
 the entity key. Bitemporal records retain valid and knowledge chronology plus
 publication/acceptance/retrieval and revisions where their contract supplies
 them. Source policy selects only eligible evidence and preserves conflicts.
+Statement versions become usable at the later of the recorded knowledge and
+availability times when both exist. Older statement rows that only supply
+knowledge time retain that cutoff.
 
 Returns require adjusted, corporate-action-aware total-return evidence.
 Instrument classification determines compatible metrics, peers and strategy
