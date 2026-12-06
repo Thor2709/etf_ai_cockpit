@@ -118,8 +118,10 @@ def statement_view(
         )
         if date_only:
             cutoff += pd.Timedelta(days=1) - pd.Timedelta(nanoseconds=1)
-        known_at = pd.to_datetime(frame["known_at"], errors="coerce", utc=True)
-        available = frame[known_at.notna() & known_at.le(cutoff)].copy()
+        known_at = pd.to_datetime(frame["known_at"], errors="coerce", format="mixed", utc=True)
+        availability = frame["available_at"].map(_text).str.strip()
+        available_at = pd.to_datetime(availability, errors="coerce", format="mixed", utc=True)
+        available = frame[known_at.le(cutoff) & (availability.eq("") | available_at.le(cutoff))].copy()
         if "authority_selection" in available.columns and not available.empty:
             # The stored column is the current view; re-derive it for the decision date.
             from etf_cockpit.parsers.sec_facts import authority_selection_as_of
@@ -158,7 +160,8 @@ def reconcile_statement_identities(frame: pd.DataFrame, *, tolerance: float = _I
     if latest.empty:
         return {"status": "unavailable", "checked": 0, "passed": 0, "failed": 0, "unavailable": 1, "tolerance": tolerance}
     checked = passed = failed = 0
-    for _key, group in latest.groupby(["instrument_id", "period_key"], dropna=False):
+    comparable = ["instrument_id", "period_key", "unit", "currency", "consolidation_scope", "dimensions"]
+    for _key, group in latest.loc[latest["unit"].ne("")].groupby(comparable, dropna=False):
         values = _unique_numeric_values(group)
         if {"assets", "liabilities", "equity"} <= values.keys():
             checked += 1
@@ -302,7 +305,10 @@ def _latest_per_period(frame: pd.DataFrame) -> pd.DataFrame:
     result = frame.copy()
     result["_filed_sort"] = result["filed"].map(_text)
     result["_amended_sort"] = result["restatement_kind"].eq("amended").astype(int)
-    keys = ["instrument_id", "canonical_metric", "concept", "unit", "period_type", "period_key", "dimensions"]
+    keys = [
+        "instrument_id", "canonical_metric", "concept", "unit", "currency", "period_type", "period_key",
+        "dimensions", "consolidation_scope",
+    ]
     result = result.sort_values(keys + ["_filed_sort", "_amended_sort", "accession", "source_id"], kind="stable", na_position="last")
     result = result.drop_duplicates(subset=keys, keep="last")
     return result.drop(columns=["_filed_sort", "_amended_sort"], errors="ignore").reset_index(drop=True)
