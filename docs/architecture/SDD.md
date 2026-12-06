@@ -407,7 +407,9 @@ Authority is strictly ordered:
 
 Adjusted total-return data is mandatory. Models never replace deterministic
 calculations; absent models yield unavailable results. Evidence, risk, cost and
-authority gates outrank forecasts. Asset families keep asset-specific metrics
+authority gates outrank forecasts. Absolute thresholds require fresh, usable
+evidence. A stale or explicitly blocked input blocks the gate before any
+numeric comparison. Asset families keep asset-specific metrics
 and peers; cross-asset comparison is limited to compatible return, risk,
 liquidity, cost, evidence and portfolio-impact fields. Formula detail belongs
 in [`configs/feature_registry.yaml`](../../configs/feature_registry.yaml),
