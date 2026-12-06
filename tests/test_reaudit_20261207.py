@@ -163,3 +163,63 @@ def test_005_turnover_optimum_beats_every_sampled_feasible_portfolio(seed: int) 
         candidate = base + step * min(1.0, 0.15 / max(float(np.abs(step).sum()), 1e-12))
         if candidate.max() <= 0.6 and candidate[:2].sum() <= constraints.group_max_weights["g"]:
             assert best <= float(candidate @ sigma @ candidate) + 1e-10
+
+
+# ----- REAUDIT-009/010: one strict, domain-aware validator on the signal intent -----------------------
+
+_VALID = {"attractiveness": 0.9, "risk_implementation": 0.9, "evidence_confidence": 0.9, "coverage": 0.9, "forecast_weight": 0.0}
+
+
+def _intent(distribution=None, **scalars):
+    from etf_cockpit.core.config import load_config
+    from etf_cockpit.signals.actions import preliminary_action
+
+    options = {"confidence": 1.0, "current_weight": 0.0, "drift": 0.0, "hard_band": 0.05, "trend_200": 0.0, **scalars}
+    return preliminary_action(load_config(), score_distribution=distribution, **options)
+
+
+def test_009_valid_distribution_keeps_its_analytical_intent() -> None:
+    assert _intent(dict(_VALID)) == "buy"
+    assert _intent({**_VALID, "forecast_weight": 0.0, "expected_return": None}) == "buy"  # disabled forecast: no veto
+    assert _intent({**_VALID, "forecast_weight": 0.5, "expected_return": 0.8}) == "buy"
+
+
+_BAD = (True, False, np.bool_(True), float("nan"), float("inf"), float("-inf"), "0.9", None)
+
+
+@pytest.mark.parametrize("field", ["attractiveness", "risk_implementation", "evidence_confidence", "coverage"])
+@pytest.mark.parametrize("value", _BAD)
+def test_009_malformed_score_fields_fail_closed(field: str, value: object) -> None:
+    assert _intent({**_VALID, field: value}) == "hold"
+
+
+@pytest.mark.parametrize("value", _BAD)
+def test_009_malformed_enabled_forecast_and_confidence_fail_closed(value: object) -> None:
+    assert _intent({**_VALID, "forecast_weight": 0.5, "expected_return": value}) == "hold"
+    assert _intent({**_VALID, "forecast_weight": value}) == "hold"
+    assert _intent(dict(_VALID), confidence=value) == "hold"
+
+
+@pytest.mark.parametrize("field,value", [
+    ("attractiveness", 10.0), ("attractiveness", -0.01), ("risk_implementation", 2.0), ("evidence_confidence", 2.0),
+    ("coverage", 5.0), ("coverage", 1.0001), ("forecast_weight", -0.1),
+])
+def test_010_out_of_domain_scores_fail_closed(field: str, value: float) -> None:
+    assert _intent({**_VALID, field: value}) == "hold"
+
+
+def test_010_boundaries_are_inside_the_domain() -> None:
+    assert _intent({**_VALID, "attractiveness": 1.0, "coverage": 1.0, "evidence_confidence": 1.0, "risk_implementation": 1.0}) == "buy"
+    assert _intent({**_VALID, "forecast_weight": 0.5, "expected_return": 1.5}) == "hold"
+    assert _intent(dict(_VALID), confidence=1.5) == "hold"
+
+
+@pytest.mark.parametrize("scalar", ["confidence", "current_weight", "drift", "hard_band", "trend_200"])
+def test_009_legacy_path_rejects_boolean_scalars(scalar: str) -> None:
+    from etf_cockpit.core.config import load_config
+    from etf_cockpit.signals.actions import preliminary_action
+
+    options = {"confidence": 1.0, "current_weight": 0.0, "drift": 0.0, "hard_band": 0.05, "trend_200": 0.0, scalar: True}
+    assert preliminary_action(load_config(), total_score=0.9, **options) == "hold"
+    options[scalar] = {"confidence": 1.0, "hard_band": 0.05}.get(scalar, 0.0)
+    assert preliminary_action(load_config(), total_score=0.9, **options) == "buy"

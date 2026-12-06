@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from numbers import Real
 from typing import Mapping
 
 from etf_cockpit.core.config import AppConfig
@@ -26,6 +27,19 @@ _MANUAL_REVIEW_CODES = {
 }
 
 
+def _number(value: object, low: float = -math.inf, high: float = math.inf) -> float | None:
+    """A finite real in [low, high], else None. Booleans (also NumPy) and strings are not numbers."""
+    if isinstance(value, bool) or not isinstance(value, Real):  # np.bool_ is not a Real
+        return None
+    number = float(value)
+    return number if math.isfinite(number) and low <= number <= high else None
+
+
+def _scalars(confidence: object, current_weight: object, drift: object, hard_band: object, trend_200: object) -> tuple[float, ...] | None:
+    values = (_number(confidence, 0.0, 1.0), _number(current_weight), _number(drift), _number(hard_band, 0.0), _number(trend_200))
+    return None if any(value is None for value in values) else values
+
+
 def preliminary_action(
     config: AppConfig,
     *,
@@ -37,6 +51,10 @@ def preliminary_action(
     hard_band: float,
     trend_200: float,
 ) -> LegacyAction:
+    scalars = _scalars(confidence, current_weight, drift, hard_band, trend_200)
+    if scalars is None:
+        return "hold"  # malformed portfolio or confidence evidence has no signal intent
+    confidence, current_weight, drift, hard_band, trend_200 = scalars
     if score_distribution is not None:
         return _distribution_action(
             config,
@@ -47,7 +65,8 @@ def preliminary_action(
             hard_band=hard_band,
             trend_200=trend_200,
         )
-    if total_score is None or isinstance(total_score, bool) or not math.isfinite(total_score):
+    total_score = _number(total_score)
+    if total_score is None:
         return "hold"
     limits = config.risks.signal_limits
     if drift > hard_band and total_score <= 0.35 and confidence >= limits.min_confidence_for_trim:
@@ -82,26 +101,18 @@ def _distribution_action(
     used for this path.
     """
 
-    attractiveness = score_distribution.get("attractiveness")
-    expected_return = score_distribution.get("expected_return")
-    risk = score_distribution.get("risk_implementation")
-    evidence = score_distribution.get("evidence_confidence")
-    coverage = score_distribution.get("coverage")
+    # Every score is normalised to [0, 1] (CanonicalScore.decision_distribution); out of domain is malformed.
+    attractiveness = _number(score_distribution.get("attractiveness"), 0.0, 1.0)
+    risk = _number(score_distribution.get("risk_implementation"), 0.0, 1.0)
+    evidence = _number(score_distribution.get("evidence_confidence"), 0.0, 1.0)
+    coverage = _number(score_distribution.get("coverage"), 0.0, 1.0)
     # Forecast-domain rank weight is zero until an explicit promotion. A
     # missing disabled forecast must not veto deterministic evidence (D12).
-    forecast_weight = score_distribution.get("forecast_weight", 0.0)
-    required = (attractiveness, risk, evidence, coverage, forecast_weight)
-    try:
-        if any(value is None or not math.isfinite(float(value)) for value in required):
-            return "hold"
-        weight = float(forecast_weight)
-        if weight < 0:
-            return "hold"
-        if weight == 0:
-            expected_return = None
-        elif expected_return is None or not math.isfinite(float(expected_return)):
-            return "hold"
-    except (TypeError, ValueError):
+    weight = _number(score_distribution.get("forecast_weight", 0.0), 0.0)
+    if None in (attractiveness, risk, evidence, coverage, weight):
+        return "hold"
+    expected_return = None if weight == 0 else _number(score_distribution.get("expected_return"), 0.0, 1.0)
+    if weight > 0 and expected_return is None:
         return "hold"
     if float(coverage) < 0.5 or float(evidence) < 0.5:
         return "hold"
