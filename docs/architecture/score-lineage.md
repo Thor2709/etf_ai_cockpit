@@ -81,3 +81,7 @@ failure blocks the metric and its dependent valuation multiples.
 
 Strict research ratios require each input to state its currency, accounting
 scope and period end. Flow inputs also need a common reporting start date.
+
+Comparable valuation multiples require positive inputs. Industrial P/E and
+enterprise-value multiples use flow denominators with a verified full-year
+interval. An isolated quarter cannot stand in for that interval.

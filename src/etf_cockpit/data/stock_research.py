@@ -469,6 +469,20 @@ def valuation_analysis(
         for name, basis in comparability.items():
             if relative_metrics[name].get("status") != "not_applicable" and basis["status"] != "available":
                 relative_metrics[name] = _mark_valuation_metric_unavailable(relative_metrics[name], str(basis["reason"]))
+        for name, inputs in _RELATIVE_MULTIPLE_INPUTS.items():
+            if relative_metrics[name]["value"] is None:
+                continue
+            numerator, denominator = inputs
+            if values[numerator] <= 0 or values[denominator] <= 0:
+                relative_metrics[name] = _mark_valuation_metric_unavailable(
+                    relative_metrics[name], "A comparable valuation multiple requires positive inputs.",
+                )
+            elif denominator in _ANNUAL_MULTIPLE_FLOWS and not bank_route and (
+                market.get(denominator) is not None or not _has_annual_multiple_flow(frame, denominator)
+            ):
+                relative_metrics[name] = _mark_valuation_metric_unavailable(
+                    relative_metrics[name], "The selected denominator needs verified full-year flow evidence.",
+                )
     peer_relative_metrics = _peer_relative_valuation_metrics(
         frame,
         peer_frame,
@@ -3455,6 +3469,32 @@ def _forecast_years(assumptions: Mapping[str, object]) -> int:
         return 0
 
 
+_RELATIVE_MULTIPLE_INPUTS = {
+    "ev_to_sales": ("enterprise_value", "revenue"),
+    "ev_to_ebitda": ("enterprise_value", "ebitda"),
+    "price_to_earnings": ("market_cap", "net_income"),
+    "price_to_book": ("market_cap", "equity"),
+    "price_to_tangible_book": ("market_cap", "tangible_book_value"),
+}
+_ANNUAL_MULTIPLE_FLOWS = frozenset(("revenue", "ebitda", "net_income"))
+
+
+def _has_annual_multiple_flow(frame: pd.DataFrame, metric: str) -> bool:
+    rows = frame.loc[frame["canonical_metric"].eq(metric)]
+    if rows.empty:
+        return False
+    end = max(rows["period_end"].map(_text))
+    latest = rows.loc[rows["period_end"].map(_text).eq(end)]
+    starts = set(latest["period_start"].map(_text))
+    if len(starts) != 1 or latest["period_type"].eq("quarterly").any():
+        return False
+    try:
+        start_day, end_day = date.fromisoformat(next(iter(starts))), date.fromisoformat(end)
+    except ValueError:
+        return False
+    return start_day < end_day and sm.consecutive_fiscal_years((start_day, end_day))
+
+
 def _peer_relative_valuation_metrics(
     statements: pd.DataFrame,
     peer_frame: pd.DataFrame | None,
@@ -3467,13 +3507,7 @@ def _peer_relative_valuation_metrics(
     peer_statements = _statement_frame(peer_frame, None, as_known_at=as_known_at) if isinstance(peer_frame, pd.DataFrame) else pd.DataFrame()
     peer_ids = sorted({str(value) for value in peer_statements.get("instrument_id", pd.Series(dtype="object")).dropna() if str(value) and str(value) != str(instrument_id or "")})
     names = ("price_to_earnings", "price_to_book", "price_to_tangible_book") if bank_route else ("ev_to_sales", "ev_to_ebitda", "price_to_earnings", "price_to_book")
-    denominators = {
-        "ev_to_sales": ("enterprise_value", "revenue"),
-        "ev_to_ebitda": ("enterprise_value", "ebitda"),
-        "price_to_earnings": ("market_cap", "net_income"),
-        "price_to_book": ("market_cap", "equity"),
-        "price_to_tangible_book": ("market_cap", "tangible_book_value"),
-    }
+    denominators = _RELATIVE_MULTIPLE_INPUTS
     observed: dict[str, list[dict[str, object]]] = {name: [] for name in names}
     missing: dict[str, list[str]] = {name: [] for name in names}
     for peer_id in peer_ids:
@@ -3489,7 +3523,8 @@ def _peer_relative_valuation_metrics(
                     numerator_name, denominator_name = denominators[name]
                     numerator = _float(market.get(numerator_name))
                     denominator = _float(values.get(denominator_name))
-                    if numerator is None or denominator is None or denominator <= 0:
+                    if (numerator is None or numerator <= 0 or denominator is None or denominator <= 0
+                            or (denominator_name in _ANNUAL_MULTIPLE_FLOWS and not _has_annual_multiple_flow(facts, denominator_name))):
                         missing[name].append(peer_id)
                         continue
                     period_rows = facts.loc[facts["canonical_metric"].astype(str).eq(denominator_name)]

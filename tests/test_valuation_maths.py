@@ -450,6 +450,28 @@ def _full_run(frame: pd.DataFrame | None = None, *, market: dict[str, object] | 
     return sr.valuation_analysis(_fresh_frame() if frame is None else frame, instrument_id="ACME", market_inputs=market or {}, assumptions=merged, as_known_at=_CUTOFF, strict_comparability=strict)
 
 
+def test_strict_relative_valuation_withholds_quarterly_and_nonpositive_denominators() -> None:
+    base = _fresh_frame()
+    income = base["canonical_metric"].eq("net_income")
+    equity = base["canonical_metric"].eq("equity")
+    base.loc[income, "value"] = 100.0
+    market = {"market_cap": 1000.0, "share_count_period_end": "2025-12-31", "reporting_currency": "USD"}
+
+    def multiples(frame):
+        return _full_run(frame, market=market)["relative_metrics"]
+
+    assert multiples(base)["price_to_earnings"]["value"] == 10.0
+    quarterly = base.copy()
+    quarterly.loc[income, ["value", "start"]] = [25.0, "2025-10-01"]
+    evidence = multiples(quarterly)["price_to_earnings"]
+    assert evidence["value"] is None and "full-year" in evidence["limitation"]
+    loss = base.copy()
+    loss.loc[income | equity, "value"] = -100.0
+    metrics = multiples(loss)
+    assert metrics["price_to_earnings"]["value"] is None
+    assert metrics["price_to_book"]["value"] is None
+
+
 @pytest.mark.parametrize("source", ["assumptions", "fx"])
 def test_future_dated_assumption_or_fx_evidence_is_rejected_before_models_and_sensitivities(source: str) -> None:
     baseline = _full_run()
