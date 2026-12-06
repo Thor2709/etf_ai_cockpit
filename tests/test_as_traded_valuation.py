@@ -159,6 +159,10 @@ def test_dividend_yield_uses_consistent_share_units():
     prices.loc[0, "date"] = pd.Timestamp("2021-10-17")
     prices.loc[1, "date"] = pd.Timestamp("2022-10-17")
     prices.loc[1, "dividends"] = 0.2
+    # the trailing year must be fully observed (VQ-07): zero-dividend bars fill it, prices do not matter
+    filler = pd.DataFrame({"date": pd.bdate_range("2021-10-18", "2022-10-14")}).assign(
+        etf_id="NVDA", close=12.0, adjusted_close=11.6, volume=1.0, currency="USD", stock_splits=0.0, dividends=0.0, actions_evidenced=True)
+    prices = pd.concat([prices, filler]).sort_values("date", ignore_index=True)
     market = _market(prices)
     assert market.price == 120.0
     assert market.dividends_per_share_12m == 2.0

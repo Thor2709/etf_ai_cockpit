@@ -191,11 +191,7 @@ class Window:
 
 
 def _finite(value: object) -> float | None:
-    try:
-        number = float(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return None
-    return number if math.isfinite(number) else None
+    return finite_non_bool_float_or_none(value)  # a flag is not a reported amount
 
 
 def as_utc(value: object) -> datetime | None:
@@ -421,7 +417,7 @@ def roe(net_income_parent: float | None, equity_open: float | None, equity_close
         return _unavailable(key, label, "needs net income to parent and closing parent equity", formula=formula)
     if equity_close <= 0:
         return _not_meaningful(key, label, "closing parent equity was zero or negative", formula=formula)
-    return Metric(key, label, net_income_parent / equity_close, "ratio", OK, formula=formula)
+    return Metric(key, label, float(net_income_parent) / float(equity_close), "ratio", OK, formula=formula)
 
 
 def effective_tax_rate(income_tax: float | None, pretax_income: float | None) -> float | None:
@@ -558,6 +554,8 @@ def dividend_yield(dividends_per_share_12m: float | None, price: float | None) -
     key, label, formula = "dividend_yield", "Dividend yield", "dividends per share paid over the trailing 12 months / price"
     if _finite(dividends_per_share_12m) is None or _finite(price) is None or price <= 0:
         return _unavailable(key, label, "needs dividends per share (12 months) and a price", formula=formula)
+    if dividends_per_share_12m < 0:
+        return _not_meaningful(key, label, "trailing dividends per share are negative", formula=formula)
     return Metric(key, label, dividends_per_share_12m / price, "ratio", OK, formula=formula)
 
 
@@ -567,7 +565,13 @@ def cagr(start: float | None, end: float | None, years: float, *, key: str, labe
         return _unavailable(key, label, "needs the first and last value of the window", formula=formula)
     if start <= 0 or end <= 0:
         return _not_meaningful(key, label, "start or end value is zero or negative", formula=formula)
-    return Metric(key, label, (end / start) ** (1.0 / years) - 1.0, "ratio", OK, formula=formula)
+    try:
+        value = math.expm1((math.log(end) - math.log(start)) / years)
+    except OverflowError:
+        value = math.inf
+    if not math.isfinite(value):
+        return _not_meaningful(key, label, "growth rate is outside the representable range", formula=formula)
+    return Metric(key, label, value, "ratio", OK, formula=formula)
 
 
 def percentile_rank(history: Sequence[float], current: float | None) -> float | None:
@@ -606,8 +610,8 @@ def implied_growth_from_pe(pe: float | None, payout: float | None, cost_of_equit
         return _unavailable(key, label, "needs a positive payout ratio (dividends / net income)", formula=formula)
     if cost_of_equity <= -1.0 or pe <= 0:
         return _not_meaningful(key, label, "cost of equity or P/E is outside the valid Gordon range", formula=formula)
-    g = (cost_of_equity * pe - payout) / (pe + payout)
-    if g <= -1.0 or g >= cost_of_equity:
+    g = (cost_of_equity - payout / pe) / (1.0 + payout / pe)  # divided through by P/E: no overflow for large P/E
+    if not math.isfinite(g) or g <= -1.0 or g >= cost_of_equity:
         return _not_meaningful(key, label, "implied growth is not between -100 % and the cost of equity", formula=formula)
     return Metric(key, label, g, "ratio", OK, formula=formula)
 

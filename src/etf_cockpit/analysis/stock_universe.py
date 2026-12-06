@@ -106,6 +106,9 @@ class UniverseEvidence:
     excluded: dict[str, str] = field(default_factory=dict)  # instrument_id -> reason it has no evidence
 
 
+_DIVIDEND_MAX_GAP_DAYS = 10  # longest stretch without a stored bar that still counts as a fully observed dividend year
+
+
 def _blank(value: object) -> bool:
     if value is None:
         return True
@@ -412,7 +415,9 @@ def market_inputs(
     if "dividends" in known.columns:
         start = pd.Timestamp(price_date) - pd.Timedelta(days=365)
         window = known[(known["date"] > start) & (known["date"].dt.date <= price_date)]
+        # every part of the year must be observed: a missing stretch can hide a payment, so zero is only verified when covered
         history_complete = bool(not known.empty and known["date"].iloc[0] <= start and not window.empty)
+        observed = pd.concat([pd.Series([start]), window["date"]]).sort_values()
         values = pd.to_numeric(window["dividends"], errors="coerce")
         if history_complete and values.notna().all():
             # Provider dividends share the stored close's split-adjusted units.
@@ -425,6 +430,9 @@ def market_inputs(
                 dividend_reason = "currency_mismatch: trailing-year dividends use different quote units"
             elif not _evidenced(window["actions_evidenced"]).all():
                 dividend_reason = "actions_evidence_missing: trailing-year dividend rows are not evidenced"
+            elif observed.diff().max() > pd.Timedelta(days=_DIVIDEND_MAX_GAP_DAYS):
+                # a stretch without stored bars can hide a payment: zero is only verified where the year is observed
+                dividend_reason = "incomplete_dividend_year: stored bars leave part of the trailing year unobserved"
             else:
                 dividends = float(values.sum()) * close / float(last["close"])
         else:
@@ -464,6 +472,12 @@ def market_inputs(
     provider_cap = sm._finite((snapshot or {}).get("market_cap_provider"))
     if provider_cap is not None and (snap_time is None or snap_time > decision_time):
         provider_cap = None  # a snapshot not known at the decision time is not independent evidence
+    if provider_cap is not None and snap_time.date() != price_date:
+        # move the dated provider cap to the price date with the split-adjusted close, so a price move alone never vetoes the check
+        closes = known.set_index(known["date"].dt.date)["close"]
+        then = sm._finite(closes[closes.index <= snap_time.date()].iloc[-1]) if (closes.index <= snap_time.date()).any() else None
+        now = sm._finite(last["close"])
+        provider_cap = None if then is None or now is None or then <= 0 or now <= 0 else provider_cap * now / then
     cap_currency = snap_currency or bar_currency
     if provider_cap is not None and reporting_currency and cap_currency:
         reporting_major, _ = sm.minor_unit(reporting_currency, minor)
