@@ -1,0 +1,112 @@
+"""Re-audit 2026-12-07 (REAUDIT-001..013): regression tests for the residual findings."""
+
+from __future__ import annotations
+
+import hashlib
+from datetime import date, timedelta
+
+import numpy as np
+import pytest
+
+from etf_cockpit.application.validation import evaluate_registered_trials
+from etf_cockpit.features.training_centre import LocalTrainingRegistry
+from etf_cockpit.validation.protocol import ValidationSpec, _paired_block_bootstrap
+
+
+def _spec(**changes: object) -> ValidationSpec:
+    options: dict[str, object] = {"n_splits": 3, "test_size": 10, "final_test_size": 10, "horizon": 1,
+                                  "bootstrap_repetitions": 100, "block_size": 5, "seed": 17}
+    options.update(changes)
+    return ValidationSpec(**options)
+
+
+def _registered(root, scores, spec):
+    registry = LocalTrainingRegistry(root)
+    experiment = registry.create_experiment("reaudit", experiment_id="experiment-reaudit")
+    digest = lambda value: hashlib.sha256(value.encode()).hexdigest()  # noqa: E731
+    registry.create_run(str(experiment["experiment_id"]), run_id="run", dataset_hash=digest("data"),
+                        feature_hash=digest("f"), code_hash=digest("c"), environment_hash=digest("e"))
+    n = len(next(iter(scores.values())))
+    return evaluate_registered_trials(root, "run", scores, spec=spec,
+                                      date_labels=[date(2025, 1, 1) + timedelta(days=i) for i in range(n)])
+
+
+# ----- REAUDIT-008: blocks must cover the label horizon -------------------------------------------
+
+@pytest.mark.parametrize("n", [100, 251])
+def test_008_bootstrap_is_unavailable_when_two_horizon_blocks_do_not_fit(n: int) -> None:
+    result = _paired_block_bootstrap(np.random.default_rng(1).normal(size=n), _spec(horizon=126), paired_with="b")
+    assert result["status"] == "unavailable"
+    assert "lower_5" not in result and "p_value" not in result
+
+
+def test_008_bootstrap_keeps_the_horizon_block_at_the_boundary() -> None:
+    result = _paired_block_bootstrap(np.random.default_rng(1).normal(size=252), _spec(horizon=126), paired_with="b")
+    assert result["status"] == "available" and result["block_size"] == 126
+
+
+def test_008_short_window_cannot_be_stable_for_promotion() -> None:
+    from etf_cockpit.validation.protocol import evaluate_trials
+
+    scores = {"baseline": np.zeros(80), "candidate": np.full(80, 0.01)}
+    report = evaluate_trials(scores, spec=_spec(horizon=40, n_splits=2, test_size=10, final_test_size=10))
+    assert report.uncertainty["status"] == "unavailable"
+    assert "promotion_evidence_insufficient_or_unstable" in report.warnings
+
+
+# ----- REAUDIT-013: the bootstrap null is centred ------------------------------------------------
+
+def test_013_block_bootstrap_mean_equals_the_sample_mean_in_expectation() -> None:
+    # Moving (non-circular) blocks of [10, 0, 0, 10] have expected mean 10/3, not 5.
+    values = np.array([10.0, 0.0, 0.0, 10.0])
+    result = _paired_block_bootstrap(values, _spec(horizon=2, block_size=2, bootstrap_repetitions=20_000), paired_with="b")
+    from etf_cockpit.validation.protocol import _bootstrap_indices
+
+    rows = _bootstrap_indices(4, 2, 17, 20_000)
+    assert values[rows].mean() == pytest.approx(5.0, abs=0.05)
+    counts = np.bincount(rows.ravel(), minlength=4) / rows.size
+    assert counts == pytest.approx(np.full(4, 0.25), abs=0.01)  # every date equally likely: edges included
+    assert result["mean"] == 5.0
+
+
+def test_013_null_rejection_is_near_nominal_for_a_zero_mean_process() -> None:
+    # Calibration check, not a discriminating test. Small samples (n=40, block 4) still over-reject (~9%).
+    rng = np.random.default_rng(5)
+    rejections = [
+        _paired_block_bootstrap(rng.normal(size=200), _spec(block_size=4, seed=seed, bootstrap_repetitions=199),
+                                paired_with="b")["p_value"] <= 0.05
+        for seed in range(400)
+    ]
+    assert 0.025 <= np.mean(rejections) <= 0.08  # nominal 5%; binomial noise on 400 runs
+
+
+# ----- REAUDIT-011: DSR is withheld for overlapping labels ----------------------------------------
+
+def test_011_dsr_is_withheld_when_labels_overlap(tmp_path) -> None:
+    values = np.resize(np.array([-0.01, 0.00, 0.01, 0.02, -0.005, 0.015]), 120)
+    scores = {"baseline": values - 0.004, "candidate": values}
+    spec = _spec(n_splits=2, test_size=30, final_test_size=10, horizon=5, periods_per_year=52)
+    report = _registered(tmp_path, scores, spec)
+    assert report.deflated_sharpe is None
+    assert "overlapping_labels" in report.uncertainty["unavailable_reasons"]["deflated_sharpe"]
+
+
+# ----- REAUDIT-012: per-candidate BY q-values ------------------------------------------------------
+
+def test_012_selected_candidate_gets_its_own_adjusted_q_value(tmp_path) -> None:
+    rng = np.random.default_rng(29)
+    baseline = np.zeros(80)
+    scores = {"baseline": baseline, "strong": baseline + 0.01, "weak": rng.normal(0.0, 0.02, 80)}
+    report = _registered(tmp_path, scores, _spec())
+    q_values = report.uncertainty["false_discovery_q_values"]
+    assert set(q_values) == {"strong", "weak"}
+    assert report.false_discovery_rate == pytest.approx(min(q_values.values()))
+    selected = next(trial.trial_id for trial in report.trials if trial.selected)
+    assert report.uncertainty["selected_false_discovery_q_value"] == q_values.get(selected)
+
+
+def test_012_by_adjustment_matches_the_exact_example() -> None:
+    from etf_cockpit.validation.protocol import _by_adjusted
+
+    adjusted = _by_adjusted([0.040, 0.001, 0.200])
+    assert adjusted == pytest.approx([0.11, 0.0055, 0.2 * 3 * (1 + 1 / 2 + 1 / 3) / 3])

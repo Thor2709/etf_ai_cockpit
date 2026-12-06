@@ -260,7 +260,8 @@ def _ic_rows(dates: int) -> pd.DataFrame:
 
 
 def test_rank_metrics_report_the_minimum_detectable_ic_and_a_block_bootstrap_interval() -> None:
-    policy = replace(load_rank_validation_policy(), minimum_universe_support=2, top_n=1, bottom_n=1)
+    # Non-overlapping labels: 12 decisions with a 21-session holding period hold under two blocks (REAUDIT-008).
+    policy = replace(load_rank_validation_policy(), minimum_universe_support=2, top_n=1, bottom_n=1, holding_period_sessions=1)
     metrics = rank_validation_metrics(_ic_rows(12), "QV", policy=policy)
     ic = [item["rank_ic"] for item in metrics["per_decision"]]
     expected = (policy.significance_t + NormalDist().inv_cdf(0.8)) * stdev(ic) / math.sqrt(len(ic))

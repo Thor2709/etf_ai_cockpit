@@ -371,15 +371,18 @@ def _evaluate_trials(
     # No correlation discount without independently verified trial-dependence evidence.
     independent_count = float(total_trial_count)
     trial_sharpes = [_periodic_sharpe(values) for values in development_family.values()]
+    # PSR/DSR variance assumes serially independent observations; overlapping labels break it.
     deflated = (
         _deflated_sharpe(selected_validation, independent_count, definition.periods_per_year, trial_sharpes)
-        if _family_verified else None
+        if _family_verified and definition.horizon == 1 else None
     )
     family_text = _family_reason + (f" ({_family_detail})" if _family_detail else "")
     unavailable: dict[str, str] = {}
     if deflated is None:
         dsr_reason = (
             f"trial_family_unverified: {family_text}" if not _family_verified
+            else f"overlapping_labels: horizon {definition.horizon} > 1, serial dependence is not modelled"
+            if definition.horizon != 1
             else "periods_per_year_required" if definition.periods_per_year is None
             else "multiple_trials_with_finite_sharpe_and_positive_variance_required"
         )
@@ -399,6 +402,7 @@ def _evaluate_trials(
         unavailable["probability_of_backtest_overfitting"] = pbo_reason or "insufficient_evidence"
         warnings.append(f"pbo_unavailable:{pbo_reason or 'insufficient_evidence'}")
     p_values: list[float] = []
+    p_trials: list[str] = []
     if _family_verified and baseline_validation is not None and total_trial_count >= 2 and external_trial_count == 0:
         for trial_id, values in family_arrays.items():
             if trial_id == baseline_trial_id or trial_id == f"prior:{baseline_trial_id}":
@@ -413,9 +417,11 @@ def _evaluate_trials(
                 p_values = []
                 break
             p_values.append(float(p_value))
+            p_trials.append(str(trial_id))
     else:
         p_values = []
     false_discovery = _false_discovery_rate(p_values) if p_values else None
+    q_values = dict(zip(p_trials, _by_adjusted(p_values))) if false_discovery is not None else {}
     if false_discovery is None:
         if not _family_verified:
             reason = f"trial_family_unverified: {family_text}"
@@ -440,6 +446,9 @@ def _evaluate_trials(
     uncertainty["total_trial_count"] = total_trial_count
     uncertainty["effective_independent_trial_count"] = independent_count
     uncertainty["false_discovery_rate_method"] = "Benjamini-Yekutieli minimum adjusted q-value" if false_discovery is not None else None
+    # The global minimum is no candidate's own evidence: each trial carries its step-up adjusted q-value.
+    uncertainty["false_discovery_q_values"] = q_values
+    uncertainty["selected_false_discovery_q_value"] = q_values.get(str(selected_id))
     stable = bool(
         baseline_mean is not None
         and selected_mean > baseline_mean
@@ -542,13 +551,18 @@ def _group_labels(labels: Sequence[str] | None, groups: Sequence[Sequence[int]])
 
 
 def _paired_block_bootstrap(values: np.ndarray, spec: ValidationSpec, *, paired_with: str) -> dict[str, object]:
-    """Moving-block paired mean interval and centered-null one-sided bootstrap test."""
+    """Circular-block paired mean interval and centered-null one-sided bootstrap test.
+
+    ``spec.horizon`` counts observations of ``values``: a label overlaps the next ``horizon - 1`` rows.
+    """
     n = len(values)
     if n < 2 or not np.isfinite(values).all():
         return {"status": "unavailable", "reason": "at_least_two_finite_paired_dates_required", "observations": n}
     # Blocks must cover the label horizon (overlapping forward returns) and at
-    # least two blocks must fit, including in a short inference window.
-    block = min(max(spec.block_size, spec.horizon), max(1, n // 2))
+    # least two blocks must fit; a window too short for both gives no inference.
+    block = max(spec.block_size, spec.horizon)
+    if n < 2 * block:
+        return {"status": "unavailable", "reason": f"two_blocks_of_{block}_observations_required", "observations": n}
     draws = values[_bootstrap_indices(n, block, spec.seed, spec.bootstrap_repetitions)].mean(axis=1)
     observed = float(values.mean())
     null_draws = draws - observed
@@ -558,13 +572,16 @@ def _paired_block_bootstrap(values: np.ndarray, spec: ValidationSpec, *, paired_
         "mean": observed, "lower_5": float(np.quantile(draws, 0.05)),
         "upper_95": float(np.quantile(draws, 0.95)),
         "p_value": float((1 + np.count_nonzero(null_draws >= observed)) / (len(draws) + 1)),
-        "method": "paired moving-block bootstrap, centered null, one-sided improvement",
+        "method": "paired circular-block bootstrap, centered null, one-sided improvement",
     }
 
 
 @lru_cache(maxsize=8)
 def _bootstrap_indices(n: int, block: int, seed: int, repetitions: int) -> np.ndarray:
-    """Moving-block index rows, one per repetition (read-only).
+    """Circular-block index rows, one per repetition (read-only).
+
+    Blocks wrap from the last observation to the first, so every observation has the same
+    inclusion probability and the bootstrap mean is centred on the sample mean (Politis-Romano 1992).
 
     The generator is re-seeded for every bootstrap call, so every call with the same
     (n, block, seed, repetitions) draws these same blocks: they are drawn once.
@@ -572,8 +589,8 @@ def _bootstrap_indices(n: int, block: int, seed: int, repetitions: int) -> np.nd
     rng = np.random.default_rng(seed)
     rows = np.empty((repetitions, n), dtype=np.int64)
     for repetition in range(repetitions):
-        starts = rng.integers(0, n - block + 1, size=math.ceil(n / block))
-        rows[repetition] = (starts[:, None] + np.arange(block)).ravel()[:n]
+        starts = rng.integers(0, n, size=math.ceil(n / block))
+        rows[repetition] = ((starts[:, None] + np.arange(block)) % n).ravel()[:n]
     rows.flags.writeable = False
     return rows
 
@@ -685,6 +702,13 @@ def _false_discovery_rate(p_values: Sequence[float]) -> float | None:
     count = len(values)
     harmonic = sum(1 / index for index in range(1, count + 1))
     return float(min(1.0, np.min(np.sort(values) * count * harmonic / np.arange(1, count + 1))))
+
+
+def _by_adjusted(p_values: Sequence[float]) -> list[float]:
+    """Benjamini-Yekutieli step-up adjusted p-values in input order (monotone, clamped to one)."""
+    from scipy.stats import false_discovery_control  # lazy; scipy is a base dependency
+
+    return [float(value) for value in false_discovery_control(np.asarray(p_values, dtype=float), method="by")]
 
 
 def _canonical(value: object) -> bytes:
