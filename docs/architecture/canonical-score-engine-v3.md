@@ -46,3 +46,7 @@ backtest signal logs consume that same object. Explanations are taken from
 the component rows rather than reconstructed by each UI or report. Risk gates
 and non-executable authority boundaries remain downstream controls; v3 does
 not add broker automation.
+
+Risk gates require finite numeric evidence. Portfolio weights and concentration
+caps must be between zero and one, and signed drawdown must be between minus
+one and zero. Invalid inputs block the corresponding gate.
