@@ -1113,18 +1113,25 @@ def _canonical_factor(signal: object, key: str) -> float | None:
     # SignalResult.components is the public v3 score-column contract. Momentum
     # and risk in CanonicalScore.components are raw evidence fields, so prefer
     # the already-scored v3 values and keep an explicitly missing score absent.
-    score_components = _member(signal, "components")
-    if key in {"momentum", "risk"} and score_components is not None:
-        return _finite(_member(score_components, key))
+    # A canonical component that is present but ineligible keeps the factor absent on both paths.
+    matched, value = False, None
     canonical = _member(signal, "canonical_score")
     for component in _member(canonical, "components", ()) or ():
         if str(_member(component, "key", "")) == key:
+            matched = True
             eligible = _member(component, "score_eligible")
             if eligible is None:
                 eligible = _member(component, "eligible")
             if eligible is True:
-                return _finite(_member(component, "raw_metric"))
-    return None
+                value = _finite(_member(component, "raw_metric"))
+                break
+    else:
+        if matched:
+            return None
+    score_components = _member(signal, "components")
+    if key in {"momentum", "risk"} and score_components is not None:
+        return _finite(_member(score_components, key))
+    return value
 
 
 def _peer_identity(candidate: Mapping[str, object]) -> str:

@@ -6,6 +6,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
+from etf_cockpit.core.values import finite_non_bool_float_or_none
 from etf_cockpit.core.values import positive_int_or_none as _positive_int
 from etf_cockpit.portfolio.top_n_selection import SelectionRun
 
@@ -188,7 +189,7 @@ def _matches(row: dict[str, object], definition: SelectionSliceDefinition) -> bo
 
 def _utility_eligible(row: dict[str, object]) -> bool:
     return (
-        row.get("utility_score") is not None
+        finite_non_bool_float_or_none(row.get("utility_score")) is not None
         and not row.get("hard_gate_reasons")
         and not row.get("constraint_reasons")
         and row.get("asset_family") != "unavailable"

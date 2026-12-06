@@ -204,7 +204,7 @@ def _evidence_state(definition: GateDefinition, as_of: object, decision: datetim
         return "invalid" if observed is None or decision is None or observed > decision else "fresh"
     if observed is None or decision is None or observed > decision:
         return "invalid"
-    return "fresh" if (decision - observed).days <= definition.max_age_days else "stale"
+    return "fresh" if (decision - observed).total_seconds() <= definition.max_age_days * 86400 else "stale"
 
 
 def evaluate_critical_gates(
@@ -409,6 +409,8 @@ def owner_claim_gate(claim_state: object) -> CriticalGateResult:
 
     def number(name: str) -> float | None:
         value = claim_state.get(name) if isinstance(claim_state, Mapping) else getattr(claim_state, name, None)
+        if isinstance(value, bool):
+            return None
         try:
             result = float(value)  # type: ignore[arg-type]
         except (TypeError, ValueError):

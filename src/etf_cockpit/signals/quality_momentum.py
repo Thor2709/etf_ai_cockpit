@@ -91,7 +91,6 @@ def build_quality_momentum_frame(
         record["source_authority"] = str(row.get("source_authority", row.get("source", "unavailable"))).casefold()
         record["sector"] = sectors.get(instrument_id) or _text(row.get("sector")) or _text(row.get("sector_id"))
         execution_allowed = bool(row.get("execution_allowed", row.get("executable_authority", False)))
-        record["execution_allowed"] = execution_allowed
         assessment = assess_fundamental_row(row, today=signal_date)
         if row.get("__availability_missing"):
             record["reason"] = "unavailable_missing_official_availability_timestamp"
@@ -121,9 +120,8 @@ def build_quality_momentum_frame(
     valid = frame[frame["reason"] == "pending_sector_neutralisation"].copy()
     if not valid.empty:
         for field_name in QUALITY_FIELDS:
-            ranks = valid.groupby("sector", sort=True)[field_name].rank(method="average", pct=True)
-            if field_name == "leverage":
-                ranks = 1.0 - ranks
+            # Lower leverage is better; a descending rank keeps the same [1/n, 1] range as the other fields.
+            ranks = valid.groupby("sector", sort=True)[field_name].rank(method="average", pct=True, ascending=field_name != "leverage")
             valid[f"_{field_name}_rank"] = ranks
         valid["quality_score"] = valid[[f"_{field_name}_rank" for field_name in QUALITY_FIELDS]].mean(axis=1)
         valid["momentum_score"] = valid["momentum_raw"].rank(method="average", pct=True)

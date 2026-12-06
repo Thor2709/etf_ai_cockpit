@@ -86,9 +86,9 @@ def test_panel_sees_sec_receipt_features_only_when_available_and_never_a_late_qu
         feature_store = LocalFeatureStore(tmp_path)
         features = earnings_information_features(store, feature_store, "ZZA")
     assert features["pit_grade"].eq("observed").all()
-    decisions = {  # close of t, close of t+1, open after t+1, after the 10-Q, after only a late quarter existed
+    decisions = {  # close of t, close of t+1, NYSE open after t+1, after the 10-Q, after only a late quarter existed
         "close_t": "2022-04-29T15:30:00Z", "close_t1": "2022-05-02T15:30:00Z",
-        "open_after": "2022-05-03T07:00:00Z", "after_10q": "2022-05-06T15:30:00Z", "june": "2022-06-15T15:30:00Z",
+        "open_after": "2022-05-03T13:30:00Z", "after_10q": "2022-05-06T15:30:00Z", "june": "2022-06-15T15:30:00Z",
     }
     membership = pd.DataFrame([{
         "instrument_id": "ZZA", "snapshot_date": stamp[:10], "snapshot_complete": True, "valid_from": "2020-01-01",
@@ -117,7 +117,7 @@ def test_panel_sees_sec_receipt_features_only_when_available_and_never_a_late_qu
 
 
 def _late_entry_close(prices):
-    prices.loc[prices["date"].eq("2022-04-28"), "known_at"] = "2022-04-29T07:00:00Z"  # after the XETR close of 04-28
+    prices.loc[prices["date"].eq("2022-04-28"), "known_at"] = "2022-04-29T07:00:00Z"  # after the NYSE close of 04-28
     return prices
 
 

@@ -662,18 +662,9 @@ def _financial_scored_metrics(
         definition = definitions[metric_id]
         direction = _projection_member(raw, "direction")
         if direction in {"higher_is_better", "lower_is_better"} and direction != definition.metric_shape:
-            definition = MetricDefinition(
-                definition.metric_id,
-                definition.domain,
-                definition.subfamily,
-                definition.weight,
-                definition.comparison_scope,
-                definition.requirement_class,
-                direction,
-                rank_authority=definition.rank_authority,
-                band=definition.band,
-                subfamily_weight=definition.subfamily_weight,
-            )
+            # The registry shape is authoritative: a producer that disagrees is a contract error, not an override.
+            metric_evidence.update(decision_status="UNAVAILABLE", reason_code="REGISTRY_CONTRACT_MISMATCH")
+            continue
         metric = _make_scored_metric(
             metric_id,
             raw,

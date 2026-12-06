@@ -5,7 +5,6 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 import hashlib
-import itertools
 import json
 import math
 import random
@@ -724,27 +723,30 @@ def bootstrap_percentile_interval(
         raise PeerCohortError("bootstrap samples must be positive")
     if not 0.0 <= lower_quantile <= upper_quantile <= 1.0:
         raise PeerCohortError("bootstrap quantiles must satisfy 0 <= lower <= upper <= 1")
-    # Each draw is ``random.Random(seed).choices(range(count), weights=probabilities, k=count)``, all draws at once:
-    # numpy replays Python's MT19937 stream from the copied state, with the same bisect rule and the same arithmetic.
+    # The peers are the sampling units: each draw is ``random.Random(seed).choices(range(count), k=count)`` and its
+    # statistic is the weighted mid-rank of the drawn peers. Drawing by weight instead would repeat a dominant peer and
+    # hide that its Kish effective size is ~1. numpy replays Python's MT19937 stream, all draws at once.
     count = len(pairs)
     probabilities = [weight for _, weight in pairs]
-    cumulative = list(itertools.accumulate(probabilities))
-    total = cumulative[-1] + 0.0
-    if not math.isfinite(total):
-        raise ValueError("Total of weights must be finite")  # as random.choices
+    if not math.isfinite(sum(probabilities)):
+        raise ValueError("Total of weights must be finite")
     state = random.Random(seed).getstate()[1]
     stream = np.random.MT19937(0)
     stream.state = {"bit_generator": "MT19937", "state": {"key": np.array(state[:624], dtype=np.uint32), "pos": state[624]}}
     uniforms = np.random.Generator(stream).random(samples * count).reshape(samples, count)
-    indices = np.minimum(np.searchsorted(np.array(cumulative), uniforms * total, side="right"), count - 1)
+    indices = np.minimum(np.floor(uniforms * count).astype(np.int64), count - 1)
     sample_values = np.array([value for value, _ in pairs])[indices]
-    below = (sample_values < target).sum(axis=1).tolist()
-    tied = (sample_values == target).sum(axis=1).tolist()
+    if len(set(probabilities)) == 1:  # equal weights: the integer counts give the weighted mid-rank exactly
+        below = (sample_values < target).sum(axis=1).tolist()
+        tied = (sample_values == target).sum(axis=1).tolist()
+        ranks = [(low + 0.5 * tie) / count for low, tie in zip(below, tied)]
+    else:
+        ranks = [
+            weighted_empirical_cdf(row.tolist(), [probabilities[index] for index in picks], target)
+            for row, picks in zip(sample_values, indices.tolist())
+        ]
     n = effective_sample_size(probabilities)  # same shrinkage mass as the point estimate
-    draws = sorted(
-        (n * ((low + 0.5 * tie) / count) + shrinkage_strength * parent_percentile) / (n + shrinkage_strength)
-        for low, tie in zip(below, tied)
-    )  # the unit-weight mid-rank of each sample, then the shrinkage, in Python floats as before
+    draws = sorted((n * rank + shrinkage_strength * parent_percentile) / (n + shrinkage_strength) for rank in ranks)
     return draws[int(lower_quantile * (samples - 1))], draws[int(upper_quantile * (samples - 1))]
 
 

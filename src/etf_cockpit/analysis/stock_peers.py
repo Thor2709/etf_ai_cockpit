@@ -32,7 +32,7 @@ class PeerPick:
 
 
 def size_band(market_cap_eur_bn: float | None, edges: Sequence[float]) -> int | None:
-    if not is_finite_number(market_cap_eur_bn) or market_cap_eur_bn < 0:
+    if isinstance(market_cap_eur_bn, bool) or not is_finite_number(market_cap_eur_bn) or market_cap_eur_bn < 0:
         return None
     return sum(1 for edge in edges if market_cap_eur_bn >= edge)
 

@@ -286,7 +286,7 @@ def _financial_metric_facts(
 
     selected, reasons = compatible(("operating_expenses", "net_interest_income", "net_fee_income", "other_operating_income"))
     income = sum(float(item.get("value")) for item in selected[1:]) if len(selected) == 4 else None
-    emit("cost_income_ratio", None if reasons or income is None or income <= 0 else float(selected[0].get("value")) / income, selected, reasons + (("invalid_denominator",) if income is None or (income is not None and income <= 0) else ()), "operating_expenses / (net_interest_income + net_fee_income + other_operating_income)")
+    emit("cost_income_ratio", None if reasons or income is None or income <= 0 else abs(float(selected[0].get("value"))) / income, selected, reasons + (("invalid_denominator",) if income is None or (income is not None and income <= 0) else ()), "operating_expenses / (net_interest_income + net_fee_income + other_operating_income)")
 
     selected, reasons = compatible(("net_profit_attributable", "opening_equity", "closing_equity"), allow_opening=True)
     opening = candidates.get("opening_equity")

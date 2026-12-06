@@ -614,7 +614,7 @@ def _opportunity_slot_score(assessment: object, name: str) -> float | None:
             if str(_member(slot, "status", "")).upper() != "AVAILABLE":
                 return None
             value = _member(slot, "score")
-            return float(value) if isinstance(value, (int, float)) else None
+            return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
     return None
 
 
