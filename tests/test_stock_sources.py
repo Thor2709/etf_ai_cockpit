@@ -138,6 +138,33 @@ def test_edgar_withholds_conflicting_flows_before_differencing() -> None:
     assert src.parse_edgar_companyfacts(payload, CONFIG, source_ref="test") == rows
 
 
+def test_edgar_keeps_currency_changes_and_withholds_parallel_units() -> None:
+    payload = _companyfacts()
+    gaap = payload["facts"]["us-gaap"]
+    revenues = gaap["Revenues"]["units"]
+    equity = gaap["StockholdersEquity"]["units"]
+    revenues["EUR"] = [revenues["USD"].pop(0), dict(revenues["USD"][2])]
+    equity["EUR"] = [dict(equity["USD"][1])]
+    rows = src.parse_edgar_companyfacts(payload, CONFIG, source_ref="test")
+    by_key = {(row["period_end"], row["period_type"]): row for row in rows}
+
+    first = by_key[("2025-03-31", "Q")]
+    assert (first["revenue"], first["revenue_currency"]) == (100.0, "EUR")
+    second = by_key[("2025-06-30", "Q")]
+    assert second["revenue_currency"] == "currency_mismatch"
+    assert "revenue" not in second
+    fy = by_key[("2025-12-31", "FY")]
+    for field in ("revenue", "equity_parent"):
+        assert field not in fy
+        assert fy[f"{field}_currency"] == "currency_mismatch"
+        assert json.loads(fy["value_status"])[field] == "conflicted"
+    assert fy["cfo"] == 180.0
+
+    gaap["Revenues"]["units"] = dict(reversed(revenues.items()))
+    gaap["StockholdersEquity"]["units"] = dict(reversed(equity.items()))
+    assert src.parse_edgar_companyfacts(payload, CONFIG, source_ref="test") == rows
+
+
 def test_edgar_balance_items_sum_parts_and_attach_cover_page_shares() -> None:
     rows = src.parse_edgar_companyfacts(_companyfacts(), CONFIG, source_ref="test")
     fy = next(r for r in rows if r["period_end"] == "2025-12-31" and r["period_type"] == "FY")

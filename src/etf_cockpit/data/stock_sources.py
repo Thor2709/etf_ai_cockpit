@@ -14,7 +14,7 @@ import re
 import time
 import urllib.request
 from collections import defaultdict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -443,14 +443,12 @@ def fetch_fx_rates(base: str, quote: str, *, days: int = 20, ticker_factory: Cal
 # ---------------------------------------------------------------------------------------------
 
 
-def _unit_values(concept: Mapping[str, Any], *, shares: bool) -> tuple[str, list[dict[str, Any]]]:
-    units = concept.get("units", {}) or {}
-    if shares:
-        return "shares", list(units.get("shares", []))
-    for name, entries in units.items():
-        if name != "shares" and "/" not in name and entries:
-            return name, list(entries)
-    return "", []
+def _unit_values(concept: Mapping[str, Any], *, shares: bool) -> Iterator[tuple[str, Mapping[str, Any]]]:
+    for unit, entries in (concept.get("units") or {}).items():
+        valid_unit = unit == "shares" if shares else re.fullmatch(r"[A-Z]{3}", unit) is not None
+        if valid_unit:
+            for entry in entries:
+                yield unit, entry
 
 
 def _valid_filed(value: Any) -> str | None:
@@ -533,7 +531,6 @@ def parse_edgar_companyfacts(payload: Mapping[str, Any], config: Mapping[str, An
     concepts = {**IDENTITY_SEC_CONCEPTS, **(config.get("sec_edgar_concepts", {}) or {})}
     gaap = (payload.get("facts", {}) or {}).get("us-gaap", {}) or {}
     dei = (payload.get("facts", {}) or {}).get("dei", {}) or {}
-    currency = ""
     # Exclude late comparative-only facts: retaining them would postpone every
     # original value on a row because the storage contract has one known_at.
     max_lag = int((config.get("sec_edgar_rules", {}) or {}).get("max_original_filing_lag_days", 120))
@@ -541,7 +538,7 @@ def parse_edgar_companyfacts(payload: Mapping[str, Any], config: Mapping[str, An
     # A filing's end comes from the existing concepts only, so a line-item or lease-inclusive debt tag never moves it.
     for concept_name in {name for key, names in concepts.items() if key not in LINE_ITEM_FIELDS for name in names} - _LEASE_DEBT_TAGS:
         for unit, facts in (gaap.get(concept_name, {}).get("units", {}) or {}).items():
-            if unit == "shares" or "/" in unit:
+            if not re.fullmatch(r"[A-Z]{3}", unit):
                 continue
             for fact in facts:
                 end, filed = _valid_filed(fact.get("end")), _valid_filed(fact.get("filed"))
@@ -557,24 +554,25 @@ def parse_edgar_companyfacts(payload: Mapping[str, Any], config: Mapping[str, An
     selected_flow_concepts: dict[tuple[str, str, str], str] = {}
     flow_cumulative: dict[str, dict[tuple[str, str], tuple[float | None, str, str]]] = defaultdict(dict)
     def collect_flow(name: str, concept_names: Sequence[str]) -> dict[tuple[str, str], tuple[float | None, str, str]]:
-        nonlocal currency
         merged: dict[tuple[str, str], tuple[float | None, str, str]] = {}
         for concept_name in concept_names:  # higher-priority concept wins per period
             concept = gaap.get(concept_name)
             if not concept:
                 continue
-            unit, entries = _unit_values(concept, shares=False)
             local: dict[tuple[str, str], tuple[float | None, str, str]] = {}
-            for entry in entries:
+            for unit, entry in _unit_values(concept, shares=False):
                 start, end, filed, value = entry.get("start"), entry.get("end"), _valid_filed(entry.get("filed")), _number(entry.get("val"))
                 if not (start and end and filed) or value is None or not original(end, filed, entry):
                     continue
                 key = (start, end)
                 if key not in local or filed < local[key][1]:
                     local[key] = (value, filed, unit)
-                elif filed == local[key][1] and value != local[key][0]:
-                    # A filing date alone cannot order conflicting accession evidence.
-                    local[key] = (None, filed, unit)
+                elif filed == local[key][1]:
+                    if unit != local[key][2]:
+                        local[key] = (None, filed, "currency_mismatch")
+                    elif value != local[key][0]:
+                        # A filing date alone cannot order conflicting accession evidence.
+                        local[key] = (None, filed, unit)
             for key, item in local.items():
                 # As originally reported: the earliest-filed concept wins a period; a later-filed
                 # lower-priority concept never suppresses it and the configured concept order
@@ -582,37 +580,34 @@ def parse_edgar_companyfacts(payload: Mapping[str, Any], config: Mapping[str, An
                 if key not in merged or item[1] < merged[key][1]:
                     merged[key] = item
                     selected_flow_concepts[(name, *key)] = concept_name
-            currency = currency or unit
         return merged
 
-    def collect_instant(concept_names: Sequence[str], *, shares: bool = False, source: Mapping[str, Any] | None = None) -> dict[str, tuple[float, str, str]]:
-        nonlocal currency
-        merged: dict[str, tuple[float, str, str]] = {}
+    def collect_instant(concept_names: Sequence[str], *, shares: bool = False, source: Mapping[str, Any] | None = None) -> dict[str, tuple[float | None, str, str]]:
+        merged: dict[str, tuple[float | None, str, str]] = {}
         facts = gaap if source is None else source
         for concept_name in concept_names:
             concept = facts.get(concept_name)
             if not concept:
                 continue
-            unit, entries = _unit_values(concept, shares=shares)
-            local: dict[str, tuple[float, str, str]] = {}
+            local: dict[str, tuple[float | None, str, str]] = {}
             ambiguous: set[str] = set()
-            for entry in entries:
+            for unit, entry in _unit_values(concept, shares=shares):
                 end, filed, value = entry.get("end"), _valid_filed(entry.get("filed")), _number(entry.get("val"))
                 if not (end and filed) or value is None or not original(end, filed, entry):
                     continue
                 if end not in local or filed < local[end][1]:
                     local[end] = (value, filed, unit)
                     ambiguous.discard(end)
-                elif filed == local[end][1] and value != local[end][0]:
-                    # same period, same filing, different values (e.g. several share classes):
-                    # insertion order must not decide, so the period is unavailable
-                    ambiguous.add(end)
+                elif filed == local[end][1]:
+                    if unit != local[end][2]:
+                        local[end] = (None, filed, "currency_mismatch")
+                    elif value != local[end][0]:
+                        # Same-unit conflicting share classes and other instant values stay unavailable.
+                        ambiguous.add(end)
             for end, item in local.items():
-                if end not in ambiguous:
+                if end not in ambiguous or item[2] == "currency_mismatch":
                     if end not in merged or item[1] < merged[end][1]:
                         merged[end] = item
-            if not shares:
-                currency = currency or unit
         return merged
 
     for name in FLOW_FIELDS:
@@ -656,7 +651,7 @@ def parse_edgar_companyfacts(payload: Mapping[str, Any], config: Mapping[str, An
                 "period_end": end,
                 "period_type": ptype,
                 "fiscal_year": int(end[:4]),
-                "currency": currency,
+                "currency": "",
                 "source": "sec_edgar",
                 "source_ref": source_ref,
                 # companyfacts holds only the us-gaap taxonomy and un-dimensioned (entity-wide) facts, so the
@@ -794,16 +789,25 @@ def parse_edgar_companyfacts(payload: Mapping[str, Any], config: Mapping[str, An
                         per_share_ambiguous.add(key)  # one filing, two values or units for the period: nothing is guessed
 
     for (end, ptype), entry in list(rows.items()):
-        def pick(series: Mapping[str, tuple[float, str, str]]) -> tuple[float, str, str] | None:
-            return series.get(end)
+        def pick(series: Mapping[str, tuple[float | None, str, str]], field: str) -> tuple[float, str, str] | None:
+            item = series.get(end)
+            if item is None:
+                return None
+            value, filed, unit = item
+            if value is None:
+                entry[f"{field}_currency"] = unit
+                entry["_filed"].append(filed)
+                statuses[(end, ptype)][field] = "conflicted"
+                return None
+            return value, filed, unit
 
         for name, series in (("equity_parent", equity), ("minority_interest", minority), ("total_assets", total_assets), ("total_liabilities", total_liabilities), ("shares_outstanding", shares), *line_items.items()):
-            item = pick(series)
+            item = pick(series, name)
             if item is not None:
                 entry[name] = item[0]
                 entry[f"{name}_currency"] = item[2]
                 entry["_filed"].append(item[1])
-        minority_item = pick(minority)
+        minority_item = pick(minority, "minority_interest")
         if minority_item is not None and minority_item[0] > 0:
             if "net_income_parent" in entry and entry.get("_income_concepts") == {"NetIncomeLoss"}:
                 # us-gaap NetIncomeLoss is "attributable to the parent" by definition (ProfitLoss is the consolidated
@@ -814,11 +818,13 @@ def parse_edgar_companyfacts(payload: Mapping[str, Any], config: Mapping[str, An
                 # balance makes it unsafe for parent-equity multiples.
                 entry.pop("net_income_parent", None)
                 entry.pop("net_income_parent_currency", None)
-        cash_item, sti_item = pick(cash), pick(sti)
+        cash_item, sti_item = pick(cash, "cash"), pick(sti, "cash_sti")
         if cash_item is not None:
             entry["cash"] = cash_item[0]
             entry["cash_currency"] = cash_item[2]
             entry["_filed"].append(cash_item[1])
+        if "cash" in statuses[(end, ptype)]:
+            statuses[(end, ptype)]["cash_sti"] = "conflicted"
         if cash_item is not None and sti_item is not None:
             if cash_item[2] == sti_item[2]:
                 entry["cash_sti"] = cash_item[0] + sti_item[0]
@@ -827,11 +833,12 @@ def parse_edgar_companyfacts(payload: Mapping[str, Any], config: Mapping[str, An
                 entry["cash_sti_currency"] = "currency_mismatch"
             entry["_filed"].extend([cash_item[1], sti_item[1]])
 
-        lease_found = [(name, pick(series)) for name, series in lease_parts.items()]
+        lease_found = [(name, pick(series, "lease_liabilities")) for name, series in lease_parts.items()]
         lease_found = [(name, item) for name, item in lease_found if item is not None]
         lease_currency: str | None = None
         lease_value = 0.0
-        if lease_found:
+        lease_conflict = "lease_liabilities" in statuses[(end, ptype)]
+        if lease_found and not lease_conflict:
             currencies = {item[2] for _, item in lease_found}
             if len(currencies) == 1:
                 lease_currency = next(iter(currencies))
@@ -842,7 +849,8 @@ def parse_edgar_companyfacts(payload: Mapping[str, Any], config: Mapping[str, An
                 entry["lease_liabilities_currency"] = "currency_mismatch"
             entry["_filed"].extend(item[1] for _, item in lease_found)
 
-        debt_item = min(((name, pick(series)) for name, series in debt_totals.items() if pick(series) is not None),
+        debt_item = min(((name, item) for name, series in debt_totals.items()
+                         if (item := pick(series, "ib_debt")) is not None),
                         key=lambda item: item[1][1], default=None)
         if debt_item is not None:
             debt_name, debt = debt_item
@@ -858,7 +866,7 @@ def parse_edgar_companyfacts(payload: Mapping[str, Any], config: Mapping[str, An
                 "LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities": long_term,
             }.get(debt_name, {"LongTermDebtNoncurrent"})
             extra_names = [name for name in debt_parts if name not in included_in_total]
-            extras = [(name, pick(debt_parts[name])) for name in extra_names]
+            extras = [(name, pick(debt_parts[name], "ib_debt")) for name in extra_names]
             extras = [(name, item) for name, item in extras if item is not None]
             debt_items = [debt, *(item for _, item in extras)]
             comprehensive = debt_name in ("DebtAndCapitalLeaseObligations", "LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities")
@@ -869,7 +877,10 @@ def parse_edgar_companyfacts(payload: Mapping[str, Any], config: Mapping[str, An
             if comprehensive and lease_currency == debt[2] and sum(item[0] for item in finance_leases) <= debt[0]:
                 debt_value -= sum(item[0] for item in finance_leases)
                 summed = summed or bool(finance_leases)
-            if len({item[2] for item in debt_items}) != 1 or (comprehensive and lease_found and lease_currency != debt[2]):
+            if comprehensive and lease_conflict:
+                statuses[(end, ptype)]["ib_debt"] = "conflicted"
+            if ("ib_debt" in statuses[(end, ptype)] or len({item[2] for item in debt_items}) != 1
+                    or (comprehensive and lease_found and lease_currency != debt[2])):
                 entry["ib_debt_currency"] = "currency_mismatch"
             else:
                 entry["ib_debt"] = debt_value
@@ -878,8 +889,11 @@ def parse_edgar_companyfacts(payload: Mapping[str, Any], config: Mapping[str, An
                     statuses[(end, ptype)]["ib_debt"] = "derived"  # a reported total plus optional parts: computed, not one reported fact
             entry["_filed"].extend([debt[1], *(item[1] for _, item in extras)])
         else:
-            parts = {name: item for name, series in debt_parts.items() if (item := pick(series)) is not None}
-            if parts:
+            parts = {name: item for name, series in debt_parts.items() if (item := pick(series, "ib_debt")) is not None}
+            if lease_conflict and parts.keys() & _DEBT_PART_FINANCE_LEASE.keys():
+                statuses[(end, ptype)]["ib_debt"] = "conflicted"
+                entry["ib_debt_currency"] = "currency_mismatch"
+            if parts and "ib_debt" not in statuses[(end, ptype)]:
                 leases = dict(lease_found)
                 inside = {name: leases[lease] for name in parts if (lease := _DEBT_PART_FINANCE_LEASE.get(name)) in leases}
                 # One currency across every reported part and lease before any comparison. A reported broader part
@@ -904,13 +918,12 @@ def parse_edgar_companyfacts(payload: Mapping[str, Any], config: Mapping[str, An
                 else:
                     entry["ib_debt_currency"] = "currency_mismatch"
                 entry["_filed"].extend(item[1] for item in parts.values())
-        reported_currencies = [
-            str(entry.get(f"{name}_currency"))
-            for name in FLOW_FIELDS + BALANCE_FIELDS
-            if name != "shares_outstanding" and name in entry and entry.get(f"{name}_currency") not in (None, "currency_mismatch")
-        ]
-        if reported_currencies:
-            entry["currency"] = max(reported_currencies, key=reported_currencies.count)
+        reported_currencies = {
+            entry[f"{name}_currency"] for name in FLOW_FIELDS + BALANCE_FIELDS
+            if name != "shares_outstanding" and name in entry
+        }
+        if len(reported_currencies) == 1:
+            entry["currency"] = next(iter(reported_currencies))
     output = []
     for key, entry in rows.items():
         entry.pop("_income_concepts", None)
@@ -935,8 +948,7 @@ def parse_edgar_companyfacts(payload: Mapping[str, Any], config: Mapping[str, An
     publications: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     cover_names = (config.get("sec_edgar_rules", {}) or {}).get("dei_shares", ["EntityCommonStockSharesOutstanding"])
     for name in cover_names:
-        _, facts = _unit_values(dei.get(name, {}), shares=True)
-        for fact in facts:
+        for _, fact in _unit_values(dei.get(name, {}), shares=True):
             end, filed, value = fact.get("end"), _valid_filed(fact.get("filed")), _number(fact.get("val"))
             if end and filed and value is not None and end <= filed:
                 publications[(end, filed)].append(fact)

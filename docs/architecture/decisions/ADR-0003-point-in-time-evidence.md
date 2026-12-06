@@ -29,7 +29,11 @@ labels unavailable at the first validation decision.
 For SEC companyfacts flows, agreeing duplicates for the same concept, period
 and earliest eligible filing date count once. Disagreement at that date
 withholds the flow and any cumulative difference that uses it. A later filing
-does not repair the original observation.
+does not repair the original observation. Monetary units are selected per
+concept and reporting interval from the earliest eligible filing. Competing
+currencies at that cutoff withhold the fact. A change in currency between
+intervals remains visible on the individual facts, and cumulative differences
+require matching currencies.
 
 ### Per-bar price stamps (amendment 2026-11-20)
 
