@@ -41,7 +41,9 @@ stamps stays unstamped and is unavailable to every stamped reader.
 Stock valuation also applies its next-midnight UTC day boundary. When price
 stamp columns are present, valuation requires each recorded cutoff to be reached.
 A missing stamp in a provided column leaves that row unavailable. Older inputs
-without stamp columns retain the existing date-only valuation rule.
+without stamp columns retain the existing date-only valuation rule. Shadow
+valuation uses later split ratios only to undo the provider's back-adjustment
+of an eligible close. Later closes stay outside the decision input.
 
 ### Reconstructed replay availability (amendment 2026-11-22, owner decision OD-1 = b)
 

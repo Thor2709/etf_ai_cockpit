@@ -206,7 +206,9 @@ def _shadow_rows(root: Path, prices: pd.DataFrame, *, reconstructed: bool = Fals
 
     from etf_cockpit.analysis import stock_metrics as sm
     from etf_cockpit.analysis.stock_evidence import build_stock_evidence
-    from etf_cockpit.analysis.stock_universe import as_traded_kernel_ready, as_traded_prefixes, market_inputs
+    from etf_cockpit.analysis.stock_universe import (
+        as_traded_kernel_ready, as_traded_prefixes, market_inputs, with_as_traded_factors,
+    )
     from etf_cockpit.data import stock_fundamentals as store
 
     frame = store.read_periods(root)
@@ -245,17 +247,19 @@ def _shadow_rows(root: Path, prices: pd.DataFrame, *, reconstructed: bool = Fals
         periods = store.periods_for(instrument, period_rows(instrument), chain)
         history = price_rows(instrument).sort_values("date") if price_rows is not None else traded
         versions = [(known, visible) for known in sorted({period.known_at for period in periods}) if (visible := sm.known_periods(periods, known))]
-        # stamps that never fall make each version's bars a prefix: one kernel call gives every version's as-traded closes
+        # The kernel reads only eligible price rows. The full split series reverses vendor back-adjustment.
         stamps = history["_known"] if not history.empty else None
         bars_all = history.drop(columns="_known") if stamps is not None else history
         prepared = None
         if stamps is not None and stamps.notna().all() and stamps.is_monotonic_increasing and as_traded_kernel_ready(bars_all):
             cuts = np.array([pd.Timestamp(known).tz_convert("UTC").tz_localize(None) for known, _ in versions], dtype="datetime64[ns]")
             ends = np.searchsorted(stamps.to_numpy(dtype="datetime64[ns]"), cuts, side="right")
-            prepared = as_traded_prefixes(bars_all, [(int(end), known) for end, (known, _) in zip(ends, versions)])
+            prepared = as_traded_prefixes(bars_all, [(len(bars_all), known) for known, _ in versions])
+        elif stamps is not None:
+            bars_all = with_as_traded_factors(bars_all)
         for index, (known, visible) in enumerate(versions):
             if prepared is None:
-                bars = history.loc[history["_known"] <= known].drop(columns="_known") if not history.empty else history
+                bars = bars_all.loc[stamps <= known] if stamps is not None else bars_all
             else:
                 bars = bars_all.iloc[: ends[index]]
             market = market_inputs(
