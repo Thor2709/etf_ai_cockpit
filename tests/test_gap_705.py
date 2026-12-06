@@ -56,6 +56,23 @@ def test_income_mix_uses_statement_income_lines_and_fails_closed() -> None:
     assert "invalid_denominator" in invalid["other_income_mix"].limitations
 
 
+@pytest.mark.parametrize(("dividends", "profit", "expected"), [
+    (10.0, 100.0, 0.9),
+    (50.0, 100.0, 0.5),
+    (0.0, 100.0, 1.0),
+    (150.0, 100.0, -0.5),
+    (10.0, -100.0, None),
+    (10.0, 0.0, None),
+])
+def test_payout_headroom_measures_earnings_left_after_distributions(dividends, profit, expected) -> None:
+    rows = [_row("dividends", dividends), _row("net_profit", profit)]
+    headroom = _by_metric(_financial_metric_facts(rows, CONTEXT, CUTOFF))["payout_headroom"]
+    if expected is None:
+        assert headroom.value is None and "invalid_denominator" in headroom.limitations
+    else:
+        assert headroom.value == pytest.approx(expected)
+
+
 def test_capital_headroom_derived_only_from_regulatory_cet1_requirement() -> None:
     rows = [
         _row("cet1_ratio", 0.183, unit="ratio", fact_category="pillar3"),

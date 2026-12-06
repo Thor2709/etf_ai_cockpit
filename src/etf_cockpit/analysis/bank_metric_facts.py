@@ -366,7 +366,19 @@ def _financial_metric_facts(
     selected, reasons = compatible(("loss_allowance", "stage_3_exposure"))
     emit("coverage_ratio", None if reasons or len(selected) != 2 or float(selected[1].get("value")) <= 0 else float(selected[0].get("value")) / float(selected[1].get("value")), selected, reasons + (("invalid_denominator",) if len(selected) != 2 or float(selected[1].get("value")) <= 0 else ()), "loss_allowance / stage_3_exposure")
     selected, reasons = compatible(("dividends", "net_profit"))
-    emit("payout_headroom", None if reasons or len(selected) != 2 or float(selected[1].get("value")) == 0 else float(selected[0].get("value")) / float(selected[1].get("value")), selected, reasons + (("invalid_denominator",) if len(selected) != 2 or float(selected[1].get("value")) == 0 else ()), "dividends / net_profit")
+    headroom = None
+    if not reasons:
+        dividends, profit = map(numeric, selected)
+        if profit is None or profit <= 0:
+            reasons = ("invalid_denominator",)
+        elif dividends is None or dividends < 0:
+            reasons = ("invalid_dividends",)
+        else:
+            headroom = 1.0 - dividends / profit
+            if not math.isfinite(headroom):
+                headroom = None
+                reasons = ("nonfinite_payout_headroom",)
+    emit("payout_headroom", headroom, selected, reasons, "1 - dividends / net_profit")
 
     for mix_metric, component in (("fee_income_mix", "net_fee_income"), ("other_income_mix", "other_operating_income")):
         selected, reasons = compatible((component, "net_interest_income", "net_fee_income", "other_operating_income"))
