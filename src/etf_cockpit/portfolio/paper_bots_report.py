@@ -513,8 +513,14 @@ def _uncertainty(strategy: pd.DataFrame | None, benchmark: pd.DataFrame | None, 
         first = pd.to_datetime(strategy["date"]).min().to_period("M")
         last = pd.to_datetime(strategy["date"]).max().to_period("M")
         months = [month for month in months if first < month < last]
+    result["months"] = len(months)
+    if (right.loc[months] <= -1.0).any():
+        result["reason"] = "Benchmark wealth is non-positive in a complete month. Relative returns are undefined."
+        return result
+    if (left.loc[months] <= -1.0).any():
+        result["reason"] = "Strategy wealth is non-positive in a complete month. The log interval is undefined."
+        return result
     paired = pd.Series([(1.0 + left[m]) / (1.0 + right[m]) - 1.0 for m in months], index=months, dtype=float)
-    result["months"] = len(paired)
     if len(paired) < max(2, minimum):
         result["reason"] = f"Only {len(paired)} complete calendar months; at least {max(2, minimum)} are needed."
         return result
