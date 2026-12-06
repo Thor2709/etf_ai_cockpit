@@ -32,6 +32,7 @@ from etf_cockpit.core.paths import CODE_CONFIG_DIR, CONFIG_DIR, ROOT
 from etf_cockpit.core.config import load_config
 from etf_cockpit.data.duckdb_store import SYNTHETIC_PRICE_SOURCES, load_prices
 from etf_cockpit.data.fx_data import EurRateBook, load_fx_rates, major_currency
+from etf_cockpit.data.import_pipeline import RECONSTRUCTED_PIT, _aware_utc, reconstructed_price_availability
 from etf_cockpit.data.replay_membership import ETF_UNIVERSE_CAVEAT, OBSERVED_TRADING_STATUS, ListingHistory, _timestamp
 from etf_cockpit.data.score_history_backfill import (
     STORE_PROVENANCES,
@@ -143,13 +144,14 @@ class ReadinessInputs:
     unavailable: dict[str, str] = field(default_factory=dict)
     manifest: dict[str, object] = field(default_factory=dict)
     index_coverage: pd.DataFrame | None = None
+    reconstructed_prices: bool = False
 
 
-def load_inputs(root: Path) -> ReadinessInputs:
+def load_inputs(root: Path, *, reconstructed_prices: bool = False) -> ReadinessInputs:
     """Read the existing stores under ``root`` through the existing loaders. Nothing is created or written."""
 
     root = Path(root)
-    inputs = ReadinessInputs()
+    inputs = ReadinessInputs(reconstructed_prices=reconstructed_prices)
 
     def attempt(name: str, loader) -> Any:
         try:
@@ -286,15 +288,20 @@ def evaluate_readiness(
         "decision_dates": _decision_dates_check(days, context, start, end),
         "benchmark_sessions": _benchmark_sessions_check(context, start, end),
     }
-    return ReadinessReport(start.isoformat(), end.isoformat(), thresholds.policy_version, cadence, dates, interval)
+    caveats = CAVEATS
+    if inputs.reconstructed_prices:
+        caveats += ("Price coverage uses reconstructed historical availability.",)
+    return ReadinessReport(start.isoformat(), end.isoformat(), thresholds.policy_version, cadence, dates, interval, caveats)
 
 
-def paper_bot_readiness_failure(root: Path | None, start: date, end: date) -> str | None:
+def paper_bot_readiness_failure(
+    root: Path | None, start: date, end: date, *, reconstructed_prices: bool = False,
+) -> str | None:
     """Return the canonical readiness report when a paper-bot interval is blocked."""
 
     try:
         report = evaluate_readiness(
-            load_inputs(Path(root or ROOT)), start, end, load_thresholds()
+            load_inputs(Path(root or ROOT), reconstructed_prices=reconstructed_prices), start, end, load_thresholds()
         )
     except Exception as exc:
         return f"DATA READINESS {start.isoformat()}..{end.isoformat()} -> FAIL\n  gate unavailable: {type(exc).__name__}: {str(exc)[:160]}"
@@ -327,27 +334,11 @@ class _Context:
         self.prices = _clean_prices(inputs.prices)
         self.price_column = _price_column(self.prices)
         self.prices_usable = not self.prices.empty and self.price_column is not None
-        if self.prices_usable:
-            self.prices = self.prices.assign(__usable=_usable_prices(self.prices[self.price_column]))
-        self.usable = self.prices.loc[self.prices["__usable"]] if self.prices_usable else self.prices
         self.history = _by_day(inputs.history)
         self.eligibility = _by_day(inputs.eligibility)
-        self.price_dates: dict[str, np.ndarray] = {}
-        self.first_stored_price: dict[str, date] = {}
-        if {"etf_id", "date"}.issubset(inputs.prices.columns):
-            stamps = pd.to_datetime(inputs.prices["date"], errors="coerce")
-            self.first_stored_price = stamps.groupby(inputs.prices["etf_id"]).min().dropna().dt.date.to_dict()
-        # instrument -> (sorted unique dates, the currency quoted on each date or None on a conflict): currency is resolved as
-        # of each decision date.
-        self.currency_rows: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+        self.price_rows: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
         if self.prices_usable:
-            days = np.array(self.prices["date"].tolist(), dtype="datetime64[D]")
-            usable = self.prices["__usable"].to_numpy()
-            self.price_dates = {key: dates for key, (dates, _) in _by_instrument(self.usable["etf_id"], days[usable]).items()}
-            if "currency" in self.prices.columns:
-                quoted = self.prices["currency"].notna().to_numpy()
-                currency = self.prices.loc[quoted, "currency"].astype(str).str.strip()
-                self.currency_rows = _by_instrument(self.prices.loc[quoted, "etf_id"], days[quoted], currency)
+            self.price_rows = _price_rows(self.prices, self.price_column, inputs.reconstructed_prices)
         self.weighted: dict[str, tuple[str, ...]] = {}
         self.weight_error: str | None = None
         try:
@@ -356,14 +347,38 @@ class _Context:
         except Exception as exc:  # the score policy must be readable; never assume which families carry weight
             self.weight_error = f"headline weights unavailable ({type(exc).__name__})"
 
-    def currency_at(self, key: str, day: date) -> str | None:
-        """The quote currency on the latest row dated on or before ``day``; rows after ``day`` are never used, a conflict is unknown."""
+    def price_cutoff(self, day: date) -> np.datetime64:
+        close = np.datetime64(day, "ns") + np.timedelta64(86399, "s")
+        run = self.history.get(day.isoformat())
+        if self.inputs.reconstructed_prices or run is None or "provenance" not in run:
+            return close
+        forward = run["provenance"].fillna("").eq("forward_nightly")
+        if not forward.any():
+            return close
+        if forward.all() and "created_at" in run:
+            stamps = _aware_utc(run["created_at"]).unique()
+            if len(stamps) == 1 and pd.notna(stamps[0]) and stamps[0].to_datetime64() >= close:
+                return stamps[0].to_datetime64()
+        return np.datetime64("NaT", "ns")
 
-        entry = self.currency_rows.get(key)
-        if entry is None:
+    def visible_prices(self, key: str, day: date, cutoff: np.datetime64) -> tuple[np.ndarray, np.ndarray]:
+        days, known, currencies = self.price_rows.get(key, _NO_PRICE_ROWS)
+        end = days.searchsorted(np.datetime64(day, "D"), side="right")
+        visible = known[:end] <= cutoff
+        return days[:end][visible], currencies[:end][visible]
+
+    def currency_at(self, key: str, day: date, cutoff: np.datetime64) -> str | None:
+        days, currencies = self.visible_prices(key, day, cutoff)
+        quoted = currencies != ""
+        if not quoted.any():
             return None
-        position = int(np.searchsorted(entry[0], np.datetime64(day, "D"), side="right"))
-        return entry[1][position - 1] if position else None
+        last_day = days[quoted][-1]
+        latest = set(currencies[(days == last_day) & quoted])
+        return next(iter(latest)) if len(latest) == 1 else None
+
+    def benchmark_priced(self, day: date) -> bool:
+        days, _ = self.visible_prices(CALENDAR_INSTRUMENT_ID, day, self.price_cutoff(day))
+        return bool(len(days) and days[-1] == np.datetime64(day, "D"))
 
     def schedule(self, start: date, end: date) -> list[date]:
         """Expected sessions in ``[start, end]``, independent of benchmark rows: a date quoted by a strict majority of the
@@ -393,22 +408,32 @@ def _clean_prices(prices: pd.DataFrame) -> pd.DataFrame:
     return frame.reset_index(drop=True)
 
 
-def _by_instrument(ids: pd.Series, days: np.ndarray, values: pd.Series | None = None) -> dict[str, tuple[np.ndarray, np.ndarray]]:
-    """Per instrument, in first-appearance order (as ``groupby(sort=False)``): its sorted unique ``days`` (datetime64[D]) and,
-    from ``values``, the one value on each day (``None`` where a day holds several). A blank value counts for that order only."""
+_NO_PRICE_ROWS = (np.array([], dtype="datetime64[D]"), np.array([], dtype="datetime64[ns]"), np.array([], dtype=object))
 
-    codes, names = pd.factorize(ids)
-    keyed, labels = pd.factorize(values) if values is not None else (np.zeros(len(codes), dtype=np.intp), pd.Index([None]))
-    cells = pd.DataFrame({"code": codes, "day": days.view("int64"), "value": keyed})
-    if values is not None:
-        cells = cells.loc[values.ne("").to_numpy()]
-    cells = cells.drop_duplicates()
-    cells = cells.assign(value=np.where(cells.duplicated(["code", "day"], keep=False), -1, cells["value"]))  # -1: a conflict
-    cells = cells.drop_duplicates(["code", "day"]).sort_values(["code", "day"])
-    found = np.append(labels.to_numpy(dtype=object), None)[cells["value"].to_numpy()]
-    dated = cells["day"].to_numpy().view("datetime64[D]")
-    bounds = np.searchsorted(cells["code"].to_numpy(), np.arange(len(names) + 1))
-    return {str(name): (dated[lo:hi], found[lo:hi]) for name, lo, hi in zip(names, bounds[:-1], bounds[1:])}
+
+def _price_rows(prices: pd.DataFrame, price_column: str, reconstructed: bool) -> dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    stamps = ["known_at", "available_at"]
+    if reconstructed:
+        prices = reconstructed_price_availability(prices.reindex(columns=prices.columns.union(stamps, sort=False)))
+    elif not set(stamps).issubset(prices.columns):
+        return {}
+    elif "pit_basis" in prices:
+        prices = prices.loc[~prices["pit_basis"].eq(RECONSTRUCTED_PIT).fillna(False)]
+
+    known, available = (_aware_utc(prices[name]) for name in stamps)
+    valid = known.notna() & available.notna() & _usable_prices(prices[price_column])
+    if not valid.any():
+        return {}
+    currency = prices.get("currency", pd.Series("", index=prices.index)).fillna("").astype(str).str.strip()
+    evidence = prices.loc[valid, ["etf_id", "date"]].assign(
+        __seen=known.where(known.ge(available), available).loc[valid],
+        __currency=currency.loc[valid],
+    ).sort_values("date")
+    return {
+        key: (np.array(rows["date"].tolist(), dtype="datetime64[D]"),
+              rows["__seen"].to_numpy(dtype="datetime64[ns]"), rows["__currency"].to_numpy())
+        for key, rows in evidence.groupby("etf_id", sort=False)
+    }
 
 
 def _price_column(prices: pd.DataFrame) -> str | None:
@@ -550,13 +575,13 @@ def _index_coverage_check(day: date, context: _Context) -> CheckResult:
         return _fail(f"unavailable: no visible census for {', '.join(missing)} on {day}")
     members = len(active)
     covered = unbound = no_price = identity_unavailable = 0
-    first_prices = context.first_stored_price
+    price_cutoff = context.price_cutoff(day)
     for row, identity in active:
         if row["binding_status"] != "bound":
             unbound += 1
         elif pd.isna(row["instrument_id"]) or identity is None or identity > cutoff:
             identity_unavailable += 1
-        elif row["instrument_id"] not in first_prices or first_prices[row["instrument_id"]] > day:
+        elif not len(context.visible_prices(row["instrument_id"], day, price_cutoff)[0]):
             no_price += 1
         else:
             covered += 1
@@ -664,10 +689,10 @@ def _price_check(day: date, admitted: list[str], context: _Context, cap: int) ->
     target = np.datetime64(day, "D")
     stale = context.thresholds.max_stale_business_days
     lacking: list[str] = []
+    cutoff = context.price_cutoff(day)
     for key in admitted:
-        series = context.price_dates.get(key)
-        position = 0 if series is None else int(np.searchsorted(series, target, side="right"))  # rows dated after the day are never used
-        if position == 0 or int(np.busday_count(series[position - 1], target)) > stale:
+        days, _ = context.visible_prices(key, day, cutoff)
+        if not len(days) or int(np.busday_count(days[-1], target)) > stale:
             lacking.append(key)
     share = 1.0 - len(lacking) / len(admitted)
     detail = f"{len(admitted) - len(lacking)}/{len(admitted)} admitted instruments priced ({share:.1%}, need {context.thresholds.min_price_coverage_share:.0%})"
@@ -677,8 +702,9 @@ def _price_check(day: date, admitted: list[str], context: _Context, cap: int) ->
 def _fx_check(day: date, admitted: list[str], context: _Context, cap: int) -> CheckResult:
     foreign: dict[str, list[str]] = {}
     unknown: list[str] = []
+    cutoff = context.price_cutoff(day)
     for key in admitted:
-        currency = context.currency_at(key, day)
+        currency = context.currency_at(key, day, cutoff)
         major = major_currency(currency) if currency else None
         if major is None:
             unknown.append(key)
@@ -732,8 +758,7 @@ def _decision_dates_check(days: list[date], context: _Context, start: date, end:
         return _fail(reason)
     if not context.prices_usable:
         return _fail(context.reason("prices", "unavailable: no stored prices"))
-    benchmark = set(context.usable.loc[context.usable["etf_id"].eq(CALENDAR_INSTRUMENT_ID), "date"])
-    missing = [day.isoformat() for day in days if day not in benchmark]
+    missing = [day.isoformat() for day in days if not context.benchmark_priced(day)]
     if missing:
         return _fail(f"{len(missing)} scheduled decision dates have no usable {CALENDAR_INSTRUMENT_ID} price (e.g. {', '.join(missing[:3])})")
     return CheckResult(True, f"{len(days)} decision dates")
@@ -743,8 +768,7 @@ def _benchmark_sessions_check(context: _Context, start: date, end: date) -> Chec
     if not context.prices_usable:
         return _fail(context.reason("prices", "unavailable: no stored prices"))
     sessions = set(context.schedule(start, end))
-    window = context.usable.loc[(context.usable["date"] >= start) & (context.usable["date"] <= end)]
-    benchmark = set(window.loc[window["etf_id"].eq(CALENDAR_INSTRUMENT_ID), "date"]) & sessions
+    benchmark = {day for day in sessions if context.benchmark_priced(day)}
     if not sessions:
         return _fail("unavailable: no price session in the interval")
     share = len(benchmark) / len(sessions)
