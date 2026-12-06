@@ -324,6 +324,11 @@ manual review; UI/model/LLM output cannot bypass it. **Audit:** gate reasons,
 policy checksums, proposal state and literal `execution_allowed=false`. This
 flow is **PARTIALLY IMPLEMENTED** and has no broker-write authority.
 
+The local canary stays disabled after emergency shutdown, including when replay
+finds an older rollback. An explicit operator re-enable records which shutdown
+it clears and resumes the paper stage only. Any automatic paper promotion
+requires a separate decision through the existing promotion gates.
+
 ## 8. Core data and behavioural contracts
 
 Entity, fund, share-class, security and listing identity are separate concepts
