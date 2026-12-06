@@ -12,7 +12,7 @@ explicit ``known_at`` is no later than that cutoff.
 from __future__ import annotations
 
 from bisect import bisect_right
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -261,6 +261,9 @@ class _FactorPrices:
         return np.log(frame).dropna(axis=1, how="all")
 
 
+PriceMultiplier = Callable[[object, date, pd.Timestamp], float | None]
+
+
 class ReplayInputs:
     """Membership, price and cost frames shared by the replays and factor fits of one report (its window threads too).
 
@@ -271,10 +274,12 @@ class ReplayInputs:
     """
 
     def __init__(
-        self, memberships: pd.DataFrame, prices: pd.DataFrame, costs: pd.DataFrame, *, licensed_intervals: bool = False
+        self, memberships: pd.DataFrame, prices: pd.DataFrame, costs: pd.DataFrame, *,
+        licensed_intervals: bool = False, price_multiplier: PriceMultiplier | None = None,
     ) -> None:
         self.memberships, self.prices, self.costs = memberships, prices, costs
         self.licensed_intervals = licensed_intervals
+        self.price_multiplier = price_multiplier
         self._snapshots: tuple[pd.DataFrame, dict[object, np.ndarray]] | None = None
         self._price_stamps: tuple[pd.Series, pd.Series] | None = None
         self._sessions: list[date] | None = None
@@ -352,7 +357,10 @@ class ReplayInputs:
                 rows = self.prices.iloc[positions].assign(
                     _known_at=known.iloc[positions].to_numpy(), _date=dates.iloc[positions].to_numpy()
                 )
-                results = _forward_returns(rows, [wanted[key] for key in keys], [target for _, target in keys])
+                results = _forward_returns(
+                    rows, [wanted[key] for key in keys], [target for _, target in keys],
+                    price_multiplier=self.price_multiplier,
+                )
                 self._forward.update(((instrument, text, target), result) for (text, target), result in zip(keys, results))
             # only the requested keys: other window threads add to the shared cache meanwhile
             return {(instrument, text, target): self._forward[(instrument, text, target)]
@@ -1382,8 +1390,19 @@ def _forward_return(
     return _forward_returns(frame, [cutoff], [target_session], outcome_known_by=outcome_known_by)[0]
 
 
+def _price_in_return_currency(
+    price: float, currency: object, day: date, cutoff: pd.Timestamp, multiplier: PriceMultiplier | None,
+) -> float | None:
+    if multiplier is None:
+        return price
+    rate = multiplier(currency, day, cutoff)
+    value = price * rate if rate is not None else math.nan
+    return value if math.isfinite(value) and (value > 0 or price == 0) else None
+
+
 def _forward_return_with_revisions(
     frame: pd.DataFrame, cutoff: pd.Timestamp, target_session: date | None, outcome_known_by: pd.Timestamp | None,
+    price_multiplier: PriceMultiplier | None,
 ) -> tuple[float | None, str]:
     """Resolve dated price revisions after selecting the eligible evidence."""
     frame = frame.assign(_close=pd.to_numeric(frame["adjusted_close"], errors="coerce"))
@@ -1394,19 +1413,22 @@ def _forward_return_with_revisions(
     if entry_rows.empty:
         return None, "entry_price_unavailable_at_decision_time"
     entry_date = entry_rows["_date"].max()
-    entry_candidates = _latest_price_rows(entry_rows.loc[entry_rows["_date"].eq(entry_date)])
+    entry_columns = tuple(column for column in ("_close", "currency") if column in frame)
+    entry_candidates = _latest_price_rows(entry_rows.loc[entry_rows["_date"].eq(entry_date)], entry_columns)
     if entry_candidates is None:
         return None, "entry_price_ambiguous"
     entry_value = entry_candidates.iloc[0]["_close"]
     if not _finite(entry_value) or float(entry_value) <= 0:
         return None, "entry_price_unavailable_at_decision_time"
-    entry = float(entry_value)
+    entry = _price_in_return_currency(float(entry_value), entry_candidates.iloc[0].get("currency"), entry_date, cutoff, price_multiplier)
+    if entry is None:
+        return None, "entry_fx_unavailable"
     if target_session is None:
         return None, "forward_price_window_not_matured"
     future = frame.loc[frame["_date"].map(lambda value: cutoff.date() < value <= target_session)]
     if outcome_known_by is not None:
         future = future.loc[future["_known"].le(outcome_known_by)]
-    outcome_columns = tuple(column for column in ("_close", "delisted", "delisting_return") if column in future)
+    outcome_columns = tuple(column for column in ("_close", "delisted", "delisting_return", "currency") if column in future)
     known_outcomes = _latest_price_rows(future, outcome_columns)
     if known_outcomes is None:
         return None, "forward_price_evidence_ambiguous"
@@ -1417,11 +1439,46 @@ def _forward_return_with_revisions(
         delisted = future.iloc[0:0]
     if not delisted.empty:
         terminal = delisted.loc[delisted["_date"].eq(delisted["_date"].min())].iloc[-1]
-        return _delisting_outcome(terminal.get("delisting_return"), terminal["_close"], entry)
+        return _terminal_return(
+            terminal.get("delisting_return"), terminal["_close"], terminal.get("currency"), terminal["_date"], entry,
+            outcome_known_by, price_multiplier,
+        )
     target = future.loc[future["_date"].eq(target_session)]
     if len(target) != 1 or not _finite(target.iloc[0]["_close"]) or float(target.iloc[0]["_close"]) <= 0:
         return None, "target_price_unavailable"
-    return float(target.iloc[0]["_close"]) / entry - 1.0, "available"
+    return _target_return(float(target.iloc[0]["_close"]), target.iloc[0].get("currency"), target_session, entry,
+                          outcome_known_by, price_multiplier)
+
+
+def _outcome_fx_cutoff(day: date, cutoff: pd.Timestamp | None) -> pd.Timestamp:
+    close = _session_end(day)
+    assert close is not None  # selected price sessions have valid dates
+    return close if cutoff is None else min(close, cutoff)
+
+
+def _target_return(
+    price: float, currency: object, day: date, entry: float, outcome_known_by: pd.Timestamp | None,
+    multiplier: PriceMultiplier | None,
+) -> tuple[float | None, str]:
+    value = price if multiplier is None else _price_in_return_currency(
+        price, currency, day, _outcome_fx_cutoff(day, outcome_known_by), multiplier,
+    )
+    return (None, "target_fx_unavailable") if value is None else (value / entry - 1.0, "available")
+
+
+def _terminal_return(
+    reported: object, price: object, currency: object, day: date, entry: float, outcome_known_by: pd.Timestamp | None,
+    multiplier: PriceMultiplier | None,
+) -> tuple[float | None, str]:
+    if multiplier is not None:
+        if pd.notna(reported):
+            if reported != -1 and str(currency).strip().upper() != "EUR":
+                return None, "delisting_return_currency_basis_unverified"
+        elif _finite(price) and float(price) > 0:
+            price = _price_in_return_currency(float(price), currency, day, _outcome_fx_cutoff(day, outcome_known_by), multiplier)
+            if price is None:
+                return None, "delisting_fx_unavailable"
+    return _delisting_outcome(reported, price, entry)
 
 
 def _delisting_outcome(reported_return: object, terminal_price: object, entry: float) -> tuple[float | None, str]:
@@ -1438,7 +1495,7 @@ def _delisting_outcome(reported_return: object, terminal_price: object, entry: f
 
 def _forward_returns(
     frame: pd.DataFrame, cutoffs: Sequence[pd.Timestamp], targets: Sequence[date | None],
-    *, outcome_known_by: pd.Timestamp | None = None,
+    *, outcome_known_by: pd.Timestamp | None = None, price_multiplier: PriceMultiplier | None = None,
 ) -> list[tuple[float | None, str]]:
     """Resolve stamped forward returns for one instrument, batching the unique-session case."""
     dates = frame["_date"] if "_date" in frame else frame["date"].map(_date_value)
@@ -1451,7 +1508,7 @@ def _forward_returns(
     if outcome_known_by is not None or dates.duplicated().any():
         evidence = frame.assign(_date=dates.to_numpy(), _known=pd.to_datetime(known, utc=True))
         return [
-            _forward_return_with_revisions(evidence, cutoff, target, outcome_known_by)
+            _forward_return_with_revisions(evidence, cutoff, target, outcome_known_by, price_multiplier)
             for cutoff, target in zip(cutoffs, targets, strict=True)
         ]
     days = pd.to_datetime(dates).to_numpy(dtype="datetime64[D]").view(np.int64)
@@ -1460,6 +1517,7 @@ def _forward_returns(
     close = pd.to_numeric(frame["adjusted_close"], errors="coerce").to_numpy(dtype=float, na_value=np.nan)[order]
     flagged = np.flatnonzero(frame["delisted"].map(_true_flag).to_numpy(dtype=bool)[order]) if "delisted" in frame else np.empty(0, np.int64)
     reported = frame["delisting_return"].to_numpy(dtype=object)[order] if "delisting_return" in frame else None
+    currencies = frame["currency"].to_numpy(dtype=object)[order] if "currency" in frame else None
 
     cut_days = np.array([cutoff.date() for cutoff in cutoffs], dtype="datetime64[D]").view(np.int64)
     cut_stamps = np.array([cutoff.value for cutoff in cutoffs], dtype=np.int64)
@@ -1476,6 +1534,14 @@ def _forward_returns(
             results.append((None, "forward_price_window_not_matured"))
             continue
         entry = float(close[entry_row])
+        if price_multiplier is not None:
+            entry = _price_in_return_currency(
+                entry, None if currencies is None else currencies[entry_row],
+                pd.Timestamp(int(days[entry_row]), unit="D").date(), cutoffs[position], price_multiplier,
+            )
+        if entry is None:
+            results.append((None, "entry_fx_unavailable"))
+            continue
         target_day = np.datetime64(target, "D").astype(np.int64)
         start = future_starts[position]
         low = max(int(np.searchsorted(days, target_day, "left")), start)
@@ -1484,11 +1550,16 @@ def _forward_returns(
         if first < len(flagged) and flagged[first] < end:  # delisted inside the window
             terminal_day = days[flagged[first]]
             terminal = flagged[np.searchsorted(days[flagged], terminal_day, "right") - 1]
-            results.append(_delisting_outcome(None if reported is None else reported[terminal], float(close[terminal]), entry))
+            results.append(_terminal_return(
+                None if reported is None else reported[terminal], float(close[terminal]), None if currencies is None else currencies[terminal],
+                pd.Timestamp(int(terminal_day), unit="D").date(), entry, None, price_multiplier,
+            ))
         elif end - low != 1 or not (np.isfinite(close[low]) and close[low] > 0):
             results.append((None, "target_price_unavailable"))
         else:
-            results.append((float(close[low]) / entry - 1.0, "available"))
+            results.append(_target_return(
+                float(close[low]), None if currencies is None else currencies[low], target, entry, None, price_multiplier,
+            ))
     return results
 
 
@@ -2192,6 +2263,8 @@ def forward_comparator_frame(
     instrument_id: str,
     decision_times: Sequence[datetime | date | str],
     holding_period_sessions: int,
+    *,
+    price_multiplier: PriceMultiplier | None = None,
 ) -> pd.DataFrame:
     """Forward holding-period returns of one stored instrument (benchmark comparator)."""
 
@@ -2206,7 +2279,8 @@ def forward_comparator_frame(
             targets.append(sessions[position] if position < len(sessions) else None)
         own = prices["instrument_id"].astype(str).eq(str(instrument_id)).to_numpy()
         frame = with_price_stamps(prices.loc[own]).assign(_date=dates.to_numpy()[own])
-        for cutoff, (value, status) in zip(cutoffs, _forward_returns(frame, cutoffs, targets)):
+        returns = _forward_returns(frame, cutoffs, targets, price_multiplier=price_multiplier)
+        for cutoff, (value, status) in zip(cutoffs, returns):
             if value is not None and status.startswith("available"):
                 rows.append({"decision_date": cutoff.date().isoformat(), "net_return": float(value)})
     return pd.DataFrame(rows, columns=["decision_date", "net_return"])

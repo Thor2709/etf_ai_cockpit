@@ -24,7 +24,7 @@ import json
 import os
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Sequence
 
@@ -34,6 +34,7 @@ import pyarrow.parquet
 
 from etf_cockpit.analysis.decision.rank_validation import (
     LICENSED_INTERVALS,
+    PriceMultiplier,
     RankerSpec,
     ReplayInputs,
     attach_fundamental_evidence,
@@ -48,6 +49,7 @@ from etf_cockpit.analysis.decision.rank_validation import (
     window_decision_times,
 )
 from etf_cockpit.core.code_digest import code_digest
+from etf_cockpit.data.fx_data import EurRateBook, load_fx_rates, major_currency
 from etf_cockpit.data.import_pipeline import reconstructed_price_availability
 from etf_cockpit.data.provenance import sha256_dataframe
 from etf_cockpit.portfolio.benchmark_reference import (
@@ -59,6 +61,7 @@ from etf_cockpit.portfolio.benchmark_reference import (
 
 
 _PRICE_RELATIVE = Path("data") / "validated" / "prices" / "prices_daily.parquet"
+_FX_RELATIVE = Path("data") / "clean" / "fx.parquet"
 _DEFAULT_SCOPE = "listing:euronext_oslo:all"
 _VWCE_ID = "VWCE"  # the universe id (configs/universe.yaml)
 _VWCE_PROXY_RELATIVE = Path("data") / "reference" / f"{VWCE_PROXY_FILE}.parquet"
@@ -80,7 +83,7 @@ _PRICE_COLUMNS = frozenset({
     "close", "currency", "dividends", "stock_splits", "actions_evidenced", "as_traded_split_factor", "available_at",
 })
 # the columns the window replays read; the shadow and splice inputs are not kept through the replays
-_WINDOW_COLUMNS = ("instrument_id", "date", "known_at", "adjusted_close", "delisted", "delisting_return")
+_WINDOW_COLUMNS = ("instrument_id", "date", "known_at", "adjusted_close", "currency", "delisted", "delisting_return")
 
 
 def _read_table(path: Path | None, columns: frozenset[str] | None = None) -> pd.DataFrame:
@@ -293,6 +296,25 @@ def _shadow_rows(root: Path, prices: pd.DataFrame, *, reconstructed: bool = Fals
     return result
 
 
+def _eur_price_multiplier(fx: pd.DataFrame) -> PriceMultiplier:
+    @functools.lru_cache(maxsize=4)
+    def book(cutoff: pd.Timestamp) -> EurRateBook:
+        return EurRateBook(fx, known_by=cutoff)
+
+    @functools.cache
+    def rate(currency: str, day: date, cutoff: pd.Timestamp) -> float | None:
+        value = float(book(cutoff).series(currency, (day,)).rates.iloc[0])
+        return value if np.isfinite(value) and value > 0 else None
+
+    def multiplier(currency: object, day: date, cutoff: pd.Timestamp) -> float | None:
+        major = major_currency(currency)
+        if major == "EUR":
+            return 1.0
+        return rate(major, day, cutoff) if major else None
+
+    return multiplier
+
+
 def build_rank_validation_report(
     *,
     root: Path,
@@ -328,6 +350,8 @@ def build_rank_validation_report(
         "generated_for": "research_only",
         "policy_version": base_policy.version,
         "price_known_at_basis": "stored_known_at_column_required",
+        "forward_return_currency": "EUR",
+        "forward_return_basis": "close_to_close_research",
         "inputs": {
             "prices_rows": int(len(prices)), "costs_rows": int(len(costs)),
             "cash_rows": int(len(cash)), "fundamental_rows": int(len(fundamentals)),
@@ -389,8 +413,16 @@ def build_rank_validation_report(
             "proxy_source_id": VWCE_PROXY_SYMBOL,
         }
     prices = prices[[name for name in prices.columns if name in _WINDOW_COLUMNS]]
+    fx_path = resolved_root / _FX_RELATIVE
+    try:
+        fx = load_fx_rates(fx_path) if fx_path.is_file() else pd.DataFrame()
+    except (OSError, ValueError, pyarrow.ArrowException):
+        fx = pd.DataFrame()
+    price_multiplier = _eur_price_multiplier(fx)
     # one parse of memberships, prices and costs for every replay of every window; the windows only read it
-    inputs = ReplayInputs(memberships, prices, costs, licensed_intervals=licensed_intervals)
+    inputs = ReplayInputs(
+        memberships, prices, costs, licensed_intervals=licensed_intervals, price_multiplier=price_multiplier,
+    )
 
     def run_window(window_years: int) -> dict[str, object]:
         coverage = window_coverage(prices, window_years)
@@ -407,7 +439,9 @@ def build_rank_validation_report(
         )
         evidence, skipped = price_momentum_risk_evidence(prices, times)
         benchmark = (
-            forward_comparator_frame(prices, benchmark_id, times, base_policy.holding_period_sessions)
+            forward_comparator_frame(
+                prices, benchmark_id, times, base_policy.holding_period_sessions, price_multiplier=price_multiplier,
+            )
             if benchmark_id else pd.DataFrame()
         )
         window: dict[str, object] = {
@@ -419,7 +453,8 @@ def build_rank_validation_report(
         if spliced is not None:  # only dates before the splice use the spliced series: their entry row is a proxy row
             splice = VWCE_SPLICE_DATE.isoformat()
             proxied = forward_comparator_frame(
-                spliced, benchmark_id, [text for text in times if text[:10] < splice], base_policy.holding_period_sessions
+                spliced, benchmark_id, [text for text in times if text[:10] < splice], base_policy.holding_period_sessions,
+                price_multiplier=price_multiplier,
             )
             parts = [frame for frame in (proxied, benchmark.loc[benchmark["decision_date"].ge(splice)]) if not frame.empty]
             benchmark = pd.concat(parts, ignore_index=True) if parts else proxied

@@ -109,6 +109,18 @@ SEC fact selection derives fourth-quarter values by subtraction only for
 concepts explicitly marked as additive flows. The fourth quarter of a
 weighted average is unavailable from annual and year-to-date subtraction.
 
+### Rank validation return currency
+
+Stored rank validation compares adjusted-close returns in EUR. It converts the
+selected entry and terminal bars with the canonical FX rate for each bar's
+session. Entry FX must be known by the decision and terminal FX by the terminal
+session close. Missing currencies or rates make the return unavailable.
+Reported foreign-currency delisting returns need a verified currency basis.
+An explicit total loss remains a total loss. This rule covers close-to-close
+research outcomes and their benchmark comparator. An executable comparison
+requires a recorded next-session opening price known by the fill time and
+matching entry and exit sessions and costs for both legs.
+
 ## Consequences
 
 As-of queries and replay require versioned evidence. ISSUE-0153 must resolve
