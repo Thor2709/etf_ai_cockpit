@@ -9,8 +9,8 @@ unless require_acceptance=True. Malformed joined evidence fails closed.
 The configured tag specs declare unit and instant/cumulative duration shape.
 Direct and cumulative durations must not compete for the same (tag,end,fp):
 ambiguous values/units/durations raise rather than winning by input order.
-Q4 needs a common fiscal start, FY and 9M, matching units and a quarter-sized
-remainder. No zero filling or multi-class shares aggregation is permitted.
+Q4 subtraction needs an explicitly additive flow, a common fiscal start,
+FY and 9M, matching units and a quarter-sized remainder. No zero filling or multi-class shares aggregation is permitted.
 """
 from __future__ import annotations
 
@@ -78,6 +78,7 @@ def select_facts(companyfacts: dict, as_of: str, *, specs: dict, submissions: di
     """Latest filed visible value per (namespace:tag, end, fp, start), plus optional Q4.
 
     ``specs`` maps ``namespace:tag`` to ``{unit, kind: instant|duration}``.
+    A duration tag can opt into Q4 subtraction through ``q4_additive: True``.
     Tags outside specs are deliberately out of scope, never guessed.
     By default any unprovable fact raises. With a ``skipped`` dict (explicit opt-in)
     each per-fact evidence problem instead drops that fact and is counted by reason
@@ -178,6 +179,8 @@ def select_facts(companyfacts: dict, as_of: str, *, specs: dict, submissions: di
         quarters = []
         for annual in selected:
             if annual["fp"] != "FY" or annual["start"] is None:
+                continue
+            if specs[annual["tag"]].get("q4_additive") is not True:
                 continue
             candidates = [row for row in selected if row["tag"] == annual["tag"] and row["fp"] == "Q3"
                           and row["start"] == annual["start"] and row["end"] < annual["end"]]
