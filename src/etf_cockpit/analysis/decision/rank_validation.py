@@ -1127,11 +1127,9 @@ def _rank_metrics(rows: pd.DataFrame, ranker: str, policy: RankValidationPolicy)
         top_mean = float(top["net_return"].mean())
         bottom_mean = float(bottom["net_return"].mean())
         ic = _spearman(valid["score"], valid["net_return"])
-        if not _finite(ic):
-            continue
         entry: dict[str, object] = {
             "decision_time": str(decision_time),
-            "rank_ic": float(ic),
+            "rank_ic": float(ic) if _finite(ic) else None,
             "top_net_return": top_mean,
             "bottom_net_return": bottom_mean,
             "top_minus_bottom": top_mean - bottom_mean,
@@ -1157,22 +1155,31 @@ def _rank_metrics(rows: pd.DataFrame, ranker: str, policy: RankValidationPolicy)
             quintile_paths.append(quintile)
     if not daily:
         return {"status": "unavailable", "reason": "no decision date has a complete cross-section"}
-    daily_frame = pd.DataFrame(daily)
-    ic_values = daily_frame["rank_ic"].astype(float).tolist()
-    spread_values = daily_frame["top_minus_bottom"].astype(float).tolist()
-    top_values = daily_frame["top_net_return"].astype(float).tolist()
-    bench_values = daily_frame["benchmark_net_return"].dropna().astype(float).tolist()
-    cash_values = daily_frame["cash_net_return"].dropna().astype(float).tolist()
+    daily_frame = pd.DataFrame(daily).astype({
+        "rank_ic": float, "benchmark_net_return": float, "cash_net_return": float,
+    })
+    ic_values = daily_frame["rank_ic"].dropna().tolist()
+    spread_values = daily_frame["top_minus_bottom"].tolist()
+    top_values = daily_frame["top_net_return"].tolist()
+    bench_values = daily_frame["benchmark_net_return"].dropna().tolist()
+    cash_values = daily_frame["cash_net_return"].dropna().tolist()
+    paired_benchmark = daily_frame["top_net_return"].sub(daily_frame["benchmark_net_return"]).dropna()
+    paired_cash = daily_frame["top_net_return"].sub(daily_frame["cash_net_return"]).dropna()
+    excess_benchmark = fmean(paired_benchmark) if len(paired_benchmark) else None
+    excess_cash = fmean(paired_cash) if len(paired_cash) else None
     sector_neutral = _neutral_metrics(sample, "sector", policy)
     size_neutral = _neutral_metrics(sample, "size_bucket", policy)
     turnovers = _turnover(sample, policy.top_n)
     decile_monotone = [all(left <= right + 1e-12 for left, right in zip(path, path[1:])) for path in decile_paths]
     quintile_monotone = [all(left <= right + 1e-12 for left, right in zip(path, path[1:])) for path in quintile_paths]
     return {
-        "status": "available" if len(daily) >= 2 else "insufficient_evidence",
+        "status": "available" if len(ic_values) >= 2 else "insufficient_evidence",
         "decision_count": len(daily),
+        "rank_ic_count": len(ic_values),
+        "benchmark_decision_count": len(paired_benchmark),
+        "cash_decision_count": len(paired_cash),
         "instrument_observation_count": len(score_values),
-        "rank_ic_mean": fmean(ic_values),
+        "rank_ic_mean": fmean(ic_values) if ic_values else None,
         "rank_ic_t": _t_stat(ic_values),
         # Smallest mean IC detectable at 80% power with the t haircut: (t + z_0.8) * sd / sqrt(T).
         "rank_ic_mde": (
@@ -1183,14 +1190,14 @@ def _rank_metrics(rows: pd.DataFrame, ranker: str, policy: RankValidationPolicy)
         "rank_ic_ci": _paired_block_bootstrap(
             np.asarray(ic_values, dtype=float), ValidationSpec(horizon=policy.holding_period_sessions), paired_with="zero"
         ),
-        "rank_ic_positive_fraction": sum(value > 0 for value in ic_values) / len(ic_values),
+        "rank_ic_positive_fraction": sum(value > 0 for value in ic_values) / len(ic_values) if ic_values else None,
         "top_net_return_mean": fmean(top_values),
         "bottom_net_return_mean": fmean(float(item["bottom_net_return"]) for item in daily),
         "net_return_mean": fmean(top_values),
         "benchmark_net_mean": fmean(bench_values) if bench_values else None,
         "cash_net_mean": fmean(cash_values) if cash_values else None,
-        "excess_vs_benchmark": fmean(top_values) - fmean(bench_values) if bench_values else None,
-        "excess_vs_cash": fmean(top_values) - fmean(cash_values) if cash_values else None,
+        "excess_vs_benchmark": excess_benchmark,
+        "excess_vs_cash": excess_cash,
         "top_minus_bottom_mean": fmean(spread_values),
         "top_minus_bottom_t": _t_stat(spread_values),
         # A long-short spread assumes free shorting; a long-only investor cannot earn it.
@@ -1198,8 +1205,8 @@ def _rank_metrics(rows: pd.DataFrame, ranker: str, policy: RankValidationPolicy)
         "investable_long_only": {
             "portfolio": "top_n_long_only",
             "top_net_return_mean": fmean(top_values),
-            "excess_vs_benchmark": fmean(top_values) - fmean(bench_values) if bench_values else None,
-            "excess_vs_cash": fmean(top_values) - fmean(cash_values) if cash_values else None,
+            "excess_vs_benchmark": excess_benchmark,
+            "excess_vs_cash": excess_cash,
             "short_leg_included": False,
             # True only when derived from the data above; None means the evidence is not established.
             "same_universe_dates_costs": True if all(comparators_verified) else None,
@@ -1763,7 +1770,7 @@ def _mean_column(frame: pd.DataFrame, column: str) -> float | None:
     if column not in frame.columns:
         return None
     values = [float(value) for value in frame[column] if _finite(value)]
-    return fmean(values) if values else None
+    return fmean(values) if values and len(values) == len(frame) else None
 
 
 def _bucket_means(frame: pd.DataFrame, buckets: int) -> list[float]:
@@ -2340,7 +2347,8 @@ def cutover_consumer_evidence(
 
 
 _REPORT_METRIC_KEYS = (
-    "status", "reason", "decision_count", "instrument_observation_count", "rank_ic_mean", "rank_ic_t",
+    "status", "reason", "decision_count", "rank_ic_count", "benchmark_decision_count", "cash_decision_count",
+    "instrument_observation_count", "rank_ic_mean", "rank_ic_t",
     "rank_ic_mde", "rank_ic_ci", "rank_ic_positive_fraction", "top_net_return_mean", "bottom_net_return_mean", "benchmark_net_mean",
     "cash_net_mean", "excess_vs_benchmark", "excess_vs_cash", "top_minus_bottom_mean", "top_minus_bottom_t",
     "top_minus_bottom_status", "investable_long_only",

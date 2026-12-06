@@ -414,6 +414,11 @@ in [`configs/feature_registry.yaml`](../../configs/feature_registry.yaml),
 [`configs/score_engine_v3.yaml`](../../configs/score_engine_v3.yaml),
 [canonical scoring](canonical-score-engine-v3.md), and executable tests.
 
+Rank validation keeps valid portfolio return periods when rank correlation
+is undefined. Rank correlation and each benchmark or cash comparison report
+their own sample counts. Excess returns use only periods with a comparator
+for every selected position.
+
 ## 10. Security, privacy and trust boundaries
 
 User state remains local unless the user explicitly exports it. Secrets belong
