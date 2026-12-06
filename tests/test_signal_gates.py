@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+from datetime import date
+
 import pandas as pd
+import pytest
 
 from etf_cockpit.core.config import load_config
 from etf_cockpit.core.types import DataQualityReport
+from etf_cockpit.portfolio.risk import projected_weight_allowed
 from etf_cockpit.signals.actions import preliminary_action
 from etf_cockpit.signals.gates import evaluate_risk_gates
 from etf_cockpit.signals.signal_pipeline import _cost_stress_metrics, _technical_expected_edge
@@ -95,3 +99,47 @@ def test_missing_forecast_distribution_keeps_deterministic_baseline_edge_input()
 
     assert fallback.iloc[0] == 0.175
     assert pd.isna(fallback.iloc[1])
+
+
+@pytest.mark.parametrize("bad_weight", [-0.1, float("nan"), float("-inf"), float("inf"), True, False, 1.5])
+def test_f08_projected_weight_allowed_fails_closed_on_invalid_weights(bad_weight: object) -> None:
+    config = load_config()
+    etf_id = config.universe.etfs[0].id
+    ok, reason = projected_weight_allowed(config, etf_id, bad_weight)  # type: ignore[arg-type]
+    assert ok is False
+    assert reason is not None
+
+
+def test_f09_signal_gates_reject_nan_disagreement_bool_edge_and_positive_drawdown() -> None:
+    config = load_config()
+    report = DataQualityReport(as_of_date=date(2026, 6, 26), issues=[])
+    base = {
+        "etf_id": "WORLD_CORE",
+        "trend_200": 1.0,
+        "drawdown_60d_max": -0.05,
+        "expected_edge_60d": 0.05,
+        "cost_bps": 10.0,
+        "current_weight": 0.05,
+    }
+
+    # NaN / -inf / negative / bool model disagreement must fail closed.
+    for bad_dis in (float("nan"), float("-inf"), -0.1, True):
+        blocked, _ = evaluate_risk_gates(
+            config, pd.Series(base), report, candidate_action="buy", projected_weight=0.10, cash_weight=0.20,
+            model_disagreement=bad_dis,  # type: ignore[arg-type]
+        )
+        assert any("model_disagreement" in code for code in blocked), f"escaped for {bad_dis!r}: {blocked}"
+
+    # Boolean expected_edge must not coerce True -> 1.0.
+    blocked_bool, _ = evaluate_risk_gates(
+        config, pd.Series({**base, "expected_edge_60d": True}), report,
+        candidate_action="buy", projected_weight=0.10, cash_weight=0.20,
+    )
+    assert "edge_inputs_unavailable" in blocked_bool
+
+    # Positive drawdown violates signed drawdown domain [-1, 0].
+    blocked_dd, _ = evaluate_risk_gates(
+        config, pd.Series({**base, "drawdown_60d_max": 0.10}), report,
+        candidate_action="buy", projected_weight=0.10, cash_weight=0.20,
+    )
+    assert any("drawdown" in code for code in blocked_dd)

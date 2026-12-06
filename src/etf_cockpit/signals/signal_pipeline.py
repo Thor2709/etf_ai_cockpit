@@ -475,7 +475,11 @@ def _attach_authority(
     cost_failure_codes = blocked_codes & {"edge_below_cost_threshold", "edge_inputs_unavailable"}
     portfolio_failure_codes = {
         code for code in blocked_codes
-        if code in {"portfolio_validation_block", "cash_minimum_breached", "portfolio_inputs_unavailable", "minimum_trade_size"}
+        if code in {
+            "portfolio_validation_block", "cash_minimum_breached", "portfolio_inputs_unavailable",
+            "portfolio_inputs_invalid", "projected_weight_invalid", "projected_weight_out_of_bounds",
+            "concentration_cap_invalid", "minimum_trade_size",
+        }
         or code.startswith("projected_weight_above_cap:")
     } | {issue.code for issue in etf_issues if issue.code in PORTFOLIO_ONLY_ISSUE_CODES}
     if not portfolio_inputs_available:

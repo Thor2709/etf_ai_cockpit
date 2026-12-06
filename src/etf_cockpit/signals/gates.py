@@ -4,7 +4,7 @@ import pandas as pd
 
 from etf_cockpit.core.config import AppConfig
 from etf_cockpit.core.types import DataQualityReport
-from etf_cockpit.core.values import finite_float_or_none as _finite_float
+from etf_cockpit.core.values import finite_non_bool_float_or_none as _finite_float
 from etf_cockpit.portfolio.risk import projected_weight_allowed
 
 # Data-quality warnings that describe the owner's portfolio (targets, holdings), not an instrument's research evidence.
@@ -59,6 +59,8 @@ def evaluate_risk_gates(
         drawdown = _finite_float(row.get("drawdown_60d_max"))
         if drawdown is None:
             blocked.append("expected_drawdown_unavailable")
+        elif drawdown > 0.0 or drawdown < -1.0:
+            blocked.append("expected_drawdown_invalid")
         elif drawdown < -config.risks.portfolio_limits.max_expected_drawdown_60d:
             blocked.append("expected_drawdown_gate")
 
@@ -72,19 +74,24 @@ def evaluate_risk_gates(
 
     if candidate_action in {"buy", "add"}:
         current_weight = _finite_float(row.get("current_weight"))
-        projected_weight = _finite_float(projected_weight)
-        cash_weight = _finite_float(cash_weight)
-        if current_weight is None or projected_weight is None or cash_weight is None:
+        projected_weight_val = _finite_float(projected_weight)
+        cash_weight_val = _finite_float(cash_weight)
+        if current_weight is None or projected_weight_val is None or cash_weight_val is None:
             blocked.append("portfolio_inputs_unavailable")
+        elif not (0.0 <= current_weight <= 1.0) or not (0.0 <= cash_weight_val <= 1.0):
+            blocked.append("portfolio_inputs_invalid")
         else:
-            ok, reason = projected_weight_allowed(config, etf_id, projected_weight)
+            ok, reason = projected_weight_allowed(config, etf_id, projected_weight_val)
             if not ok and reason:
                 blocked.append(reason)
-            projected_cash = cash_weight - max(0.0, projected_weight - current_weight)
+            projected_cash = cash_weight_val - max(0.0, projected_weight_val - current_weight)
             if projected_cash < config.risks.portfolio_limits.cash_min_weight:
                 blocked.append("cash_minimum_breached")
 
-    if model_disagreement > 0.80:
+    disagreement = _finite_float(model_disagreement)
+    if disagreement is None or disagreement < 0.0:
+        blocked.append("model_disagreement_invalid")
+    elif disagreement > 0.80:
         blocked.append("model_disagreement")
 
     return sorted(set(blocked)), sorted(set(warnings))
