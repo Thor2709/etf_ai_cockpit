@@ -23,7 +23,7 @@ from scripts.ingest_sp500 import ingest, main
 
 FIXTURES = Path(__file__).parent / "fixtures" / "univ1_sp500"
 SPECS = {
-    "us-gaap:Revenues": {"unit": "USD", "kind": "duration"},
+    "us-gaap:Revenues": {"unit": "USD", "kind": "duration", "q4_additive": True},
     "dei:EntityCommonStockSharesOutstanding": {"unit": "shares", "kind": "instant"},
 }
 
@@ -243,6 +243,19 @@ def test_q4_needs_both_legs_and_matching_start():
     payload = load("CIK9000000001.json")
     payload["facts"]["us-gaap"]["Revenues"]["units"]["USD"][0]["start"] = "2020-01-02"
     assert not any(row["fp"] == "Q4" for row in facts("2021-03-01T12:00:00Z", payload=payload))
+
+
+def test_q4_does_not_subtract_weighted_average_shares() -> None:
+    payload = load("CIK9000000001.json")
+    company = payload["facts"]["us-gaap"]
+    annual_and_ytd = company["Revenues"]["units"]["USD"]
+    company["WeightedAverageNumberOfDilutedSharesOutstanding"] = {
+        "units": {"shares": [{**row, "val": 100} for row in annual_and_ytd]},
+    }
+    tag = "us-gaap:WeightedAverageNumberOfDilutedSharesOutstanding"
+    rows = select_facts(payload, "2021-03-01T12:00:00Z", specs={tag: {"unit": "shares", "kind": "duration"}})
+    assert {row["fp"] for row in rows} >= {"Q3", "FY"}
+    assert not any(row["fp"] == "Q4" for row in rows)
 
 
 def test_unmapped_delisted_ticker_stays_unmapped_and_current_not_backdated():

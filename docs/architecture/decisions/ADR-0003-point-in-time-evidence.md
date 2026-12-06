@@ -85,6 +85,10 @@ adjusted values (returns are unchanged), and a vendor correction shows at its
 original session. The label keeps this visible, and promotion of a change still
 needs forward confirmation.
 
+SEC fact selection derives fourth-quarter values by subtraction only for
+concepts explicitly marked as additive flows. The fourth quarter of a
+weighted average is unavailable from annual and year-to-date subtraction.
+
 ## Consequences
 
 As-of queries and replay require versioned evidence. ISSUE-0153 must resolve
