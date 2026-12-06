@@ -137,6 +137,11 @@ No `availability_basis` column for prices: no price reader exists (it stays an F
 - Historical backfills must not write sessions that already have forward rows: they skip such sessions before the fingerprint check and keep the forward rows unchanged.
 
 **C5 Readiness and recorder binding.**
+- Price, currency and index-coverage evidence requires a usable bar dated
+  through the decision session with both `known_at` and `available_at` by
+  the cutoff. For a stored forward run the cutoff is its recorded completion
+  time. Historical readiness uses the session close. Historical paper replay
+  can apply the reconstructed price rule in ADR-0003 and labels that evidence.
 - Readiness counts scores in the 0–10 range and excludes booleans. Conflicting
   duplicate family metadata cannot count as complete. Trim whitespace around
   stored missing-component names before comparing them with weighted families.

@@ -8,7 +8,7 @@ import pytest
 from etf_cockpit.core.config import load_config
 from etf_cockpit.data.replay_membership import ListingHistory, OBSERVED_TRADING_STATUS
 from etf_cockpit.portfolio import paper_bots_readiness as gate
-from tests.test_fix_READY_20261023 import DAYS, END, START, _inputs, _thresholds
+from tests.test_fix_READY_20261023 import DAYS, END, START, _inputs, _stamped_prices, _thresholds
 
 
 def _coverage_inputs(covered=18):
@@ -30,7 +30,7 @@ def _coverage_inputs(covered=18):
          "currency": "EUR", "source": "yfinance"}
         for index in range(covered) for day in DAYS
     ])
-    inputs.prices = pd.concat([inputs.prices, extra], ignore_index=True)
+    inputs.prices = pd.concat([inputs.prices, _stamped_prices(extra)], ignore_index=True)
     return inputs
 
 
@@ -88,6 +88,14 @@ def test_coverage_half_open_membership_and_both_knowledge_gates():
     # Identity timestamps are inclusive at the decision close.
     rows.loc[3, "identity_known_at"] = f"{START}T23:59:59+00:00"
     assert _check(inputs).counts["covered"] == 15
+
+
+def test_index_coverage_cannot_count_price_acquired_after_the_census_date():
+    inputs = _coverage_inputs(20)
+    member = inputs.prices["etf_id"].eq("MEMBER5")
+    inputs.prices.loc[member, "known_at"] = f"{DAYS[1]}T00:00:00Z"
+    assert _check(inputs).counts["no_price"] == 1
+    assert _check(inputs, day=DAYS[1]).counts["no_price"] == 0
 
 
 def test_coverage_runs_even_without_scored_or_admitted_members():

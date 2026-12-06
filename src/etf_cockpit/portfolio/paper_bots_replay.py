@@ -84,7 +84,7 @@ def run_historical_replay(
         readiness_start = min(readiness_days) if readiness_days else cutoff.date()
         readiness_end = max(readiness_days) if readiness_days else cutoff.date()
         readiness_failure = data_readiness.paper_bot_readiness_failure(
-            project_root, readiness_start, readiness_end
+            project_root, readiness_start, readiness_end, reconstructed_prices=True,
         )
         if readiness_failure is not None:
             return execution.ExecutionRunResult(
