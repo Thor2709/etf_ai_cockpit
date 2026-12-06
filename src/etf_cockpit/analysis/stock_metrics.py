@@ -30,7 +30,10 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
+from numbers import Real
 from typing import Iterable, Mapping, Sequence
+
+from etf_cockpit.core.values import finite_non_bool_float_or_none
 
 # Statement line items (INT-03): parsed and stored like the fields above; the quality scores below use them.
 # F6: sector inputs (REIT FFO legs, bank and insurer lines) follow the same line-item rules.
@@ -500,16 +503,26 @@ def debt_to_equity(ib_debt: float | None, equity_parent: float | None) -> Metric
 
 
 def market_cap(price: float | None, shares: float | None) -> float | None:
-    if _finite(price) is None or _finite(shares) is None or price <= 0 or shares <= 0:
+    if not isinstance(price, Real) or not isinstance(shares, Real):
         return None
-    return price * shares
+    price = finite_non_bool_float_or_none(price)
+    shares = finite_non_bool_float_or_none(shares)
+    if price is None or shares is None or price <= 0 or shares <= 0:
+        return None
+    value = price * shares
+    return value if math.isfinite(value) and value > 0 else None
 
 
 def enterprise_value(mcap: float | None, net_debt_value: float | None, minority: float | None) -> float | None:
-    if (_finite(mcap) is None or _finite(net_debt_value) is None
-            or (minority is not None and _finite(minority) is None)):
+    minority = 0.0 if minority is None else minority
+    if not all(isinstance(value, Real) for value in (mcap, net_debt_value, minority)):
         return None
-    return mcap + net_debt_value + (minority or 0.0)
+    mcap = finite_non_bool_float_or_none(mcap)
+    net_debt_value = finite_non_bool_float_or_none(net_debt_value)
+    minority = finite_non_bool_float_or_none(minority)
+    if mcap is None or net_debt_value is None or minority is None:
+        return None
+    return _finite(mcap + net_debt_value + minority)
 
 
 def multiple(key: str, label: str, numerator: float | None, denominator: float | None, *, formula: str, denominator_name: str) -> Metric:

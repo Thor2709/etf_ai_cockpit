@@ -408,7 +408,7 @@ class _Builder:
             return None, self.share_count_reason or "no share count from a source known at the decision time", {}
         value = sm.market_cap(price, shares)
         if value is None:
-            return None, "price or share count is not positive", {}
+            return None, "price and shares must give a positive, finite market capitalization", {}
         consistent, mismatch = sm.price_shares_consistency(price, shares, self.market.market_cap_provider, tolerance=float(self.valuation.get("share_count_tolerance", 0.25)))
         if consistent is False:
             self.notes.append(f"{mismatch}; market capitalization is unavailable.")
@@ -870,7 +870,7 @@ class _Builder:
             ev_reason = f"period_mismatch between net debt ({net.as_of}) and minority interest ({minority.period_end.isoformat()}); an enterprise value never combines claims from different balance sheets"
         else:
             ev = sm.enterprise_value(mcap, net.value if net.available else None, minority.values["minority_interest"])
-            ev_reason = f"needs net debt: {net.reason}"
+            ev_reason = "enterprise value is outside the finite range" if net.available else f"needs net debt: {net.reason}"
         if ev is None:
             self.metrics["ev"] = _missing("ev", ev_reason, "market cap + net debt + minority interest")
         else:
