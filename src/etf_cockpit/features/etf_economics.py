@@ -448,8 +448,9 @@ def calculate_etf_liquidity(
         return _empty_report(instrument, "Price history lacks close or volume, so turnover capacity is unavailable.")
     close = pd.to_numeric(frame["close"], errors="coerce")
     # Missing volume stays NaN (never zero-filled): it is excluded from medians and leaves turnover unavailable.
-    volume = pd.to_numeric(frame["volume"], errors="coerce").clip(lower=0.0)
-    valid = close.gt(0) & frame["_date"].notna()
+    volume = pd.to_numeric(frame["volume"], errors="coerce")
+    volume = volume.where(np.isfinite(volume) & volume.ge(0))
+    valid = np.isfinite(close) & close.gt(0) & frame["_date"].notna()
     frame = frame.loc[valid].copy()
     close = close.loc[valid]
     volume = volume.loc[valid]
@@ -477,7 +478,8 @@ def calculate_etf_liquidity(
     capacity_turnover = turnover_20 if turnover_20 is not None and turnover_20 > 0 else None
     high = pd.to_numeric(recent.get("high"), errors="coerce") if "high" in recent.columns else pd.Series(dtype=float)
     low = pd.to_numeric(recent.get("low"), errors="coerce") if "low" in recent.columns else pd.Series(dtype=float)
-    spread = ((high - low) / recent_close).where(recent_close.gt(0)).dropna()
+    valid_range = np.isfinite(high) & np.isfinite(low) & low.gt(0) & high.ge(low)
+    spread = ((high - low) / recent_close).where(valid_range).dropna()
     spread_bps = _finite(spread.median() * 10_000.0) if not spread.empty else None
     spread_p95 = _finite(spread.quantile(0.95) * 10_000.0) if not spread.empty else None
     opening = pd.to_numeric(recent.get("open"), errors="coerce") if "open" in recent.columns else pd.Series(dtype=float)
@@ -487,8 +489,9 @@ def calculate_etf_liquidity(
     adjusted = pd.to_numeric(frame.get("adjusted_close", close), errors="coerce")
     returns = adjusted.pct_change(fill_method=None).dropna()
     volatility = _finite(returns.tail(60).std()) if len(returns) >= 2 else None
-    zero_days = int((recent_volume <= 0).sum())
-    zero_rate = zero_days / len(recent_volume) if len(recent_volume) else None
+    zero_days = int(recent_volume.eq(0).sum())
+    observed_volume_days = int(recent_volume.count())
+    zero_rate = zero_days / observed_volume_days if observed_volume_days else None
     quote = _quote_context(quote_evidence, instrument, as_of, latest_date, _native_currency(config, frame, instrument))
     effective_spread = quote.get("quoted_spread_bps") if quote.get("quoted_spread_bps") is not None else spread_bps
     spread_source = "quoted_bid_ask" if quote.get("quoted_spread_bps") is not None else "high_low_proxy" if spread_bps is not None else "unavailable"
@@ -541,7 +544,7 @@ def calculate_etf_liquidity(
             f"{fx['fx_reason']} Euro turnover and exchange capacity are unavailable."
         )
     if zero_rate and zero_rate > 0:
-        warnings.append(f"{zero_days} of {len(recent_volume)} recent rows have zero volume.")
+        warnings.append(f"{zero_days} of {observed_volume_days} recent observed volumes are zero.")
     missing_volume_days = int(recent_volume.isna().sum())
     if missing_volume_days:
         warnings.append(f"{missing_volume_days} of {len(recent_volume)} recent rows have missing volume (not zero-filled).")
