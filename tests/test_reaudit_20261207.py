@@ -110,3 +110,56 @@ def test_012_by_adjustment_matches_the_exact_example() -> None:
 
     adjusted = _by_adjusted([0.040, 0.001, 0.200])
     assert adjusted == pytest.approx([0.11, 0.0055, 0.2 * 3 * (1 + 1 / 2 + 1 / 3) / 3])
+
+
+# ----- REAUDIT-005: minimum variance optimises under the turnover limit -----------------------------
+
+def _orthogonal_returns(scales: list[float], rows: int = 304) -> "pd.DataFrame":
+    import pandas as pd
+
+    # Zero-mean, mutually orthogonal square waves: the sample covariance is diag(scales**2) up to one factor.
+    columns = {f"A{index}": scale * 0.01 * np.where((np.arange(rows) // 2**index) % 2 == 0, 1.0, -1.0)
+               for index, scale in enumerate(scales)}
+    return pd.DataFrame(columns, index=pd.bdate_range("2024-01-01", periods=rows))
+
+
+def test_005_minimum_variance_is_optimal_inside_the_turnover_limit() -> None:
+    import pandas as pd
+
+    from etf_cockpit.portfolio.optimiser import OptimiserConstraints, PortfolioOptimiser
+
+    returns = _orthogonal_returns([1.0, 2.0, 3.0])  # covariance proportional to diag(1, 4, 9)
+    current = pd.Series(1 / 3, index=returns.columns)
+    constraints = OptimiserConstraints(cash_weight=0.0, min_weight=0.0, max_weight=1.0, turnover_limit=0.2)
+    solution = PortfolioOptimiser(returns, covariance_shrinkage="none").solve(
+        "minimum_variance", constraints=constraints, current_weights=current)
+    assert solution.status == "success"
+    # Interpolation toward the unconstrained optimum gives (0.4333, 0.2960, 0.2706): 6.7% more variance.
+    assert solution.weights.to_numpy() == pytest.approx([13 / 30, 1 / 3, 7 / 30], abs=1e-5)
+    assert float((solution.weights - current).abs().sum()) <= 0.2 + 1e-7
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_005_turnover_optimum_beats_every_sampled_feasible_portfolio(seed: int) -> None:
+    import pandas as pd
+
+    from etf_cockpit.portfolio.optimiser import OptimiserConstraints, PortfolioOptimiser
+
+    rng = np.random.default_rng(seed)
+    returns = pd.DataFrame(rng.normal(size=(300, 5)) @ rng.normal(size=(5, 5)) * 0.01,
+                           columns=list("ABCDE"), index=pd.bdate_range("2024-01-01", periods=300))
+    current = pd.Series(rng.dirichlet(np.ones(5)), index=returns.columns)
+    constraints = OptimiserConstraints(cash_weight=0.0, min_weight=0.0, max_weight=0.6, turnover_limit=0.15,
+                                       group_labels={"A": "g", "B": "g"}, group_max_weights={"g": max(0.5, float(current[["A", "B"]].sum()))})
+    optimiser = PortfolioOptimiser(returns, covariance_shrinkage="none")
+    solution = optimiser.solve("minimum_variance", constraints=constraints, current_weights=current)
+    assert solution.status == "success"  # seed 3 holds A above the 0.6 cap: the feasible intersection still exists
+    assert float((solution.weights - current).abs().sum()) <= 0.15 + 1e-7
+    sigma = optimiser.covariance.to_numpy()
+    best = float(solution.weights.to_numpy() @ sigma @ solution.weights.to_numpy())
+    base = current.to_numpy()
+    for target in rng.dirichlet(np.ones(5), size=2000):
+        step = target - base
+        candidate = base + step * min(1.0, 0.15 / max(float(np.abs(step).sum()), 1e-12))
+        if candidate.max() <= 0.6 and candidate[:2].sum() <= constraints.group_max_weights["g"]:
+            assert best <= float(candidate @ sigma @ candidate) + 1e-10
