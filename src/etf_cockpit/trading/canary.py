@@ -37,7 +37,7 @@ _ALLOWED_CONFIG_STAGES = frozenset(
     }
 )
 _PERSISTED_STAGES = frozenset({"disabled", "paper", "capped_automatic"})
-_STAGE_EVENTS = frozenset({"stage_promoted", "auto_demoted", "emergency_shutdown", "rollback"})
+_STAGE_EVENTS = frozenset({"stage_promoted", "auto_demoted", "emergency_shutdown", "paper_reenabled", "rollback"})
 
 
 class CanaryError(ValueError):
@@ -140,16 +140,9 @@ class CanaryController:
         events = self._read_events()
         stage = self._current_stage(events)
         active_break = _active_reconciliation_break(events)
-        last_shutdown = next(
-            (event for event in reversed(events) if event["event_type"] == "emergency_shutdown"), None
-        )
-        rolled_back_after_shutdown = bool(
-            last_shutdown
-            and any(event["event_type"] == "rollback" and event["sequence"] > last_shutdown["sequence"] for event in events)
-        )
         if active_break:
             state = "reconciliation_blocked"
-        elif last_shutdown and not rolled_back_after_shutdown and stage == "disabled":
+        elif _active_shutdown(events) is not None:
             state = "emergency_shutdown"
         elif stage == "capped_automatic":
             state = "capped_automatic_paper"
@@ -270,6 +263,7 @@ class CanaryController:
             "stage_promoted",
             {"previous_stage": current, "next_stage": "capped_automatic", "execution_allowed": False},
             occurred_at,
+            expected_prior_hash=str(events[-1]["event_hash"]) if events else _ZERO_HASH,
         )
         return CanaryGate(True, "capped_automatic")
 
@@ -284,22 +278,52 @@ class CanaryController:
         )
         return CanaryGate(False, "disabled", ("emergency_shutdown_active",))
 
+    def reenable_paper(
+        self, *, reason: str, operator_enabled: bool, occurred_at: datetime | None = None,
+    ) -> CanaryGate:
+        """Clear a reviewed emergency shutdown and resume the paper stage only."""
+        text = _clean_text(reason, "reason", 500)
+        events = self._read_events()
+        shutdown_hash = _active_shutdown(events)
+        current = self._current_stage(events)
+        if shutdown_hash is None:
+            return CanaryGate(False, current, ("emergency_shutdown_not_active",))
+        if operator_enabled is not True:
+            return CanaryGate(False, current, ("explicit_operator_enablement_missing",))
+        if not self.config.enabled or not self.config.stage_flags.get("paper", False):
+            return CanaryGate(False, current, ("canary_opt_in_missing",))
+        if _active_reconciliation_break(events):
+            return CanaryGate(False, current, ("reconciliation_break_active",))
+        self._append_event(
+            "paper_reenabled",
+            {
+                "previous_stage": "disabled", "next_stage": "paper", "reason": text,
+                "shutdown_hash": shutdown_hash, "execution_allowed": False,
+            },
+            occurred_at,
+            expected_prior_hash=str(events[-1]["event_hash"]),
+        )
+        return self.paper_order_gate()
+
     def rollback(self, *, reason: str, occurred_at: datetime | None = None) -> CanaryGate:
         text = _clean_text(reason, "reason", 500)
         events = self._read_events()
         current = self._current_stage(events)
+        if _active_shutdown(events) is not None:
+            return CanaryGate(False, "disabled", ("emergency_shutdown_active",))
         stage_event = next((event for event in reversed(events) if event["event_type"] in _STAGE_EVENTS), None)
         if stage_event is None:
             raise CanaryError("No canary stage transition is available to roll back.")
         target = str(stage_event["details"].get("previous_stage", ""))
         if target not in _PERSISTED_STAGES:
             raise CanaryError("The previous canary stage is unavailable for rollback.")
-        if target == "capped_automatic" and not self.config.stage_flags.get("capped_automatic", False):
-            target = "paper"
+        if current == "disabled" or target == "capped_automatic" or (current == "paper" and target == "paper"):
+            return CanaryGate(False, current, ("rollback_requires_lower_stage",))
         self._append_event(
             "rollback",
             {"previous_stage": current, "next_stage": target, "reason": text, "execution_allowed": False},
             occurred_at,
+            expected_prior_hash=str(events[-1]["event_hash"]),
         )
         return CanaryGate(target in {"paper", "capped_automatic"}, target)
 
@@ -483,6 +507,8 @@ class CanaryController:
                 if next_stage not in _PERSISTED_STAGES:
                     raise CanaryError("Canary audit journal contains an unsupported stage.")
                 stage = str(next_stage)
+        if _active_shutdown(events) is not None:
+            return "disabled"
         if stage == "capped_automatic" and not self.config.stage_flags.get("capped_automatic", False):
             return "paper"
         return stage
@@ -499,11 +525,16 @@ class CanaryController:
         event_type: str,
         details: Mapping[str, object],
         occurred_at: datetime | None,
+        *,
+        expected_prior_hash: str | None = None,
     ) -> dict[str, object]:
         timestamp = _timestamp(occurred_at)
         copied = _json_copy(details)
         with self._lock, self._file_lock():
             events = self._read_events()
+            prior_hash = str(events[-1]["event_hash"]) if events else _ZERO_HASH
+            if expected_prior_hash is not None and prior_hash != expected_prior_hash:
+                raise CanaryError("Canary state changed during the stage decision.")
             event: dict[str, object] = {
                 "schema_version": CANARY_AUDIT_SCHEMA,
                 "account_id": self.account_id,
@@ -511,7 +542,7 @@ class CanaryController:
                 "event_type": _clean_text(event_type, "event_type", 80),
                 "occurred_at": timestamp,
                 "details": copied,
-                "prior_hash": str(events[-1]["event_hash"]) if events else _ZERO_HASH,
+                "prior_hash": prior_hash,
                 "execution_allowed": False,
             }
             event["event_hash"] = _digest(event)
@@ -598,6 +629,17 @@ def _verified_payload(evidence: SealedEvidence | None) -> dict[str, object] | No
         return None
     expected = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
     return payload if hmac.compare_digest(expected, evidence.sha256) else None
+
+
+def _active_shutdown(events: tuple[dict[str, object], ...] | list[dict[str, object]]) -> str | None:
+    cleared: set[str] = set()
+    for event in reversed(events):
+        if event["event_type"] == "paper_reenabled":
+            cleared.add(str(event["details"].get("shutdown_hash")))
+        elif event["event_type"] == "emergency_shutdown":
+            shutdown_hash = str(event["event_hash"])
+            return None if shutdown_hash in cleared else shutdown_hash
+    return None
 
 
 def _active_reconciliation_break(events: tuple[dict[str, object], ...] | list[dict[str, object]]) -> bool:
