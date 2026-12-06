@@ -73,6 +73,33 @@ def test_kernel_matches_the_python_close_on_path(name) -> None:
         assert (prepared is None) == (want.price_date is None), (name, end, when)
 
 
+@pytest.mark.parametrize("late_column", ("known_at", "available_at"))
+def test_stamped_valuation_waits_for_both_price_timestamps(late_column: str) -> None:
+    frame = _bars(2)
+    early = datetime(2022, 1, 4, tzinfo=timezone.utc)
+    decision = datetime(2022, 1, 5, tzinfo=timezone.utc)
+    late = datetime(2022, 1, 10, tzinfo=timezone.utc)
+    for column in ("known_at", "available_at"):
+        frame[column] = [early, late if column == late_column else decision]
+
+    assert as_traded_kernel_ready(frame)
+    config = load_stock_config()
+    versions = [(len(frame), decision), (len(frame), late)]
+    for (_, cutoff), expected_index, prepared in zip(versions, (0, 1), as_traded_prefixes(frame, versions), strict=True):
+        scalar = market_inputs(frame, None, "USD", cutoff, pd.DataFrame(), config)
+        assert scalar.price == frame["close"].iloc[expected_index]
+        assert market_inputs(frame, None, "USD", cutoff, pd.DataFrame(), config, prepared) == scalar
+
+
+def test_stamped_valuation_rejects_missing_timestamps_without_losing_earlier_bar() -> None:
+    frame = _bars(2)
+    frame["known_at"] = [datetime(2022, 1, 4, tzinfo=timezone.utc), None]
+    decision = datetime(2022, 1, 10, tzinfo=timezone.utc)
+    market = market_inputs(frame, None, "USD", decision, pd.DataFrame(), load_stock_config())
+    assert market.price == frame["close"].iloc[0]
+    assert not as_traded_kernel_ready(frame)
+
+
 def test_kernel_reads_stated_split_values() -> None:
     frame = CASES["split_on_month_end"]
     (price, reason), series = as_traded_prefixes(frame, [(len(frame), datetime(2022, 9, 1, tzinfo=timezone.utc))])[0]
