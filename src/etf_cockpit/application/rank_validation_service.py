@@ -75,6 +75,11 @@ _SHADOW_METRICS = (
     ("piotroski_f", "piotroski_f", 1.0),
     ("shareholder_yield", "shareholder_yield", 1.0),
 )
+# A shadow row is built once per filing version, so a market-cap denominator is the one known at that filing (FINAL-08).
+_SHADOW_VALUATION_BASIS = {
+    "shareholder_yield": "filing_version_price: trailing distributions / market cap at the filing's knowledge time; "
+                         "not repriced at later decision dates",
+}
 _SHADOW_COMPONENTS = tuple(column for _, column, _ in _SHADOW_METRICS) + ("asset_growth_neg",)
 _SHADOW_COLUMNS = ["instrument_id", "effective_at", "known_at", *_SHADOW_COMPONENTS,
                    *(f"{column}_as_of" for column in _SHADOW_COMPONENTS)]
@@ -523,6 +528,7 @@ def build_rank_validation_report(
                 "holdout": {name: item["holdout"][name] for name, item in per_challenger.items() if name in item["holdout"]},
                 "holdout_decision_times": first["holdout_decision_times"],
                 "unavailable_challengers": [name for name in _SHADOW_COMPONENTS if name not in shadow_components],
+                "valuation_basis": dict(_SHADOW_VALUATION_BASIS),
                 "promotion_applied": False, "rank_authority": False, "execution_allowed": False,
             }
         for label, policy, run_evidence in runs:

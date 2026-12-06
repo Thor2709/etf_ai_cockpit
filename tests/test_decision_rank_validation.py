@@ -822,6 +822,7 @@ def test_shadow_quality_value_challengers_use_known_versions_and_leave_v3_untouc
             assert math.isfinite(shadow[part][name]["rank_ic_mean"]), (part, name, shadow[part][name])
             assert math.isfinite(shadow[part][name]["top_minus_bottom_mean"]), (part, name)
     assert set(shadow["holdout_decision_times"]) <= set(times)
+    assert shadow["valuation_basis"]["shareholder_yield"].startswith("filing_version_price")  # FINAL-08: the vintage is stated
     assert plain["shadow_quality_value"]["status"] == "unavailable"  # empty period store: stated, never filled
     assert names.isdisjoint(shadowed["fundamental_factors"]["development"])  # shadow rankers never enter promotion selection
     for label in ("price_factors", "fundamental_factors"):  # v3 and the other rankers are identical with and without the run
