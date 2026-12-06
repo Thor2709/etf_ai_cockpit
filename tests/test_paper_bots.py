@@ -419,6 +419,14 @@ def test_b1_top_n_includes_vwce_when_it_is_an_eligible_ranked_etf(monkeypatch, t
     assert top_n["targets"] == {"AAA": 1 / 3, "BBB": 1 / 3, "VWCE": 1 / 3}
 
 
+def test_paper_bot_config_rejects_boolean_rank_count(tmp_path: Path) -> None:
+    config = paper_bots.PAPER_BOTS_CONFIG_PATH.read_text(encoding="utf-8")
+    config_path = tmp_path / "paper_bots.yaml"
+    config_path.write_text(config.replace("top_n: 10", "top_n: true"), encoding="utf-8")
+    with pytest.raises(ValueError, match="positive integer top_n"):
+        paper_bots._load_config(config_path)
+
+
 def test_configuration_changes_create_a_new_bot_identity_and_invalid_allocations_are_rejected(
     monkeypatch, tmp_path: Path
 ) -> None:

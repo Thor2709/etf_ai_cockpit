@@ -1557,6 +1557,8 @@ def _strict_bool(value: object) -> bool | None:
 
 
 def _positive_int(value: object) -> int | None:
+    if pd.api.types.is_bool(value):
+        return None
     number = _finite_number(value)
     if number is None or number <= 0 or not number.is_integer():
         return None
