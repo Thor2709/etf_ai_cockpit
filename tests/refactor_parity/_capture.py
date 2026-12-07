@@ -342,7 +342,7 @@ def persisted_schema_section(root: Path) -> dict[str, object]:
     data = root / "data"
     files: dict[str, object] = {}
     for path in sorted(data.rglob("*")):
-        if not path.is_file() or path.name == ".atomic-write-group.guard" or ".schema_versions" in path.parts:
+        if not path.is_file() or path.name == ".atomic-write-group.guard" or ".schema_versions" in path.parts or path.parent == data / "universe":
             continue
         relative = _SCORE_RUN_NAME.sub(_SCORE_RUN_MASK, path.relative_to(root).as_posix())
         relative = _FEATURE_PRICE_DIGEST.sub(lambda match: f"{match.group(1)}<12hex>" + (f"{match.group(2)}<12hex>" if match.group(2) else ""), relative)
