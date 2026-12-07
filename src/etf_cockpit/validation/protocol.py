@@ -370,19 +370,19 @@ def _evaluate_trials(
     total_trial_count = len(arrays) + len(prior_arrays) + int(external_trial_count)
     # No correlation discount without independently verified trial-dependence evidence.
     independent_count = float(total_trial_count)
-    trial_sharpes = [_periodic_sharpe(values) for values in development_family.values()]
-    # PSR/DSR variance assumes serially independent observations; overlapping labels break it.
+    # PSR/DSR variance assumes serially independent observations; overlapping labels break it. Every
+    # horizon-th date gives non-overlapping labels, so DSR is estimated on that subsample (n / horizon).
+    stride = int(definition.horizon)
+    trial_sharpes = [_periodic_sharpe(values[::stride]) for values in development_family.values()]
     deflated = (
-        _deflated_sharpe(selected_validation, independent_count, definition.periods_per_year, trial_sharpes)
-        if _family_verified and definition.horizon == 1 else None
+        _deflated_sharpe(selected_validation[::stride], independent_count, definition.periods_per_year, trial_sharpes)
+        if _family_verified else None
     )
     family_text = _family_reason + (f" ({_family_detail})" if _family_detail else "")
     unavailable: dict[str, str] = {}
     if deflated is None:
         dsr_reason = (
             f"trial_family_unverified: {family_text}" if not _family_verified
-            else f"overlapping_labels: horizon {definition.horizon} > 1, serial dependence is not modelled"
-            if definition.horizon != 1
             else "periods_per_year_required" if definition.periods_per_year is None
             else "multiple_trials_with_finite_sharpe_and_positive_variance_required"
         )

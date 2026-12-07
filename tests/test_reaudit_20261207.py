@@ -6,6 +6,7 @@ import hashlib
 from datetime import date, timedelta
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from etf_cockpit.application.validation import evaluate_registered_trials
@@ -80,15 +81,22 @@ def test_013_null_rejection_is_near_nominal_for_a_zero_mean_process() -> None:
     assert 0.025 <= np.mean(rejections) <= 0.08  # nominal 5%; binomial noise on 400 runs
 
 
-# ----- REAUDIT-011: DSR is withheld for overlapping labels ----------------------------------------
+# ----- REAUDIT-011: DSR uses non-overlapping labels only -------------------------------------------
 
-def test_011_dsr_is_withheld_when_labels_overlap(tmp_path) -> None:
-    values = np.resize(np.array([-0.01, 0.00, 0.01, 0.02, -0.005, 0.015]), 120)
-    scores = {"baseline": values - 0.004, "candidate": values}
+def test_011_dsr_uses_every_horizon_th_date_when_labels_overlap(tmp_path) -> None:
+    from etf_cockpit.validation.protocol import _deflated_sharpe, _periodic_sharpe
+
+    rng = np.random.default_rng(11)
+    candidate = np.convolve(rng.normal(0.002, 0.01, 124), np.ones(5), mode="valid")  # overlapping 5-day sums
+    scores = {"baseline": candidate - 0.004, "candidate": candidate}
     spec = _spec(n_splits=2, test_size=30, final_test_size=10, horizon=5, periods_per_year=52)
     report = _registered(tmp_path, scores, spec)
-    assert report.deflated_sharpe is None
-    assert "overlapping_labels" in report.uncertainty["unavailable_reasons"]["deflated_sharpe"]
+    indices = np.concatenate([list(fold.validation_indices) for fold in report.folds])
+    family = [values[indices][::5] for values in scores.values()]
+    expected = _deflated_sharpe(candidate[indices][::5], 2, 52, [_periodic_sharpe(values) for values in family])
+    assert report.deflated_sharpe == pytest.approx(expected)
+    assert report.deflated_sharpe != pytest.approx(
+        _deflated_sharpe(candidate[indices], 2, 52, [_periodic_sharpe(values[indices]) for values in scores.values()]))
 
 
 # ----- REAUDIT-012: per-candidate BY q-values ------------------------------------------------------
@@ -114,9 +122,7 @@ def test_012_by_adjustment_matches_the_exact_example() -> None:
 
 # ----- REAUDIT-005: minimum variance optimises under the turnover limit -----------------------------
 
-def _orthogonal_returns(scales: list[float], rows: int = 304) -> "pd.DataFrame":
-    import pandas as pd
-
+def _orthogonal_returns(scales: list[float], rows: int = 304) -> pd.DataFrame:
     # Zero-mean, mutually orthogonal square waves: the sample covariance is diag(scales**2) up to one factor.
     columns = {f"A{index}": scale * 0.01 * np.where((np.arange(rows) // 2**index) % 2 == 0, 1.0, -1.0)
                for index, scale in enumerate(scales)}
@@ -124,8 +130,6 @@ def _orthogonal_returns(scales: list[float], rows: int = 304) -> "pd.DataFrame":
 
 
 def test_005_minimum_variance_is_optimal_inside_the_turnover_limit() -> None:
-    import pandas as pd
-
     from etf_cockpit.portfolio.optimiser import OptimiserConstraints, PortfolioOptimiser
 
     returns = _orthogonal_returns([1.0, 2.0, 3.0])  # covariance proportional to diag(1, 4, 9)
@@ -141,8 +145,6 @@ def test_005_minimum_variance_is_optimal_inside_the_turnover_limit() -> None:
 
 @pytest.mark.parametrize("seed", range(5))
 def test_005_turnover_optimum_beats_every_sampled_feasible_portfolio(seed: int) -> None:
-    import pandas as pd
-
     from etf_cockpit.portfolio.optimiser import OptimiserConstraints, PortfolioOptimiser
 
     rng = np.random.default_rng(seed)
@@ -276,7 +278,7 @@ def test_002_rolled_provider_cap_carries_its_price_only_basis() -> None:
 
     from etf_cockpit.analysis import stock_universe as su
 
-    dates = pd_bdate("2026-06-01", "2026-10-08")
+    dates = pd.bdate_range("2026-06-01", "2026-10-08")
     prices = _daily("2026-06-01", "2026-10-08", [100.0] * (len(dates) - 1) + [150.0])
     snapshot = {"known_at": "2026-07-01T00:00:00Z", "market_cap_provider": 10e9, "shares_outstanding": 1e8, "quote_currency": "EUR"}
     rolled = su.market_inputs(prices, snapshot, "EUR", DECISION, NO_FX, CONFIG)
@@ -292,11 +294,6 @@ def test_002_market_cap_source_names_a_price_rolled_cross_check() -> None:
     metrics = _evidence([_period(y) for y in _YEARS], market=_market(market_cap_provider=500.0, market_cap_provider_basis=basis)).metrics
     assert basis in str(metrics["market_cap"].source)
 
-
-def pd_bdate(start: str, end: str):
-    import pandas as pd
-
-    return pd.bdate_range(start, end)
 
 
 # ----- REAUDIT-004: an 8-K is the quarter's release only with period evidence -------------------------
@@ -348,3 +345,21 @@ def test_004_stored_8k_rows_round_trip_their_period_evidence() -> None:
     assert _eight_k(stored) == filing
     old = {key: value for key, value in stored.items() if key != "period_ends"}
     assert _eight_k(old).period_ends == ()
+
+
+# ----- REAUDIT-003/007: Toto point statistic and dependence assumption are named -----------------------
+
+def test_007_toto_point_statistic_names_the_calculation() -> None:
+    from datetime import date
+
+    from etf_cockpit.models.toto_adapter import toto_quantiles_to_log_return_results
+
+    # Skewed daily deciles (Exp(1) - 1): the median of a 2-day sum is not the sum of daily medians.
+    levels = np.linspace(0.1, 0.9, 9)
+    daily = -np.log(1 - levels) - 1.0
+    quantiles = np.repeat(daily[:, None, None, None], 2, axis=3)
+    one, two = toto_quantiles_to_log_return_results(quantiles=quantiles, horizons=[1, 2], etf_id="A",
+                                                     forecast_date=date(2025, 1, 9), run_id="r", model_version="m")
+    assert one.point_statistic == "median"
+    assert two.point_statistic == "median_of_sum_of_independent_daily_draws"  # REAUDIT-003: assumption in the name
+    assert two.q50_return != pytest.approx(2 * daily[4], abs=0.02)  # not the sum of medians (-0.614)
