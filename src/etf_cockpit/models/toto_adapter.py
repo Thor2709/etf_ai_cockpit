@@ -23,7 +23,10 @@ from etf_cockpit.models.timesfm_adapter import _has_weight_files, _quantile_vol_
 QUANTILE_METHOD_TOTO_QUADRATURE_APPROX = "toto_daily_quadrature_approx"
 QUANTILE_METHOD_TOTO_STEP_SIMULATION = "toto_daily_step_simulation_v1"
 _TOTO_LEVELS = np.linspace(0.1, 0.9, 9)
-POINT_STATISTIC_TOTO = "median_sum_of_daily_medians"
+POINT_STATISTIC_TOTO = "median_sum_of_daily_medians"  # mock rows only; real rows name their own statistic
+# A multi-day median of summed draws that treat the daily marginals as independent: Toto gives no joint paths,
+# so dependence across days (volatility clustering) is not modelled and the horizon tails are not calibrated.
+POINT_STATISTIC_TOTO_SIMULATED = "median_of_sum_of_independent_daily_draws"
 
 
 class TotoAdapter:
@@ -463,7 +466,7 @@ def toto_quantiles_to_log_return_results(
                 q50_return=q50,
                 q90_return=q90,
                 **derived_quantile_columns(completed, QUANTILE_METHOD_TOTO_STEP_SIMULATION),
-                point_statistic=POINT_STATISTIC_TOTO,
+                point_statistic="median" if horizon == 1 else POINT_STATISTIC_TOTO_SIMULATED,
                 distribution_status="available",
                 coverage_ratio=coverage,
                 forecast_vol=_quantile_vol_proxy(q10, q90, horizon),

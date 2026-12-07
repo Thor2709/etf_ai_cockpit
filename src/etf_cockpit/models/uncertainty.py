@@ -3,7 +3,9 @@
 Uncertainty components are expressed in decimal-return units. Aleatoric
 uncertainty is the q90-q10 interval width (the canonical band, else the
 point-in-time ``uncertainty_band`` that needs complete quantiles and coverage
-only), epistemic uncertainty is the
+only) divided by 2 * z(0.9): a normal-equivalent scale, equal to the standard
+deviation only for a normal distribution; quantiles alone do not identify a
+variance, so thresholds on it are calibrated on this scale, not on a measured sigma. Epistemic uncertainty is the
 population standard deviation of independent model medians, and the
 data-quality term scales the aleatoric width by the larger of missing
 coverage and forecast age as a fraction of its configured maximum. The
@@ -151,7 +153,7 @@ def uncertainty_gate_reasons(
     return reasons
 
 
-_Z90 = 1.2815515655446004  # standard normal 90% quantile
+_Z90 = 1.2815515655446004  # standard normal 90% quantile: (q90 - q10) / (2 * _Z90) is a normal-equivalent scale
 _SCENARIO_METHODS = {"triangular_q10_q50_q90_v1", "piecewise_linear_q10_q50_q90_v2"}
 
 

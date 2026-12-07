@@ -150,7 +150,10 @@ def test_every_ok_row_records_approximation_and_point_statistic(runtime):
     for row in rows:
         if row.status == "ok":
             assert row.quantile_method in {"toto_daily_quadrature_approx", "toto_daily_step_simulation_v1"}
-            assert row.point_statistic == "median_sum_of_daily_medians"
+            # REAUDIT-007: real rows name the statistic they compute; mock rows keep the legacy label
+            expected = ("median_sum_of_daily_medians" if row.model_version.endswith("_mock")
+                        else "median" if row.horizon_days == 1 else "median_of_sum_of_independent_daily_draws")
+            assert row.point_statistic == expected
             assert row.distribution_status == "available"
             assert row.model_allowed_in_score is False
 
