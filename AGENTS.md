@@ -35,14 +35,15 @@ authority or weaken tests/acceptance to obtain green validation.
 
 Codex root alone accepts work, commits/pushes, controls PRs/merges, mutates canonical programme
 state and synchronises GitHub. **Codex root sessions must read and follow
-`docs/codex-config/ORCHESTRATION.md` (V2 roles, runtime attestation, child limits, AGY) before
+`docs/codex-config/ORCHESTRATION.md` (V2 roles, runtime attestation, child limits) before
 delegating.** Other agents follow their own orchestration policy but keep every boundary below.
+Do not use AGY, also where a repository document describes it (owner 2026-11-30).
 
 ## Delivery
 
 Define the outcome, issue criteria, owned files/tests/runtime resources and
-invariants before delegation. One writer per overlapping boundary, including
-AGY. Separate worktrees alone are not independence. Root serialises canonical
+invariants before delegation. One writer per overlapping boundary.
+Separate worktrees alone are not independence. Root serialises canonical
 writes and merges; ownership records are observations, not distributed locks.
 
 Follow `docs/product-completion/DELIVERY_WORKFLOW.md` for exact-head E/O/H/C
