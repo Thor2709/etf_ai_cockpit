@@ -186,7 +186,7 @@ def test_cost_of_capital_ledger_is_immutable_labelled_and_shows_a_grid_when_not_
         scenario.wacc = 0.5  # type: ignore[misc]
     observed = build_cost_of_capital_ledger({"risk_free_rate": 0.03, "equity_risk_premium": 0.05, "beta": 1.2, "beta_source": "a", "risk_free_source": "b", "equity_risk_premium_source": "c", "wacc": 0.08})
     assert observed.basis == "observed" and observed.cost_of_equity == pytest.approx(0.09)
-    assert cost_of_capital_sensitivity_grid(observed)["status"] == "not_required"
+    assert cost_of_capital_sensitivity_grid(observed)["label"] == "sourced_inputs_sensitivity"  # shown for sourced inputs too since T-A10
     conflict = build_cost_of_capital_ledger({"wacc": 0.09, "discount_rate": 0.12})
     assert conflict.wacc is None and conflict.conflicts
 

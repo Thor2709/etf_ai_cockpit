@@ -53,3 +53,48 @@ def test_a09_4_positive_debt_result_is_unchanged() -> None:
     assert result["status"] == "available"
     assert result["wacc"] == pytest.approx(2.0 / 3.0 * 0.09005 + 1.0 / 3.0 * 0.0375, abs=1e-12)
     assert result["cost_of_debt_status"] == "proxy" and result["tax_rate"] == 0.25
+
+
+# --- T-A10: cost-of-capital sensitivity for sourced inputs ------------------------------------------------------------
+
+
+def _observed_ledger():  # type: ignore[no-untyped-def]
+    return build_cost_of_capital_ledger(
+        {
+            "risk_free_rate": 0.04, "equity_risk_premium": 0.05, "beta": 1.0, "beta_source": "a", "risk_free_source": "b",
+            "equity_risk_premium_source": "c", "wacc": 0.09,
+        }
+    )
+
+
+def test_a10_1_observed_ledger_gets_a_sensitivity_grid() -> None:
+    ledger = _observed_ledger()
+    assert ledger.basis == "observed" and ledger.cost_of_equity == pytest.approx(0.09) and ledger.wacc == 0.09
+    grid = cost_of_capital_sensitivity_grid(ledger)
+    assert grid["status"] == "available" and len(grid["cells"]) == 9
+    assert grid["label"] == "sourced_inputs_sensitivity"
+
+
+def test_a10_2_scenario_ledger_keeps_its_label_and_cells() -> None:
+    scenario = build_cost_of_capital_ledger({"wacc": 0.09, "cost_of_equity": 0.11})
+    grid = cost_of_capital_sensitivity_grid(scenario)
+    assert scenario.basis == "scenario" and grid["status"] == "available" and grid["label"] == "scenario"
+    assert len(grid["cells"]) == 9
+    assert {(round(c["cost_of_equity"], 12), round(c["wacc"], 12)) for c in grid["cells"]} == {
+        (round(0.11 + a, 12), round(0.09 + b, 12)) for a in (-0.01, 0.0, 0.01) for b in (-0.01, 0.0, 0.01)
+    }
+
+
+def test_a10_2b_cells_with_a_non_positive_rate_are_dropped() -> None:
+    ledger = build_cost_of_capital_ledger({"wacc": 0.005, "cost_of_equity": 0.11})
+    grid = cost_of_capital_sensitivity_grid(ledger)
+    assert grid["status"] == "available" and len(grid["cells"]) == 6
+    assert all(c["wacc"] > 0 and c["cost_of_equity"] > 0 for c in grid["cells"])
+
+
+def test_a10_3_gordon_value_over_the_grid_waccs() -> None:
+    grid = cost_of_capital_sensitivity_grid(_observed_ledger())
+    waccs = sorted({round(c["wacc"], 12) for c in grid["cells"]})
+    assert waccs == [0.08, 0.09, 0.10]
+    values = [100.0 / (w - 0.03) for w in waccs]  # next-year cash flow of 100, growth 3 %
+    assert values == pytest.approx([2000.0, 1666.67, 1428.57], abs=0.005)

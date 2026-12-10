@@ -218,18 +218,21 @@ def build_cost_of_capital_ledger(assumptions: Mapping[str, object] | None) -> Co
 def cost_of_capital_sensitivity_grid(
     ledger: CostOfCapitalLedger, steps: tuple[float, ...] = (-0.01, 0.0, 0.01)
 ) -> dict[str, object]:
-    """k_e / WACC grid around the ledger rates; shown whenever the ledger is only a scenario."""
+    """k_e / WACC grid around the ledger rates; a named source is provenance, not precision, so it is always shown.
 
-    if ledger.basis == "observed":
-        return {"status": "not_required", "reason": "Cost-of-capital inputs are observed and sourced.", "cells": [], "execution_allowed": False}
+    Cells with a non-positive cost of equity or WACC are dropped.
+    """
+
     if ledger.cost_of_equity is None or ledger.wacc is None:
         return {"status": "unavailable", "reason": "Both a cost of equity and a WACC are required for the k_e/WACC grid.", "cells": [], "execution_allowed": False}
     cells = [
         {"cost_of_equity": ledger.cost_of_equity + ke_step, "wacc": ledger.wacc + wacc_step}
         for ke_step in steps
         for wacc_step in steps
+        if ledger.cost_of_equity + ke_step > 0 and ledger.wacc + wacc_step > 0
     ]
-    return {"status": "available", "label": "scenario", "cells": cells, "execution_allowed": False}
+    label = "scenario" if ledger.basis == "scenario" else "sourced_inputs_sensitivity"
+    return {"status": "available", "label": label, "cells": cells, "execution_allowed": False}
 
 
 def capital_efficiency_analysis(
