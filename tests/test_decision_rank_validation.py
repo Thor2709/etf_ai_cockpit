@@ -770,7 +770,9 @@ def test_shadow_quality_value_challengers_use_known_versions_and_leave_v3_untouc
     from etf_cockpit.analysis.decision.rank_validation import attach_fundamental_evidence, window_decision_times
 
     monkeypatch.setattr(service, "load_rank_validation_policy", lambda: replace(_policy(), holding_period_sessions=20))
-    days = [day.date().isoformat() for day in pd.bdate_range("2023-01-02", periods=520)]
+    # T-A03 (VAL-04): split evidence starts at the first stored bar, so one bar before the FY2022 year-end keeps the
+    # dilution of FY2022 -> FY2023 evidenced (the 520 later sessions are unchanged).
+    days = [day.date().isoformat() for day in pd.bdate_range("2022-12-30", periods=521)]
     prices = pd.DataFrame([
         {
             "instrument_id": f"I{i}", "date": day, "known_at": f"{day}T23:59:59Z", "currency": "EUR",
