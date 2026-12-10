@@ -509,7 +509,8 @@ def test_d13_2_a_one_asset_portfolio_keeps_its_regime_and_forecast_values() -> N
     assert result["status"] == forecast.status
     assert (result["annualised_volatility"] is None) == (expected is None)
     if expected is not None:
-        assert result["annualised_volatility"] == pytest.approx(expected, rel=1e-12)
+        # The GJR-GARCH fit is a numerical optimum: two fits of the same series differ on Linux at about 1e-8 relative.
+        assert result["annualised_volatility"] == pytest.approx(expected, rel=1e-6)
 
 
 def _return_frame(values) -> pd.DataFrame:

@@ -1,6 +1,6 @@
 # Stock statements, fundamentals, valuation and sectors
 
-Phase `phase-03-stock-research` covers `ISSUE-0091–ISSUE-0102, ISSUE-0183, ISSUE-0186–ISSUE-0189, ISSUE-0191, ISSUE-0213`. The issue registry remains the canonical source for titles, priorities, state and acceptance criteria; this document records phase-specific implementation guidance.
+Phase `phase-03-stock-research` covers `ISSUE-0091–ISSUE-0102, ISSUE-0183, ISSUE-0186–ISSUE-0189, ISSUE-0191, ISSUE-0213, ISSUE-0216–ISSUE-0218, ISSUE-0231, ISSUE-0237`. The issue registry remains the canonical source for titles, priorities, state and acceptance criteria; this document records phase-specific implementation guidance.
 
 ## Objective
 
@@ -66,3 +66,8 @@ Follow [`DELIVERY_WORKFLOW.md`](../../DELIVERY_WORKFLOW.md) for current E/O/H/C 
 | `ISSUE-0189` | `P1` | `deferred` | `stock-research` | `ISSUE-0186` | `external:entitled-estimates-source` | - | `ISSUE-0080`, `ISSUE-0095` |
 | `ISSUE-0191` | `P2` | `integrated` | `stock-research` | `ISSUE-0183` | - | - | `ISSUE-0096`, `ISSUE-0097` |
 | `ISSUE-0213` | `P3` | `integrated` | `stock-research` | `ISSUE-0183` | - | - | `ISSUE-0183` |
+| `ISSUE-0216` | `P1` | `planned` | `stock-research` | `ISSUE-0215` | - | `ISSUE-0221`, `ISSUE-0222`, `ISSUE-0229` | - |
+| `ISSUE-0217` | `P1` | `planned` | `stock-research` | `ISSUE-0215` | - | `ISSUE-0229` | - |
+| `ISSUE-0218` | `P1` | `planned` | `stock-research` | `ISSUE-0215` | - | `ISSUE-0229`, `ISSUE-0237` | - |
+| `ISSUE-0231` | `P1` | `planned` | `stock-research` | `ISSUE-0215` | - | `ISSUE-0229` | - |
+| `ISSUE-0237` | `P1` | `planned` | `stock-research` | `ISSUE-0215`, `ISSUE-0218` | - | `ISSUE-0229` | - |
