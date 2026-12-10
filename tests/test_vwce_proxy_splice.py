@@ -365,10 +365,14 @@ def test_rank_validation_proxy_keeps_the_stored_calendar_and_serves_only_pre_spl
 
     monkeypatch.setattr(service, "run_stored_rank_validation", capture)
     late = _rank_inputs(tmp_path, own_known="2026-11-03T12:20:00Z")  # own rows fetched long after their sessions
-    report = _rank_report(root, "VWCE", late)
-    dates = seen[0]["decision_date"]
-    assert dates.lt("2019-07-29").all()  # no post-splice date takes a stale proxy row as its entry
-    assert report["windows"][0]["benchmark_proxy"]["proxy_decision_dates"] == len(dates) > 0
+    strict = _rank_report(root, "VWCE", late)  # T-B16 (CONSOL-066): a strict run never uses the proxy; its own rows are outcomes (T-D02)
+    assert strict["benchmark_proxy"] == {
+        "status": "unavailable", "reason": "proxy_requires_reconstructed_pit", "proxy_source_id": "VWRL.AS"}
+    assert "benchmark_proxy" not in strict["windows"][0] and seen[0]["decision_date"].ge("2019-07-29").all()
+    report = _rank_report(root, "VWCE", late, True)  # T-B16 (CONSOL-066): the proxy serves pre-splice dates in the reconstructed run
+    dates = seen[1]["decision_date"]
+    assert dates.lt("2019-07-29").sum() > 0  # the proxy serves pre-splice dates only (a post-splice date takes no stale proxy row)
+    assert report["windows"][0]["benchmark_proxy"]["proxy_decision_dates"] == dates.lt("2019-07-29").sum()
 
 
 def test_rank_validation_reconstructed_pit_gives_evidence_for_late_stamps_and_reads_etf_id(tmp_path: Path, monkeypatch) -> None:
@@ -400,7 +404,9 @@ def test_rank_validation_reconstructed_pit_gives_evidence_for_late_stamps_and_re
 
     stored = report(by_instrument, False)
     assert stored["price_known_at_basis"] == "stored_known_at_column_required" and "pit_basis" not in stored
-    assert seen_runs[-1][0].empty and seen_runs[-1][1]["decision_date"].lt("2019-07-29").all()  # nothing known before 2026
+    # T-B16 (CONSOL-066), T-D02 (REAUDIT-033): the strict run has no proxy; the comparator entry is an outcome, so own late rows serve post-splice dates
+    assert seen_runs[-1][0].empty and seen_runs[-1][1]["decision_date"].ge("2019-07-29").all()  # nothing known before 2026
+    assert stored["benchmark_proxy"]["reason"] == "proxy_requires_reconstructed_pit"
     rebuilt = report(by_instrument, True)
     assert rebuilt["price_known_at_basis"] == "reconstructed_session_close" and rebuilt["pit_basis"] == "reconstructed"
     evidence, benchmark = seen_runs[-1]
