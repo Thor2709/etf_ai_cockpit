@@ -598,8 +598,11 @@ def _refined_parameters(
     rng = random.Random(f"{seed}:{sequence}")
     key = movable[rng.randrange(len(movable))]
     options = values[key]
-    index = options.index(parameters[key]) + rng.choice((-1, 1))
-    parameters[key] = options[min(len(options) - 1, max(0, index))]
+    ordered = sorted(options)  # a neighbour is the next value, not the next grid entry (options[0] is the baseline)
+    position, step = ordered.index(parameters[key]), rng.choice((-1, 1))
+    if not 0 <= position + step < len(ordered):
+        step = -step  # reflect at the ends (more than one option here)
+    parameters[key] = ordered[position + step]
     return parameters
 
 
@@ -646,7 +649,7 @@ def _identifier(value: str, label: str) -> str:
     return value
 
 
-TUNING_PROPOSAL_SCHEMA_VERSION = "tuning-proposal.v1"
+TUNING_PROPOSAL_SCHEMA_VERSION = "tuning-proposal.v2"
 TuningDecision = Literal["keep_current", "propose_change", "unavailable"]
 DataProvenance = Literal["market", "synthetic", "private"]
 TuningEvaluator = Callable[[Mapping[str, float], Sequence[int], DevelopmentOnlyContext], float]
@@ -670,6 +673,12 @@ class TuningProposal:
     search: Mapping[str, object]
     inputs: Mapping[str, object]
 
+    @property
+    def actionable(self) -> bool:
+        """A proposal is actionable only on promotion-grade evidence; synthetic or unverified runs prove machinery only."""
+
+        return self.decision == "propose_change" and self.evidence.get("promotion_evidence_eligible") is True
+
     def to_dict(self) -> dict[str, object]:
         changes = (
             {}
@@ -680,6 +689,7 @@ class TuningProposal:
             "schema_version": TUNING_PROPOSAL_SCHEMA_VERSION,
             "run_id": self.run_id,
             "decision": self.decision,
+            "actionable": self.actionable,
             "reasons": list(self.reasons),
             "current": dict(self.current),
             "candidate": None if self.candidate is None else dict(self.candidate),
@@ -759,6 +769,7 @@ def run_walk_forward_tuning(
         "min_eval_samples": guards.min_eval_samples,
         "eval_blocks": guards.eval_blocks,
         "min_block_win_fraction": guards.min_block_win_fraction,
+        "min_block_win_fraction_enforced": False,  # the block win fraction is descriptive, not a gate
         "change_penalty": guards.change_penalty,
         "min_improvement": guards.min_improvement,
         "split": {"eval_size": split.eval_size, "horizon": split.horizon, "embargo": split.embargo, "final_test_size": split.final_test_size},
@@ -963,6 +974,8 @@ def run_walk_forward_tuning(
     final_margin = None if final.get(selected) is None or final.get("baseline") is None else final[selected] - final["baseline"]
     annual_edge = _annualised_edge(inference.get("mean"), spec, split)
     margins = [cand - cur for cand, cur in zip(fold_means[selected], fold_means["baseline"])]
+    # The change penalty is a per-label hurdle: publish it in the units of the edge (rows a year over the horizon).
+    penalty_per_year = penalty * registry.distance_from_current(family[selected]) * float(spec.periods_per_year) / split.horizon
     sealed = "development_gate_not_passed" in report.warnings
     checks = {
         "promotion_eligible": report.promotion_eligible,  # needs the final test: not a development check
@@ -986,6 +999,9 @@ def run_walk_forward_tuning(
         "final_test_margin": final_margin,
         "edge_units": edge_units,
         "annualised_edge": annual_edge,
+        "annualisation_basis": "mean_margin_per_label_times_rows_per_year_over_horizon_rows",
+        "change_penalty_per_year": penalty_per_year,
+        "annualised_edge_before_penalty": None if annual_edge is None else annual_edge + penalty_per_year,
         "checks": checks,
         "thresholds": {
             **PROMOTION_THRESHOLDS,
@@ -993,6 +1009,7 @@ def run_walk_forward_tuning(
             "required_margin": guards.min_improvement,
         },
         # Descriptive only (not a gate): fold means after the change penalty.
+        "block_win_fraction_basis": "descriptive_not_a_gate",
         "current_scores": fold_means["baseline"],
         "candidate_scores": fold_means[selected],
         "margins_after_cost": margins,
@@ -1078,6 +1095,7 @@ def render_tuning_report(proposal: TuningProposal) -> str:
         f"# Parameter tuning proposal: {proposal.run_id}",
         "",
         f"- Decision: **{proposal.decision}** ({', '.join(proposal.reasons)})",
+        "- Actionable: " + ("yes" if proposal.actionable else "no (machinery-only evidence)" if proposal.decision == "propose_change" else "no"),
         "- Applied to settings: no. Settings modified: no. Execution allowed: no. Owner review required.",
         f"- Evidence class: {proposal.evidence.get('evidence_class')}; promotion evidence eligible: {proposal.evidence.get('promotion_evidence_eligible')}",
     ]
