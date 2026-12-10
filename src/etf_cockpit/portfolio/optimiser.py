@@ -220,7 +220,7 @@ class PortfolioOptimiser:
                     {"feasible": False, "warnings": [f"solver_failure:{exc}", f"fallback_unavailable:{fallback_exc}"]},
                     (f"solver_failure:{exc}", f"fallback_unavailable:{fallback_exc}"),
                 )
-            diagnostics = _diagnostics(fallback, self.covariance, constraints, None)
+            diagnostics = _diagnostics(fallback, self.covariance, constraints, current_for_fallback)
             warning = f"solver_failure:{type(exc).__name__}:{exc}"
             warnings = tuple([warning, "visible_equal_weight_fallback", *diagnostics["warnings"]])
             return OptimiserSolution(
@@ -266,10 +266,12 @@ class PortfolioOptimiser:
         current = _normalise_series(current_weights, self.ids, default=0.0)
         candidates: list[tuple[str, OptimiserSolution]] = [(name, training.solve(name, constraints=constraints, current_weights=current_weights)) for name in names]
         if core_id is not None:
-            candidates.extend(_reference_solutions(self.ids, str(core_id), float(core_weight), effective, training.covariance))
+            candidates.extend(_reference_solutions(self.ids, str(core_id), float(core_weight), effective, training.covariance, current))
         rows: list[dict[str, object]] = []
         for name, solution in candidates:
-            usable = solution.status in {"success", "fallback"} and not solution.weights.empty
+            available = solution.status in {"success", "fallback"} and not solution.weights.empty
+            # A candidate that breaks a constraint has no validation figure; a reference portfolio is a comparator and keeps its figures.
+            usable = available and bool(solution.feasible or solution.diagnostics.get("reference_portfolio"))
             row: dict[str, object] = {
                 "method": name,
                 "status": solution.status,
@@ -283,7 +285,7 @@ class PortfolioOptimiser:
                 "validation_return_net_ann": None,
                 "max_weight": float(solution.weights.max()) if usable else None,
                 "binding_constraints": ",".join(solution.diagnostics.get("binding_constraints", ())),
-                "reason_code": solution.diagnostics.get("reason_code"),
+                "reason_code": "constraints_violated" if available and not usable else solution.diagnostics.get("reason_code"),
                 "warnings": ";".join(solution.warnings),
                 "fingerprint": optimiser_fingerprint(solution),
                 "weight_stability_status": "unavailable",
@@ -340,6 +342,8 @@ class PortfolioOptimiser:
         base = self.solve(method, constraints=constraints, current_weights=current_weights)
         if base.status != "success":
             return {"status": "unavailable", "reason_code": base.diagnostics.get("reason_code", "base_solution_unavailable"), "method": base.method}
+        if not base.feasible:
+            return {"status": "unavailable", "reason_code": "base_solution_infeasible", "method": base.method}
         count = int(repetitions)
         observations = len(self.returns)
         block = max(1, min(int(block_size), observations))
@@ -355,18 +359,19 @@ class PortfolioOptimiser:
             index = np.concatenate([np.arange(start, start + block) for start in starts])[:observations]
             resampled = PortfolioOptimiser(self.returns.iloc[index].reset_index(drop=True), seed=self.seed, covariance_shrinkage=self.covariance_shrinkage)
             solution = resampled.solve(method, constraints=constraints, current_weights=current_weights)
-            if solution.status != "success":
+            if solution.status != "success" or not solution.feasible:
                 continue
             vector = solution.weights.reindex(self.ids).to_numpy(float)
             samples.append(vector)
             shifts.append(0.5 * float(np.abs(vector - base_vector).sum()))
         if len(shifts) < max(2, count // 2):
-            return {"status": "unavailable", "reason_code": "insufficient_successful_resamples", "method": base.method, "successful_resamples": len(shifts), "repetitions": count}
+            return {"status": "unavailable", "reason_code": "insufficient_successful_resamples", "method": base.method, "successful_resamples": len(shifts), "rejected_resamples": count - len(shifts), "repetitions": count}
         return {
             "status": "available",
             "method": base.method,
             "repetitions": count,
             "successful_resamples": len(shifts),
+            "rejected_resamples": count - len(shifts),
             "block_size": block,
             "mean_weight_shift": float(np.mean(shifts)),
             "max_weight_shift": float(np.max(shifts)),
@@ -452,7 +457,7 @@ class PortfolioOptimiser:
             )
         except SkfolioUnavailable as exc:
             raise _MethodUnavailable(exc.reason_code, str(exc)) from exc
-        violations = _skfolio_violations(weights, constraints, self.ids, current)
+        violations = _constraint_violations(weights, constraints, self.ids, current)
         if violations:
             raise _MethodUnavailable("skfolio_solution_infeasible", f"skfolio weights break the constraints: {', '.join(violations)}", {"violations": violations})
         diagnostics = _diagnostics(weights, self.covariance, constraints, current)
@@ -947,8 +952,11 @@ def _project_array(values: np.ndarray, constraints: OptimiserConstraints, curren
     return weights
 
 
-def _skfolio_violations(weights: pd.Series, constraints: OptimiserConstraints, ids: list[str], current: pd.Series) -> list[str]:
-    """Native feasibility check of backend weights (same tolerances as ``_diagnostics``); nothing is repaired."""
+def _constraint_violations(weights: pd.Series, constraints: OptimiserConstraints, ids: list[str], current: pd.Series | None) -> list[str]:
+    """The one feasibility check of every consumer (diagnostics, fallback, references, backend weights); nothing is repaired.
+
+    ``current`` may be ``None``: then the turnover limit is not tested.
+    """
 
     values = weights.reindex(ids).to_numpy(float)
     found: list[str] = []
@@ -958,7 +966,7 @@ def _skfolio_violations(weights: pd.Series, constraints: OptimiserConstraints, i
         found.append("weight_bounds")
     if any(float(values[members].sum()) > limit + 1e-7 for members, limit in _group_masks(constraints, ids)):
         found.append("group_max_weights")
-    if constraints.turnover_limit is not None and float(np.abs(values - current.reindex(ids).to_numpy(float)).sum()) > float(constraints.turnover_limit) + 1e-7:
+    if constraints.turnover_limit is not None and current is not None and float(np.abs(values - current.reindex(ids).fillna(0.0).to_numpy(float)).sum()) > float(constraints.turnover_limit) + 1e-7:
         found.append("turnover_limit")
     return found
 
@@ -983,13 +991,8 @@ def _diagnostics(weights: pd.Series, covariance: pd.DataFrame, constraints: Opti
         group_total = sum(float(weight) for identifier, weight in weights.items() if (constraints.group_labels or {}).get(identifier) == group)
         if group_total >= float(limit) - 1e-6:
             binding.append(f"group:{group}")
-    feasible = bool(
-        math.isclose(float(values.sum()), invested, abs_tol=1e-6)
-        and np.isfinite(values).all()
-        and (values >= constraints.min_weight - 1e-7).all()
-        and (values <= constraints.max_weight + 1e-7).all()
-    )
-    return {"feasible": feasible, "weight_sum": float(values.sum()), "invested_weight": invested, "turnover": turnover, "binding_constraints": tuple(dict.fromkeys(binding)), "warnings": tuple(warnings)}
+    violations = _constraint_violations(weights, constraints, list(weights.index), current)
+    return {"feasible": not violations, "violations": tuple(violations), "weight_sum": float(values.sum()), "invested_weight": invested, "turnover": turnover, "binding_constraints": tuple(dict.fromkeys(binding)), "warnings": tuple(warnings)}
 
 
 def _objective(
@@ -1029,7 +1032,7 @@ def _objective(
     return float(vector @ mean_series.to_numpy(float) - 0.5 * variance), "mean_risk_utility"
 
 
-def _reference_solutions(ids: list[str], core_id: str, core_weight: float, constraints: OptimiserConstraints, covariance: pd.DataFrame) -> list[tuple[str, OptimiserSolution]]:
+def _reference_solutions(ids: list[str], core_id: str, core_weight: float, constraints: OptimiserConstraints, covariance: pd.DataFrame, current: pd.Series | None = None) -> list[tuple[str, OptimiserSolution]]:
     """Core-only and core + equal-weight sleeve references on the same universe."""
 
     results: list[tuple[str, OptimiserSolution]] = []
@@ -1051,14 +1054,9 @@ def _reference_solutions(ids: list[str], core_id: str, core_weight: float, const
         else:
             weights[:] = invested * (1.0 - core_weight) / (len(ids) - 1)
             weights[core_id] = invested * core_weight
-        diagnostics = _diagnostics(weights, covariance, constraints, None)
         # Reference portfolios are not optimised: a breach of the user constraints is reported, not repaired.
-        labels = constraints.group_labels or {}
-        breach = any(
-            float(sum(weights[identifier] for identifier in ids if labels.get(identifier) == group)) > float(limit) + 1e-7
-            for group, limit in (constraints.group_max_weights or {}).items()
-        )
-        feasible = bool(diagnostics["feasible"]) and not breach
+        diagnostics = _diagnostics(weights, covariance, constraints, current)
+        feasible = bool(diagnostics["feasible"])
         warnings = (*diagnostics["warnings"], *(("reference_portfolio_breaches_constraints",) if not feasible else ()))
         results.append((name, OptimiserSolution(name, weights, "success", feasible, None, {**diagnostics, "feasible": feasible, "reference_portfolio": True}, warnings)))
     return results
