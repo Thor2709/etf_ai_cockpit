@@ -653,10 +653,8 @@ class _Builder:
 
         close = roic_balance(window.end, 45)
         opening = roic_balance(window.end - timedelta(days=365), 40)
-        if close is not None and opening is not None and (
-            self._period_currency_mismatch(close, names + ["lease_liabilities"], window.currency)
-            or self._period_currency_mismatch(opening, names + ["lease_liabilities"], window.currency)
-        ):
+        if any(balance is not None and self._period_currency_mismatch(balance, names + ["lease_liabilities"], window.currency)
+               for balance in (close, opening)):
             self.metrics["roic"] = _missing("roic", "currency_mismatch between NOPAT and invested capital")
             return
         if any((period.values.get("minority_interest") or 0.0) != 0.0
