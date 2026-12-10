@@ -11,6 +11,7 @@ import pandas as pd
 from etf_cockpit.analysis.fixed_income_risk import FixedIncomeRiskRecord
 from etf_cockpit.models.volatility_models import gjr_garch_variance_forecast
 from etf_cockpit.portfolio.factor_risk import _condition_number
+from etf_cockpit.validation.inference import circular_block_index
 
 
 ROBUST_RISK_MODEL_VERSION = "robust_risk.v2"
@@ -566,12 +567,11 @@ def _bootstrap_uncertainty(returns: pd.DataFrame, weights: pd.Series, *, block_s
     rng = np.random.default_rng(seed)
     block = max(1, min(int(block_size), len(clean)))
     values: list[float] = []
+    blocks = -(-len(clean) // block)
     for _ in range(int(repetitions)):
-        selected: list[int] = []
-        while len(selected) < len(clean):
-            start = int(rng.integers(0, len(clean) - block + 1))
-            selected.extend(range(start, start + block))
-        sample = clean.iloc[selected[: len(clean)]]
+        # Circular blocks: every row has the same inclusion probability (T-E02, REAUDIT-013).
+        starts = rng.integers(0, len(clean), size=blocks)
+        sample = clean.iloc[circular_block_index(starts, len(clean), block)]
         covariance = sample.cov().to_numpy(float) * ANNUALISATION_FACTOR
         values.append(float(np.sqrt(max(0.0, vector @ covariance @ vector))))
     distribution = np.asarray(values, dtype=float)

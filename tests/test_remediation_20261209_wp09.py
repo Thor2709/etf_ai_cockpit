@@ -1014,3 +1014,247 @@ def test_f05_1_non_finite_equilibrium_returns_are_rejected() -> None:
     assert float(_equilibrium_with_delta(4e307).iloc[0]) == pytest.approx(1.6e308, rel=1e-12)
     with pytest.raises(ValueError, match="equilibrium returns are non-finite"):
         _equilibrium_with_delta(5e307)
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# T-E02, T-E13, T-K14b, T-L08b
+# ---------------------------------------------------------------------------------------------------------------
+import itertools  # noqa: E402
+from datetime import datetime, timezone  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
+
+from etf_cockpit.validation.inference import circular_block_index  # noqa: E402
+
+
+def _resample_means(values: np.ndarray, block: int, starts_range: range) -> np.ndarray:
+    return np.array(
+        [values[circular_block_index(np.array(starts), len(values), block)].mean() for starts in itertools.product(starts_range, repeat=-(-len(values) // block))]
+    )
+
+
+def test_e02_1_the_circular_draw_centres_the_null_and_the_non_circular_draw_does_not() -> None:
+    # T-E02 (REAUDIT-013): a pin of the circular helper; it holds before and after the change.
+    x = np.array([-0.12, 0.06, 0.06, 0.06, 0.06, -0.12])
+    circular = _resample_means(x, 3, range(6))
+    assert len(circular) == 36
+    assert circular.mean() == pytest.approx(0.0, abs=1e-12)
+    assert circular.min() == pytest.approx(-0.06, abs=1e-12)
+    assert int(np.isclose(circular, -0.06).sum()) == 4
+    assert np.quantile(circular, 0.05) == pytest.approx(-0.06, abs=1e-12)
+    non_circular = _resample_means(x, 3, range(4))
+    assert non_circular.mean() == pytest.approx(0.03, abs=1e-12)
+    assert np.quantile(non_circular, 0.05) == pytest.approx(0.0, abs=1e-12)
+    y = np.array([10.0, 0.0, 0.0, 10.0])
+    assert _resample_means(y, 2, range(4)).mean() == pytest.approx(5.0, abs=1e-12)
+    assert _resample_means(y, 2, range(3)).mean() == pytest.approx(3.333333, abs=1e-6)
+
+
+def test_e02_2_the_volatility_bootstrap_draws_circular_blocks() -> None:
+    rng = np.random.default_rng(3)
+    returns = pd.DataFrame(rng.normal(0.0, 0.01, size=(30, 2)), columns=["A", "B"])
+    weights = pd.Series({"A": 0.6, "B": 0.4})
+    result = robust_risk._bootstrap_uncertainty(returns, weights, block_size=10, repetitions=50, seed=7)
+    draw = np.random.default_rng(7)
+    vector = weights.to_numpy(float)
+    expected = []
+    for _ in range(50):
+        starts = draw.integers(0, 30, size=3)
+        sample = returns.iloc[circular_block_index(starts, 30, 10)]
+        expected.append(float(np.sqrt(max(0.0, vector @ (sample.cov().to_numpy(float) * robust_risk.ANNUALISATION_FACTOR) @ vector))))
+    assert result["status"] == "available"
+    assert result["mean"] == pytest.approx(float(np.mean(expected)), rel=1e-12, abs=1e-12)
+
+
+# --- T-E13: paper-bot interval -------------------------------------------------------------------------------
+from etf_cockpit.portfolio import paper_bots_execution as _execution  # noqa: E402
+from etf_cockpit.portfolio.paper_bots_report import UNCONFIRMED_LABEL, _uncertainty  # noqa: E402
+
+SERIES_G = [0.010, 0.022, 0.004, 0.018, 0.027, 0.013, -0.004, 0.006, -0.009, 0.011, 0.019, 0.003]
+SERIES_G2 = [0.014, 0.019, 0.011, 0.006, 0.012, 0.021, 0.025, 0.016, 0.009, 0.004, 0.010, 0.018]
+
+
+def _paired_months(excess: list[float]) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Daily snapshots whose complete calendar months have the paired relative returns ``excess`` (partial first and last month)."""
+
+    months = pd.period_range("2026-01", periods=len(excess) + 2, freq="M")
+    strategy: list[tuple[pd.Timestamp, float]] = []
+    benchmark: list[tuple[pd.Timestamp, float]] = []
+    for month, value in zip(months, [0.0, *excess, 0.0]):
+        days = pd.bdate_range(month.start_time, month.end_time)
+        daily = (1.0 + value) ** (1.0 / len(days)) - 1.0
+        strategy += [(day, daily) for day in days]
+        benchmark += [(day, 0.0) for day in days]
+    return (
+        pd.DataFrame(strategy, columns=["date", "period_return"]),
+        pd.DataFrame(benchmark, columns=["date", "period_return"]),
+    )
+
+
+def _paper_config(minimum_months: int | None = None) -> dict:
+    config = _execution.load_execution_config()[1]
+    if minimum_months is not None:
+        config = {**config, "uncertainty": {**config["uncertainty"], "minimum_months": minimum_months}}
+    return config
+
+
+def test_e13_1_the_interval_uses_the_canonical_standard_error() -> None:
+    confirmed = _uncertainty(*_paired_months(SERIES_G), _paper_config())
+    assert confirmed["status"] == "available" and confirmed["months"] == 12
+    assert confirmed["lower"] == pytest.approx(0.001522157974, abs=1e-8)
+    assert confirmed["upper"] == pytest.approx(0.018477842026, abs=1e-8)
+    assert confirmed["standard_error"] == pytest.approx(0.003638768293, abs=1e-9)
+    assert confirmed["verdict"] == "Advantage confirmed at the interval level (not proof of skill)"
+    unconfirmed = _uncertainty(*_paired_months(SERIES_G2), _paper_config())
+    assert unconfirmed["lower"] == pytest.approx(-0.000257153923, abs=1e-8)
+    assert unconfirmed["upper"] == pytest.approx(0.027757153923, abs=1e-8)
+    assert unconfirmed["verdict"] == UNCONFIRMED_LABEL
+
+
+def test_e13_2_the_result_names_the_interval_and_the_retrospective_bands() -> None:
+    from scipy.stats import t
+
+    result = _uncertainty(*_paired_months(SERIES_G), _paper_config())
+    assert result["interval"] == "two_sided"
+    assert result["standard_error_basis"] == "ar1_adjusted_student_t"
+    assert result["bands_basis"] == "retrospective_pointwise_full_sample_volatility_independent_months_not_a_forecast"
+    # The band numbers keep the independent-months formula of the present report.
+    logs = np.log1p(np.array(SERIES_G))
+    critical = float(t.ppf(0.5 + float(_paper_config()["uncertainty"]["confidence"]) / 2.0, len(logs) - 1))
+    deviation = float(logs.std(ddof=1))
+    cumulative = np.cumsum(logs)
+    assert len(result["bands"]) == 12
+    for index, band in enumerate(result["bands"], start=1):
+        half = critical * deviation * np.sqrt(index)
+        assert band["relative_wealth"] == pytest.approx(np.expm1(cumulative[index - 1]), abs=1e-12)
+        assert band["lower"] == pytest.approx(np.expm1(cumulative[index - 1] - half), abs=1e-12)
+        assert band["upper"] == pytest.approx(np.expm1(cumulative[index - 1] + half), abs=1e-12)
+
+
+def test_e13_3_fewer_than_nine_complete_months_have_no_interval() -> None:
+    result = _uncertainty(*_paired_months(SERIES_G[:8]), _paper_config(6))
+    assert result["status"] == "unavailable"
+    assert result["reason"] == "Only 8 complete calendar months; at least 9 are needed."
+    assert result["lower"] is None and result["upper"] is None
+    assert result["verdict"] == UNCONFIRMED_LABEL
+
+
+# --- T-K14b: replay report and attribution ----------------------------------------------------------------------
+from tests.test_paper_bots_execution import _allow, _book, _exec_config, _history_with_columns  # noqa: E402
+from tests.test_paper_bots import _rows as _bot_rows  # noqa: E402
+from etf_cockpit.data.replay_membership import ListingHistory  # noqa: E402
+from tests._pit_listing import SYNTHETIC_IDS, listed_since  # noqa: E402
+
+
+@pytest.mark.usefixtures("readiness_pass")
+def test_k14_1_the_replay_report_reads_the_prices_under_the_reconstructed_rule(tmp_path, monkeypatch) -> None:
+    history_of_listings = listed_since([*(item.id for item in load_config().universe.etfs), *SYNTHETIC_IDS])
+    monkeypatch.setattr(ListingHistory, "from_root", classmethod(lambda cls, _root, **_: history_of_listings))
+    from etf_cockpit.portfolio.paper_bots_replay import run_historical_replay
+    from etf_cockpit.portfolio.paper_bots_report import build_track_report
+
+    october = datetime(2026, 10, 5, 12, 0, tzinfo=timezone.utc)
+    november = datetime(2026, 11, 3, 12, 0, tzinfo=timezone.utc)
+    history = _history_with_columns(_bot_rows(october) + _bot_rows(november, run_id="score-run-nov", snapshot="b"))
+    as_of = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
+    config = _exec_config()
+    replay_track = _execution.replay_track(tmp_path, config)
+    _allow(tmp_path, replay_track)
+    book = _book(known_at=as_of)
+    run_historical_replay(as_of, root=tmp_path, history=pd.DataFrame(history), price_book=book, now=as_of)
+    # The stored bars were fetched long after their session: the strict rule does not see them at the cut-off.
+    stored = book._frame.drop(columns=[column for column in book._frame.columns if column.startswith("_")])
+    stored["known_at"] = (pd.to_datetime(stored["date"]) + pd.Timedelta(days=400)).dt.tz_localize("UTC").dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    path = tmp_path / _execution.PRICE_FILE_RELATIVE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    stored.to_parquet(path)
+
+    explicit = build_track_report(tmp_path, replay_track, config, as_of, price_book=_execution.PriceBook.from_root(tmp_path, reconstructed=True))
+    default = build_track_report(tmp_path, replay_track, config, as_of)
+    assert explicit["status"] in {"available", "partial"}, explicit.get("reason")
+    assert default == explicit
+
+
+def test_k14_2_weights_above_one_make_the_attribution_unavailable() -> None:
+    over = build_performance_attribution(_att_prices(A=[100.0, 110.0, 121.0], B=[100.0, 100.0, 100.0]), _att_allocation(A=0.7, B=0.5))
+    assert over["status"] == "unavailable"
+    assert over["message"] == "weights sum above 1"
+    assert over["time_weighted_return"] is None
+    ok = build_performance_attribution(_att_prices(A=[100.0, 110.0, 121.0], B=[100.0, 100.0, 100.0]), _att_allocation(A=0.6, B=0.4))
+    assert ok["status"] != "unavailable"
+    assert ok["time_weighted_return"] == pytest.approx(1.06 * 1.06 - 1.0, rel=1e-12, abs=1e-12)
+
+
+# --- T-L08b: risk labels and pins ---------------------------------------------------------------------------------
+from test_factor_risk import _fixture as _factor_fixture  # noqa: E402
+
+
+def test_l08_5_the_factor_fit_reports_its_basis_and_the_rank_of_the_design() -> None:
+    prices, allocation, features = _factor_fixture()
+    allocation["currency"] = ["USD"] * 4 + ["EUR"] * 4
+    report = factor_risk.build_factor_risk_report(prices, allocation, features)
+    assert report["status"] in {"available", "partial"}
+    selected = report["diagnostics"]["selected_factors"]
+    assert {"market", "currency:EUR", "currency:USD"} <= set(selected)
+    assert report["diagnostics"]["fit_basis"] == "huber_irls_minimum_norm_model_based_errors"
+    assert report["diagnostics"]["design_rank"] == len(selected) - 1
+    # No value changes: the fitted values of one date equal those of a direct fit of the same design.
+    returns = factor_risk._return_matrix(prices, window=252)
+    exposures = report["exposure_matrix"][selected]
+    day = sorted(returns.index)[-1]
+    ids = [name for name in returns.columns if name in exposures.index]
+    design = exposures.loc[ids].to_numpy(float)
+    beta, _, _ = factor_risk._robust_fit(design, returns.loc[day, ids].to_numpy(float))
+    reported = report["factor_returns"]
+    reported = reported[reported["date"] == pd.Timestamp(day).date()].set_index("factor")["factor_return"].reindex(selected).to_numpy(float)
+    assert design @ reported == pytest.approx(design @ beta, abs=1e-12)
+
+
+def test_l08_6_the_ewma_covariance_is_the_weighted_mean_removed_without_a_small_sample_factor() -> None:
+    # T-L08b (AUD-034.e): a pin of the documented normalisation (the factor-corrected value would be 0.5).
+    value = robust_risk._ewma_covariance(pd.DataFrame({"a": [0.0, 1.0]}), 0.94).iloc[0, 0]
+    assert value == pytest.approx(0.94 / 1.94**2, abs=1e-12)
+    assert value == pytest.approx(0.249760867255, abs=1e-12)
+    assert "1 / (1 - sum" in (robust_risk._ewma_covariance.__doc__ or "")
+
+
+def test_l08_7_a_duplicate_date_and_instrument_row_fails_closed() -> None:
+    # T-L08b (AUD-034.f): a pin.
+    from etf_cockpit.portfolio.risk_analytics import return_correlation_matrix
+
+    rows = [
+        {"date": "2026-01-02", "etf_id": "A", "adjusted_close": 100.0},
+        {"date": "2026-01-02", "etf_id": "A", "adjusted_close": 101.0},
+        {"date": "2026-01-02", "etf_id": "B", "adjusted_close": 50.0},
+        {"date": "2026-01-05", "etf_id": "A", "adjusted_close": 102.0},
+        {"date": "2026-01-05", "etf_id": "B", "adjusted_close": 51.0},
+    ]
+    with pytest.raises(ValueError):
+        return_correlation_matrix(pd.DataFrame(rows), ["A", "B"])
+
+
+def test_l08_8_a_maturity_known_after_the_cutoff_is_not_in_the_evidence() -> None:
+    # T-L08b (AUD-034.g): a pin.
+    from etf_cockpit.data.event_calendar import CalendarEvent, events_available_as_of
+    from etf_cockpit.portfolio.calendar import build_portfolio_calendar
+    from etf_cockpit.portfolio.goals_constraints import _maturity_constraint
+    from test_event_calendar import _canonical_row
+
+    event = CalendarEvent(
+        event_id="bond-redemption", instrument_id="BOND", event_type="corporate_action", event_date="2026-12-31",
+        available_at="2026-07-02T09:00:00+00:00", ingested_at="2026-07-02T09:01:00+00:00", source_id="issuer-calendar",
+        source_authority="issuer", source_url="https://example.invalid/events/bond", title="Bond maturity", risk_level="high",
+    )
+    frame = pd.DataFrame([_canonical_row(event)])
+    cutoff = datetime(2026, 6, 30, 23, 59, tzinfo=timezone.utc)
+    assert events_available_as_of(frame, cutoff).empty
+    assert len(events_available_as_of(frame, datetime(2026, 7, 3, tzinfo=timezone.utc))) == 1
+    calendar = build_portfolio_calendar(
+        pd.DataFrame([{"instrument_id": "BOND", "quantity": "3", "asset_type": "bond"}]),
+        decision_time=cutoff, event_rows=frame, fx_rates=pd.DataFrame(),
+    )
+    assert not [row for row in calendar["events"] if row["instrument_id"] == "BOND"]
+    snapshot = SimpleNamespace(holdings=pd.DataFrame([{"etf_id": "BOND", "asset_type": "bond", "asset_class": "bond"}]))
+    analysis = SimpleNamespace(snapshot_binding=SimpleNamespace(as_of="2026-06-30"))
+    result = _maturity_constraint(3650, {"BOND": 1.0}, analysis, snapshot, {"calendar": calendar})
+    assert result.status == "unavailable"
+    assert result.explanation == "point_in_time_maturity_unavailable_for:BOND"
