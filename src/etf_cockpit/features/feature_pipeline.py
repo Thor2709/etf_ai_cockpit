@@ -305,7 +305,7 @@ def compute_features(prices: pd.DataFrame, benchmark_etf_id: str | None = None) 
     else:  # no comparator: relative strength is unavailable, never the own return relabelled
         out["relative_strength_60d"] = float("nan")
         out["relative_strength_120d"] = float("nan")
-    return out.sort_values(["date", "etf_id"]).reset_index(drop=True)
+    return out.sort_values(["date", "etf_id"], ignore_index=True)  # no second copy of the table (T-J11b, X-18)
 
 
 # Exchanges close on different days; a benchmark close is reused for at most this many
