@@ -336,3 +336,41 @@ def test_a11_2_buyback_comparison_states_that_it_is_monetary() -> None:
     assert metric["sign_convention"].endswith("; grant-date expense and repurchase cash buy different share numbers")
 
 
+# --- T-A12: equity roll-forward, optional other movements -------------------------------------------------------------
+
+
+def _equity_check(closing: float, **other: float) -> dict[str, object]:
+    from etf_cockpit.data.capital_allocation import _equity_reconciliation
+
+    flows = pd.DataFrame([
+        _fact(2025, metric, value)
+        for metric, value in {"net_income": 50.0, "other_comprehensive_income": 0.0, "dividends": 10.0, "gross_buybacks": 0.0,
+                              "equity_issuance": 0.0, "stock_based_compensation": 0.0, **other}.items()
+    ])
+    point = pd.DataFrame([_fact(2025, "equity", closing, instant=True)])
+    previous = pd.DataFrame([_fact(2024, "equity", 500.0, instant=True)])
+    return _equity_reconciliation(flows, point, previous, period="FY2025")
+
+
+def test_a12_1_a_complete_roll_forward_passes() -> None:
+    check = _equity_check(540.0)
+    assert check["status"] == "passed" and check["value"] == pytest.approx(0.0)
+
+
+def test_a12_2_an_unexplained_residual_is_not_a_failure() -> None:
+    check = _equity_check(560.0)
+    assert check["status"] == "unexplained_residual"
+    assert check["value"] == pytest.approx(20.0)
+    assert check["limitation"] == "other_equity_movements_not_reported"
+
+
+def test_a12_3_reported_other_movements_explain_the_residual() -> None:
+    check = _equity_check(560.0, other_equity_movements=20.0)
+    assert check["status"] == "passed" and check["value"] == pytest.approx(0.0)
+
+
+def test_a12_4_reported_other_movements_that_do_not_explain_it_fail() -> None:
+    check = _equity_check(560.0, other_equity_movements=5.0)
+    assert check["status"] == "failed" and check["value"] == pytest.approx(15.0)
+
+

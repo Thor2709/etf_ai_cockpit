@@ -638,7 +638,9 @@ def _equity_reconciliation(flow_rows: pd.DataFrame, point_rows: pd.DataFrame, pr
     previous = _metric_value(previous_rows, "equity")
     required_names = ("net_income", "other_comprehensive_income", "dividends", "gross_buybacks", "equity_issuance", "stock_based_compensation")
     items = [_metric_value(flow_rows, name) for name in required_names]
-    currency, reason = _common_currency(current, previous, *items)
+    other = _metric_value(flow_rows, "other_equity_movements")
+    other_reported = other["value"] is not None
+    currency, reason = _common_currency(current, previous, *items, *((other,) if other_reported else ()))
     if current["value"] is None or previous["value"] is None or any(item["value"] is None for item in items):
         status, residual = "unavailable", None
         reason = reason or _missing_reason(current, previous, *items, fallback="equity_roll_forward_components_missing")
@@ -646,14 +648,18 @@ def _equity_reconciliation(flow_rows: pd.DataFrame, point_rows: pd.DataFrame, pr
         status, residual = "unavailable", None
     else:
         net_income, oci, dividends, buybacks, issuance, sbc = (float(item["value"]) for item in items)
-        expected_change = net_income + oci - dividends - buybacks + issuance + sbc
+        expected_change = net_income + oci - dividends - buybacks + issuance + sbc + (float(other["value"]) if other_reported else 0.0)
         residual = (float(current["value"]) - float(previous["value"])) - expected_change
-        status = "passed" if math.isclose(residual, 0.0, rel_tol=1e-8, abs_tol=0.01) else "failed"
-        reason = "" if status == "passed" else "equity_statement_does_not_reconcile_to_reported_changes"
+        if math.isclose(residual, 0.0, rel_tol=1e-8, abs_tol=0.01):
+            status, reason = "passed", ""
+        elif other_reported:
+            status, reason = "failed", "equity_statement_does_not_reconcile_to_reported_changes"
+        else:  # Non-controlling-interest deals, share-settled acquisitions and restatements are not in the model.
+            status, reason = "unexplained_residual", "other_equity_movements_not_reported"
     return _check_record(
         "equity_roll_forward", status,
-        "closing_equity - prior_equity = net_income + other_comprehensive_income - dividends - gross_buybacks + equity_issuance + stock_based_compensation",
-        period, residual, currency, _sources(current, previous, *items), reason,
+        "closing_equity - prior_equity = net_income + other_comprehensive_income - dividends - gross_buybacks + equity_issuance + stock_based_compensation + other_equity_movements (when reported)",
+        period, residual, currency, _sources(current, previous, *items, *((other,) if other_reported else ())), reason,
     )
 
 
