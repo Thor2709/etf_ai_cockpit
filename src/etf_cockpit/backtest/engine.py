@@ -68,7 +68,7 @@ from etf_cockpit.portfolio.benchmark_reference_contract import (
     unavailable_reference_projection,
     validate_execution_disabled,
 )
-from etf_cockpit.signals.canonical_scoring import CanonicalScoreError, load_score_policy, policy_snapshot
+from etf_cockpit.signals.canonical_scoring import FORMULA_PATH, CanonicalScoreError, load_score_policy, policy_snapshot
 from etf_cockpit.signals.quality_momentum import FRAME_COLUMNS, QUALITY_MOMENTUM_VERSION, build_quality_momentum_frame, quality_momentum_weights
 from etf_cockpit.signals.signal_pipeline import generate_signals
 
@@ -109,14 +109,17 @@ class BacktestReport:
         """Return the persisted, exact-instrument operational projection."""
 
         rows = self.metadata.get("operational_evidence_rows", [])
-        if not isinstance(rows, list):
+        if not isinstance(rows, list) or any(not isinstance(row, Mapping) for row in rows):
             return pd.DataFrame()
-        # Built once per rows list (callers ask once per instrument); each caller gets its own copy.
+        # Built once per rows content (callers ask once per instrument); each caller gets its own copy.
+        # The key is the content: a change inside a row reaches the next read (SW-C03).
+        try:
+            key: str | None = hashlib.sha256(json.dumps([dict(row) for row in rows], sort_keys=True, default=str).encode("utf-8")).hexdigest()
+        except (TypeError, ValueError):
+            key = None  # no stable key: build each time, never a stale frame
         cached = self.__dict__.get("_operational_evidence_cache")
-        if cached is not None and cached[0] is rows and cached[1] == len(rows):
-            return cached[2].copy()
-        if any(not isinstance(row, Mapping) for row in rows):
-            return pd.DataFrame()
+        if key is not None and cached is not None and cached[0] == key:
+            return cached[1].copy()
         frame = pd.DataFrame([dict(row) for row in rows])
         for field_name in (
             "execution_delay_sessions",
@@ -128,7 +131,8 @@ class BacktestReport:
                     [row.get(field_name) for row in rows],
                     dtype=object,
                 )
-        self.__dict__["_operational_evidence_cache"] = (rows, len(rows), frame.copy())
+        if key is not None:
+            self.__dict__["_operational_evidence_cache"] = (key, frame.copy())
         return frame
 
 
@@ -136,11 +140,21 @@ class BacktestDataUnavailableError(ValueError):
     """Raised when a backtest cannot be evaluated from a complete price panel."""
 
 
+BACKTEST_INPUT_CHECKSUM_REVISION = 2  # +1 in each change that alters a backtest result or a metadata value
+
+
+def _file_digest(path: Path) -> str | None:
+    """SHA-256 of a text file with LF line ends (an LF and a CRLF copy are one input); None when absent."""
+
+    return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest() if path.is_file() else None
+
+
 def backtest_input_checksum(
     config: AppConfig,
     prices: pd.DataFrame,
     fundamentals: pd.DataFrame | None,
     *,
+    fx_rates: pd.DataFrame | None = None,
     structure_document_registry: object = None,
     structure_report_records: object = None,
     structure_supplemental_rows: object = None,
@@ -157,6 +171,10 @@ def backtest_input_checksum(
             result = result.sort_values(sort_columns, kind="stable").reset_index(drop=True)
         return sha256_dataframe(result)
 
+    try:
+        fx = fx_rates if fx_rates is not None else fx_rates_for_prices(prices)
+    except Exception:  # an unreadable FX store is an empty frame (the engine reads it the same way)
+        fx = None
     universe_payload = {
         "enabled_ids": list(config.universe.enabled_ids),
         "sectors": {
@@ -167,6 +185,7 @@ def backtest_input_checksum(
         "costs": config.costs.model_dump(mode="json"),
     }
     payload = {
+        "revision": BACKTEST_INPUT_CHECKSUM_REVISION,
         "prices": _stable(prices, ("date", "etf_id", "instrument_id")),
         "fundamentals": _stable(fundamentals, ("instrument_id", "as_of_date", "available_at", "evidence_checksum")),
         "structure": structure_input_checksum(
@@ -176,6 +195,9 @@ def backtest_input_checksum(
             holdings=structure_holdings,
         ),
         "universe": universe_payload,
+        "fx_rates": _stable(fx, ("as_of_date", "base_currency", "quote_currency", "available_at", "ingested_at")),
+        "backtest_default": _file_digest(_BACKTEST_DEFAULT_PATH),
+        "score_policy": _file_digest(FORMULA_PATH),
     }
     return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode("utf-8")).hexdigest()
 
@@ -1774,6 +1796,7 @@ def run_backtest(
             structure_report_records=structure_report_records,
             structure_supplemental_rows=structure_supplemental_rows,
             structure_holdings=structure_holdings,
+            fx_rates=fx_rates,
         ),
     }
     if missing_observation_rows:
