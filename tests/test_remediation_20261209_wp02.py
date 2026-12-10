@@ -266,3 +266,46 @@ def test_j10_9_shareholder_yield_divides_by_the_dated_market_cap() -> None:
     del undated["market_cap_at"]
     metric = _analyse(_distribution_frame(), market_inputs=undated)["metrics"]["shareholder_yield"]
     assert metric["value"] is None and metric["status"] in {"missing", "unavailable"}
+
+
+# --- T-A08: EV-to-equity bridge and scenario labels (tests only; pins pass before and after) --------------------------
+
+_BRIDGE_VALUES = {
+    "net_debt": 100.0, "lease_liabilities": 20.0, "minority_interest": 10.0, "preferred_equity": 5.0,
+    "pension_deficit": 15.0, "non_operating_assets": 40.0,
+}
+
+
+def test_a08_1_fcff_bridge_with_all_six_items_gives_the_exact_equity_value() -> None:
+    from etf_cockpit.data import stock_research as sr
+
+    bridge = sr._ev_equity_bridge(_BRIDGE_VALUES, {}, "fcff")
+    enterprise_value = 1000.0
+    assert bridge["status"] == "complete" and bridge["missing"] == []
+    assert enterprise_value + bridge["total_claims"] == enterprise_value - 100.0 - 20.0 - 10.0 - 5.0 - 15.0 + 40.0 == 890.0
+
+
+def test_a08_2_a_missing_item_that_is_not_declared_gives_incomplete_and_no_total() -> None:
+    from etf_cockpit.data import stock_research as sr
+
+    values = {key: value for key, value in _BRIDGE_VALUES.items() if key != "pension_deficit"}
+    bridge = sr._ev_equity_bridge(values, {}, "fcff")
+    assert bridge["status"] == "incomplete" and bridge["total_claims"] is None
+    assert bridge["missing"] == ["pension_deficit"]
+
+
+def test_a08_3_fcfe_skips_the_bridge() -> None:
+    from etf_cockpit.data import stock_research as sr
+
+    bridge = sr._ev_equity_bridge({}, {}, "fcfe")
+    assert bridge["status"] == "not_applicable" and bridge["total_claims"] == 0.0
+
+
+def test_a08_4_monte_carlo_keeps_the_sensitivity_flags() -> None:
+    from etf_cockpit.data import stock_research as sr
+
+    result = sr.run_monte_carlo({"x": 5.0}, {"x": 0.5}, lambda draw: draw["x"] * 2.0, seed_key="ACME|2026-06-30", draws=200)
+    assert result["status"] == "available"
+    assert result["is_probability"] is False and result["kind"] == "sensitivity" and result["score_eligible"] is False
+
+
