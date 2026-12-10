@@ -460,9 +460,9 @@ def _merged_view(
                 field_currency = row.get(f"{name}_currency")
                 if field_currency is not None and not pd.isna(field_currency):
                     values[f"_{name}_currency"] = str(field_currency)
-            elif f"__currency_{name}" not in values and str(row.get(f"{name}_currency") or "") == "currency_mismatch":
+            elif f"_{name}_currency" not in values and str(row.get(f"{name}_currency") or "") == "currency_mismatch":
                 values[f"_{name}_currency"] = "currency_mismatch"
-    # Positive NCI invalidates unverified parent-income attribution across the
+    # A non-zero NCI (a loss share is negative) invalidates unverified parent-income attribution across the
     # complete merged view: neither sparse carry-forward nor a fallback source
     # may restore income removed by a newer filing's ownership-scope guard.
     # The one exception is a source that verified the attribution itself and said so with an explicit
@@ -473,7 +473,7 @@ def _merged_view(
     verified_parent_income = (income_source == "esef" and income_state == "observed") or (
         income_source == "sec_edgar" and income_state in ("observed", "derived")
         and values.get("_net_income_parent_known_at") == values.get("_minority_interest_known_at"))
-    blocked_parent_income = (values.get("minority_interest") or 0.0) > 0.0 and not verified_parent_income
+    blocked_parent_income = (values.get("minority_interest") or 0.0) != 0.0 and not verified_parent_income
     if blocked_parent_income:
         for name in ("net_income_parent", "_net_income_parent_currency", "_net_income_parent_known_at"):
             values.pop(name, None)

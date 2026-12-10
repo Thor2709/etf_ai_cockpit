@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 
+import pandas as pd
 import pytest
 
 from etf_cockpit.data.market_adjustments import (
@@ -11,6 +12,7 @@ from etf_cockpit.data.market_adjustments import (
     apply_total_return_adjustments,
     derive_fx_cross,
 )
+from etf_cockpit.data import stock_fundamentals as store
 
 
 def _fx(observation_id: str, authority: str, instant: str, rate: str) -> FXObservation:
@@ -48,3 +50,28 @@ def test_k02_4_official_quote_wins_over_a_later_provider_quote_of_the_same_day()
 
 def test_k02_5_docstring_names_the_price_only_column() -> None:
     assert "price_adjusted_close" in (apply_total_return_adjustments.__doc__ or "")
+
+
+# --- T-K04b ----------------------------------------------------------------------------------
+
+def _period_row(**values: object) -> pd.DataFrame:
+    row = {
+        "instrument_id": "T", "period_end": "2025-12-31", "period_type": "FY", "currency": "USD",
+        "source": "yfinance", "known_at": "2026-02-15", "available_at": "2026-02-15", **values,
+    }
+    return pd.DataFrame([row])
+
+
+def test_k04_4_a_missing_value_with_a_currency_entry_reads_currency_mismatch() -> None:
+    frame = _period_row(net_income_parent=100.0, revenue=float("nan"), revenue_currency="currency_mismatch")
+    period = store.periods_for("T", frame, ["yfinance"])[0]
+
+    assert period.values["__currency_revenue"] == "currency_mismatch"
+
+
+@pytest.mark.parametrize("minority_interest, blocked", [(5.0, True), (-5.0, True), (0.0, False)])
+def test_k04_5_a_nonzero_minority_interest_blocks_unverified_parent_income(minority_interest: float, blocked: bool) -> None:
+    frame = _period_row(net_income_parent=100.0, minority_interest=minority_interest)
+    period = store.periods_for("T", frame, ["yfinance"])[0]
+
+    assert ("net_income_parent" not in period.values) is blocked
