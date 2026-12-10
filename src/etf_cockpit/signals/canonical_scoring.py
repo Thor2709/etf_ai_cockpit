@@ -887,6 +887,8 @@ def _component_group_name(role: str) -> str:
 
 
 def _confidence_score(components: Iterable[CanonicalComponent], coverage: float) -> float | None:
+    """Evidence-quality index in [0, 10]: equal count of scored components; not a probability."""
+
     eligible = [component for component in components if component.eligible]
     if not eligible:
         return None
