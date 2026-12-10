@@ -18,6 +18,7 @@ import pandas as pd
 
 from etf_cockpit.portfolio.optimiser_skfolio import SKFOLIO_METHODS, SkfolioUnavailable, solve_skfolio
 from etf_cockpit.portfolio.robust_risk import _covariance_estimators, _out_of_sample_selection, _psd_repair, _return_matrix, expected_shortfall, ledoit_wolf_covariance
+from etf_cockpit.validation.inference import circular_block_index
 
 OPTIMISER_MODEL_VERSION = "portfolio-optimiser.v3"
 METHODS = (
@@ -359,8 +360,8 @@ class PortfolioOptimiser:
         samples: list[np.ndarray] = []
         base_vector = base.weights.reindex(self.ids).to_numpy(float)
         for _ in range(count):
-            starts = generator.integers(0, observations - block + 1, size=blocks)
-            index = np.concatenate([np.arange(start, start + block) for start in starts])[:observations]
+            starts = generator.integers(0, observations, size=blocks)
+            index = circular_block_index(starts, observations, block)
             resampled = PortfolioOptimiser(self.returns.iloc[index].reset_index(drop=True), seed=self.seed, covariance_shrinkage=self.covariance_shrinkage)
             solution = resampled.solve(method, constraints=constraints, current_weights=current_weights)
             if solution.status != "success" or not solution.feasible:
@@ -368,7 +369,7 @@ class PortfolioOptimiser:
             vector = solution.weights.reindex(self.ids).to_numpy(float)
             samples.append(vector)
             shifts.append(0.5 * float(np.abs(vector - base_vector).sum()))
-        if len(shifts) < max(2, count // 2):
+        if len(shifts) < max(2, math.ceil(count / 2)):
             return {"status": "unavailable", "reason_code": "insufficient_successful_resamples", "method": base.method, "successful_resamples": len(shifts), "rejected_resamples": count - len(shifts), "repetitions": count}
         return {
             "status": "available",
