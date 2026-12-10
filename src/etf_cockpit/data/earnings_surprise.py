@@ -2,9 +2,12 @@
 
 ``sec_receipt_time`` is the acceptance time of the first SEC filing that carries the quarter:
 an 8-K with Item 2.02, else the 10-Q/10-K. It is not the public announcement time, which is
-``unavailable`` unless that 8-K's parsed release prints it explicitly (ISSUE-0200). ``sue_revenue`` uses the earliest-filed (originally reported) revenue
-and is visible from the later of the receipt gate and the filing that holds the figure.
-``filing_reaction_3s`` is the VWCE-relative return from the close before the first session
+``unavailable`` unless that 8-K's parsed release prints it explicitly (ISSUE-0200). ``sue_revenue_v2`` uses the earliest-filed (originally reported) revenue
+and is visible from the later of the receipt gate and the filing that holds the figure. It is the seasonal random walk
+with drift (Foster, Olshen and Shevlin 1984): the year-over-year change minus the mean of the earlier changes, over their
+sample standard deviation. It replaces ``sue_revenue``, which counted expected growth as surprise; old rows stay in the
+ledger and are not read.
+``filing_reaction_3s`` is the return relative to a benchmark priced on the NYSE sessions (``benchmark_calendar="XNYS"``) from the close before the first session
 closing after the receipt (``t``) to the close of ``t+1``, visible at the open after ``t+1``.
 Anything unprovable is ``unavailable`` with a reason; nothing is zero-filled.
 """
@@ -31,7 +34,7 @@ if TYPE_CHECKING:
     from etf_cockpit.data.sec_filing_documents import EightKFiling
 
 DATASET_ID = "earnings_information"
-FEATURES = ("sue_revenue", "filing_reaction_3s")
+FEATURES = ("sue_revenue_v2", "filing_reaction_3s")
 _REVENUE_TAGS = ("Revenues", "RevenueFromContractWithCustomerExcludingAssessedTax", "SalesRevenueNet", "Revenue")
 _US = {"US", "USA", "UNITED STATES"}
 _ISSUER_CALENDAR = "XNYS"  # only US issuers reach the reaction: their listing sessions
@@ -42,9 +45,31 @@ def _days(start: str, end: str) -> int:
     return (date.fromisoformat(end) - date.fromisoformat(start)).days + 1
 
 
-def _quarters(companyfacts: dict, acceptances: dict) -> list[dict]:
-    """Earliest-filed discrete quarters (Q4 = FY - 9M), oldest first; filing order is filed date, acceptance time, accession, tag rank."""
-    earliest: dict[tuple[str, str], dict] = {}
+_UNKNOWN_LAST = datetime.max.replace(tzinfo=timezone.utc)
+
+
+def _order(row: dict) -> tuple:
+    """Filing order: filed date, acceptance time (unknown last), accession, tag rank."""
+    return (row["filed"], row["accepted"] or _UNKNOWN_LAST, row["accn"], row["rank"])
+
+
+def _first_version(rows: list[dict]) -> dict | None:
+    """The originally reported version of one period; None when filings of the first day cannot be ordered."""
+    day = min(row["filed"] for row in rows)
+    same_day = [row for row in rows if row["filed"] == day]
+    if len({row["val"] for row in same_day}) > 1 and any(row["accepted"] is None for row in same_day):
+        return None
+    return min([row for row in same_day if row["accepted"] is not None] or same_day, key=_order)
+
+
+def _quarters(companyfacts: dict, acceptances: dict) -> tuple[list[dict], list[str]]:
+    """Originally reported discrete quarters (Q4 = FY - 9M of one reporting cycle), oldest first, and the ambiguous quarter ends.
+
+    A period is its (start, end). Two discrete quarters with one end: the one that continues the fiscal calendar
+    (a stored period ends on the day before its start); otherwise the quarter is omitted as ambiguous. A filing
+    without acceptance time proves no precedence on its day.
+    """
+    versions: dict[tuple[str, str], list[dict]] = {}
     gaap = companyfacts.get("facts", {}).get("us-gaap", {})
     for rank, tag in enumerate(_REVENUE_TAGS):
         for row in gaap.get(tag, {}).get("units", {}).get("USD", []):
@@ -53,43 +78,69 @@ def _quarters(companyfacts: dict, acceptances: dict) -> list[dict]:
                     or not row.get("filed") or isinstance(value, bool) or not isinstance(value, (int, float))
                     or not math.isfinite(value)):
                 continue
-            known = datetime.fromisoformat(fact_known_at(row, acceptances))
-            key = (row["start"], row["end"])
             stamp = (acceptances.get(row["accn"]) or {}).get("accepted")
-            order = (row["filed"], datetime.fromisoformat(stamp) if stamp else datetime.min.replace(tzinfo=timezone.utc), row["accn"], rank)
-            if key not in earliest or order < earliest[key]["order"]:
-                earliest[key] = {"val": value, "known": known, "accn": row["accn"], "filed": row["filed"], "order": order}
-    quarters = {end: {"end": end, **row} for (start, end), row in earliest.items() if 70 <= _days(start, end) <= 110}
-    for (start, end), annual in earliest.items():
-        if end in quarters or not 330 <= _days(start, end) <= 380:
+            versions.setdefault((row["start"], row["end"]), []).append({
+                "val": value, "known": datetime.fromisoformat(fact_known_at(row, acceptances)), "accn": row["accn"],
+                "filed": row["filed"], "accepted": datetime.fromisoformat(stamp) if stamp else None, "rank": rank})
+    earliest, ambiguous = {}, set()
+    for key, rows in versions.items():
+        first = _first_version(rows)
+        if first is None:
+            ambiguous.add(key[1])
+        else:
+            earliest[key] = first
+    ends = {end for _start, end in versions}
+    by_end: dict[str, list[tuple[str, dict]]] = {}
+    for (start, end), row in earliest.items():
+        if 70 <= _days(start, end) <= 110:
+            by_end.setdefault(end, []).append((start, row))
+    quarters: dict[str, dict] = {}
+    for end, options in by_end.items():
+        if len(options) > 1:
+            options = [(s, row) for s, row in options if (date.fromisoformat(s) - timedelta(days=1)).isoformat() in ends]
+        if len(options) != 1 or end in ambiguous:
+            ambiguous.add(end)
             continue
-        nine = [row for (s, e), row in earliest.items()
-                if s == start and e < end and 240 <= _days(s, e) <= 290 and 70 <= (date.fromisoformat(end) - date.fromisoformat(e)).days <= 110]
-        if len(nine) == 1:
-            quarters[end] = {"end": end, "val": annual["val"] - nine[0]["val"], "known": max(annual["known"], nine[0]["known"]),
-                             "accn": annual["accn"], "filed": max(annual["filed"], nine[0]["filed"])}
-    return [quarters[end] for end in sorted(quarters)]
+        row = options[0][1]
+        quarters[end] = {"end": end, "val": row["val"], "known": row["known"], "accn": row["accn"], "filed": row["filed"]}
+    for (start, end), annual in earliest.items():
+        if end in quarters or end in ambiguous or not 330 <= _days(start, end) <= 380:
+            continue
+        nine_keys = [(s, e) for (s, e) in versions if s == start and e < end and 240 <= _days(s, e) <= 290
+                     and 70 <= (date.fromisoformat(end) - date.fromisoformat(e)).days <= 110]
+        if len(nine_keys) != 1:
+            continue
+        comparable = [row for row in versions[nine_keys[0]] if _order(row)[:3] <= _order(annual)[:3]]  # the cycle of the annual report
+        if not comparable:
+            continue
+        nine = max(comparable, key=_order)
+        quarters[end] = {"end": end, "val": annual["val"] - nine["val"], "known": max(annual["known"], nine["known"]),
+                         "accn": annual["accn"], "filed": max(annual["filed"], nine["filed"])}
+    return [quarters[end] for end in sorted(quarters)], sorted(ambiguous)
 
 
-def _receipt(quarter: dict, tables: list[dict], acceptances: dict, period_ends: Mapping[str, Sequence[str]]) -> tuple[datetime, datetime, str, str | None]:
-    """(sec_receipt_time, availability gate, source, 8-K accession) of the first filing that carries the quarter.
+def _receipt(quarter: dict, tables: list[dict], acceptances: dict, period_ends: Mapping[str, Sequence[str]]) -> tuple[datetime, datetime, str, str | None, int]:
+    """(sec_receipt_time, availability gate, source, 8-K accession, proving releases) of the first filing that carries the quarter.
 
-    An Item 2.02 8-K counts only when its parsed release names the quarter's end date (``period_ends`` by
-    accession): timing alone does not prove which fiscal period a release reports.
+    An Item 2.02 8-K proves the quarter only when the quarter's end is the latest period end its parsed release
+    names (``period_ends`` by accession): a release of the next quarter names this one as a comparison period.
+    Among proving releases the earliest acceptance wins; their number is reported.
     """
     candidates = {}
     for table in tables:
         for accn, form, items in zip(table.get("accessionNumber", []), table.get("form", []), table.get("items", [])):
             entry = acceptances.get(accn)
+            named = period_ends.get(accn, ())
             if (form == "8-K" and "2.02" in str(items).split(",") and entry and entry["accepted"]
-                    and quarter["end"] < entry["filed"] <= quarter["filed"] and quarter["end"] in period_ends.get(accn, ())):
+                    and quarter["end"] < entry["filed"] <= quarter["filed"] and named and max(named) == quarter["end"]):
                 candidates[accn] = (datetime.fromisoformat(entry["accepted"]), accn, entry["filed"])
-    if len(candidates) == 1:  # several releases naming the quarter (e.g. an amendment) do not prove which carried it first
-        accepted, accn, filed = next(iter(candidates.values()))
-        return accepted, datetime.fromisoformat(fact_known_at({"filed": filed, "accn": accn}, acceptances)), "8-K item 2.02", accn
+    if candidates:
+        accepted, accn, filed = min(candidates.values())  # earliest acceptance, then accession
+        gate = datetime.fromisoformat(fact_known_at({"filed": filed, "accn": accn}, acceptances))
+        return accepted, gate, "8-K item 2.02", accn, len(candidates)
     entry = acceptances.get(quarter["accn"])
     accepted = datetime.fromisoformat(entry["accepted"]) if entry and entry["accepted"] else quarter["known"]
-    return accepted, quarter["known"], "periodic filing", None
+    return accepted, quarter["known"], "periodic filing", None, 0
 
 
 def _sue(quarters: list[dict], index: int, receipt: datetime) -> dict:
@@ -112,15 +163,26 @@ def _sue(quarters: list[dict], index: int, receipt: datetime) -> dict:
     dispersion = statistics.stdev(history)
     if dispersion <= 0:
         return {"status": "unavailable", "reason": "zero_seasonal_dispersion"}
-    return {"status": "available", "value": current / dispersion,
-            "inputs": {"seasonal_difference": current, "std": dispersion, "n_differences": len(history)}}
+    drift = statistics.fmean(history)
+    return {"status": "available", "value": (current - drift) / dispersion,
+            "inputs": {"seasonal_difference": current, "drift": drift, "std": dispersion, "n_differences": len(history)}}
 
 
-def _reaction(instrument_id: str, receipt: datetime, exact_acceptance: bool, prices: pd.DataFrame, benchmark: pd.DataFrame) -> dict:
+def _reaction(instrument_id: str, receipt: datetime, exact_acceptance: bool, prices: pd.DataFrame, benchmark: pd.DataFrame,
+              benchmark_calendar: str = "XETR") -> dict:
+    """The stock return minus the benchmark return over the same two NYSE sessions: an excess return, not a causal abnormal return.
+
+    The benchmark must be priced on the issuer's calendar. VWCE closes on Xetra 3.5 to 4.5 hours before the NYSE close,
+    so the default ``benchmark_calendar`` ("XETR") is not synchronous and gives no reaction.
+    """
     if not exact_acceptance:
         return {"status": "unavailable", "reason": "sec_acceptance_time_unknown"}
     if prices.empty:
         return {"status": "unavailable", "reason": f"{instrument_id}:entry_close_missing"}
+    if benchmark_calendar != _ISSUER_CALENDAR:
+        return {"status": "unavailable", "reason": "benchmark_session_not_synchronous"}
+    if "instrument_id" in benchmark and benchmark["instrument_id"].nunique() > 1:  # the frame is read as one series below
+        return {"status": "unavailable", "reason": "benchmark_frame_not_single_instrument"}
     day = receipt.date()
     schedule = xcals.get_calendar(_ISSUER_CALENDAR, start=str(day - timedelta(days=10)), end=str(day + timedelta(days=20))).schedule
     after = (schedule["close"] > pd.Timestamp(receipt)).to_numpy().nonzero()[0]
@@ -151,8 +213,11 @@ def _reaction(instrument_id: str, receipt: datetime, exact_acceptance: bool, pri
 def compute_earnings_events(
     instrument_id: str, companyfacts: dict, submissions: dict, prices: pd.DataFrame, benchmark_prices: pd.DataFrame,
     *, country: str | None, historical_pages: list[dict] = (), eight_ks: Sequence[EightKFiling] = (),
+    benchmark_calendar: str = "XETR",
 ) -> dict:
     """One event per quarter with both features; ``prices`` and ``benchmark_prices`` are adjusted EUR.
+
+    ``benchmark_calendar`` is the exchange calendar of the ``benchmark_prices`` sessions; the reaction needs "XNYS".
 
     ``public_announcement_time`` is taken from the parsed 8-K with the receipt's accession and acceptance time.
     """
@@ -160,11 +225,11 @@ def compute_earnings_events(
         return {"status": "unavailable", "reason": "non_us_issuer", "events": []}
     acceptances = acceptance_index(submissions, list(historical_pages))
     tables = [submissions.get("filings", {}).get("recent", {}), *historical_pages]
-    quarters = _quarters(companyfacts, acceptances)
+    quarters, ambiguous = _quarters(companyfacts, acceptances)
     periods = {k.accession: k.period_ends for k in eight_ks if k.is_earnings_release}
     events = []
     for index, quarter in enumerate(quarters):
-        receipt, gate, source, accn = _receipt(quarter, tables, acceptances, periods)
+        receipt, gate, source, accn, candidates = _receipt(quarter, tables, acceptances, periods)
         sue = _sue(quarters, index, receipt)
         exact = source == "8-K item 2.02" or bool((acceptances.get(quarter["accn"]) or {}).get("accepted"))
         announced = next((k.public_announcement_time for k in eight_ks
@@ -174,35 +239,44 @@ def compute_earnings_events(
         events.append({
             "quarter_end": quarter["end"], "sec_receipt_time": receipt.isoformat(), "receipt_source": source,
             "exact_acceptance": exact, "public_announcement_time": announced,
-            "features": {"sue_revenue": sue, "filing_reaction_3s": _reaction(instrument_id, receipt, exact, prices, benchmark_prices)},
+            "receipt_candidates": candidates, "receipt_ambiguity": "multiple_item_2_02_releases" if candidates > 1 else None,
+            "features": {"sue_revenue_v2": sue, "filing_reaction_3s": _reaction(instrument_id, receipt, exact, prices, benchmark_prices, benchmark_calendar)},
         })
-    return {"status": "available" if events else "unavailable", "reason": None if events else "no_quarterly_revenue", "events": events}
+    return {"status": "available" if events else "unavailable", "reason": None if events else "no_quarterly_revenue",
+            "events": events, "ambiguous_quarters": ambiguous}
 
 
 def record_earnings_events(
     store: BitemporalStore, instrument_id: str, events: list[dict], *, run_id: str, revised_at: datetime | None = None,
 ) -> None:
-    """Append available features as observed rows; rows already stored are skipped.
+    """Append available features as observed rows; an unchanged stored row is skipped.
 
-    With ``revised_at``, a stored row whose release time was unavailable and is now known gets a new
-    revision, available from ``revised_at`` (never earlier), so an earlier decision never sees it.
+    With ``revised_at`` (the knowledge time of the recomputation), a stored row whose value, availability evidence
+    or release time changed gets a new revision, and a feature that is no longer available is withdrawn
+    (retraction); both are available from ``revised_at`` (never earlier), so an earlier decision never sees them.
+    No stored row is changed or deleted.
     """
     latest = {}
     for item in store.observations(DATASET_ID, entity_id=instrument_id):
         if item.stable_id not in latest or item.revision > latest[item.stable_id].revision:
             latest[item.stable_id] = item
     for event in events:
+        confidence = "exact" if event["exact_acceptance"] else "inferred"
         for feature, result in event["features"].items():
             stable_id = f"{event['quarter_end']}:{feature}"
+            previous = latest.get(stable_id)
             if result["status"] != "available":
+                if previous is not None and previous.status == "active" and revised_at is not None:
+                    store.record_retraction(previous.observation_id, available_at=revised_at, run_id=run_id,
+                                            reason=f"recomputed_unavailable:{result.get('reason')}")
                 continue
             value = {"feature": feature, "value": result["value"], "event_key": event["quarter_end"],
                      "event_definition": "sec_receipt", "sec_receipt_time": event["sec_receipt_time"],
                      "public_announcement_time": event.get("public_announcement_time", "unavailable"), "pit_grade": "observed", "inputs": result["inputs"]}
             revision, available_at = 1, result["available_at"]
-            previous = latest.get(stable_id)
             if previous is not None:
-                if revised_at is None or previous.value.get("public_announcement_time") != "unavailable" or value["public_announcement_time"] == "unavailable":
+                unchanged = previous.status == "active" and previous.value == value and previous.availability_confidence == confidence
+                if unchanged or revised_at is None:  # a correction needs its knowledge time
                     continue
                 revision = previous.revision + 1
                 available_at = max(datetime.fromisoformat(previous.available_at), datetime.fromisoformat(result["available_at"]), revised_at)
@@ -212,25 +286,38 @@ def record_earnings_events(
                     json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest(),
                 revision=revision, valid_from=event["sec_receipt_time"], published_at=event["sec_receipt_time"],
                 observed_at=event["sec_receipt_time"], available_at=available_at, run_id=run_id,
-                revised_at=revised_at if revision > 1 else None,
-                availability_confidence="exact" if event["exact_acceptance"] else "inferred",
+                revised_at=revised_at if revision > 1 else None, availability_confidence=confidence,
             )
 
 
 def earnings_information_features(store: BitemporalStore, feature_store: LocalFeatureStore, instrument_id: str) -> pd.DataFrame:
-    """Register the features and return panel input rows; one row per event and availability time."""
+    """Register the features and return panel input rows; one row per event and availability time.
+
+    A withdrawn (retracted) feature reads as ``None`` from its retraction time. ``availability_confidence`` is
+    ``inferred`` when any feature value of the row comes from an inferred observation.
+    """
     for feature in FEATURES:
         feature_store.register_feature(FeatureDefinition(
             feature, feature, units="ratio" if feature.startswith("sue") else "decimal", source_dataset=DATASET_ID))
     rows: dict[tuple[str, str], dict] = {}
     known: dict[str, dict] = {}
-    for item in sorted(store.observations(DATASET_ID, entity_id=instrument_id), key=lambda o: o.available_at):
-        if item.status != "active":
+    inferred: dict[str, set[str]] = {}
+    grade: dict[str, str] = {}
+    for item in sorted(store.observations(DATASET_ID, entity_id=instrument_id), key=lambda o: (o.available_at, o.revision)):
+        event, feature = item.stable_id.rsplit(":", 1)
+        state = known.setdefault(event, {name: None for name in FEATURES})
+        marks = inferred.setdefault(event, set())
+        if item.status == "retracted":
+            state[feature] = None
+            marks.discard(feature)
+        elif item.status == "active":
+            state[feature] = item.value["value"]
+            grade[event] = item.value["pit_grade"]
+            (marks.add if item.availability_confidence == "inferred" else marks.discard)(feature)
+        else:
             continue
-        event = item.value["event_key"]
-        known.setdefault(event, {name: None for name in FEATURES})[item.value["feature"]] = item.value["value"]
         rows[(event, item.available_at)] = {
             "instrument_id": instrument_id, "date": item.valid_from[:10], "available_at": item.available_at,
-            "pit_grade": item.value["pit_grade"], **known[event],
+            "pit_grade": grade.get(event, "observed"), "availability_confidence": "inferred" if marks else "exact", **state,
         }
-    return pd.DataFrame(list(rows.values()), columns=["instrument_id", "date", "available_at", "pit_grade", *FEATURES])
+    return pd.DataFrame(list(rows.values()), columns=["instrument_id", "date", "available_at", "pit_grade", "availability_confidence", *FEATURES])

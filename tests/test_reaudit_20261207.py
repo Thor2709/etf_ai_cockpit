@@ -327,7 +327,8 @@ def test_004_sole_8k_without_period_evidence_falls_back_to_the_periodic_filing()
 def test_004_period_evidenced_release_is_the_receipt() -> None:
     assert _receipt_case({"a2": ("2025-06-30",)})[3] == "a2"
     assert _receipt_case({"a2": ("2025-06-30",)}, accessions=("a2", "a2"))[3] == "a2"  # one accession listed twice
-    assert _receipt_case({"a1": ("2025-06-30",), "a2": ("2025-06-30",)}, accessions=("a1", "a2"))[2] == "periodic filing"
+    both = _receipt_case({"a1": ("2025-06-30",), "a2": ("2025-06-30",)}, accessions=("a1", "a2"))  # T-B01: the earliest proving release wins
+    assert (both[2], both[3], both[4]) == ("8-K item 2.02", "a1", 2)
     assert _receipt_case({"a2": ("2025-06-30",)}, accessions=("a1", "a2"))[3] == "a2"  # a1 names no quarter
 
 
