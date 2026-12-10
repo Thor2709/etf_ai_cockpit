@@ -617,7 +617,8 @@ def _unavailable_metrics(
     """Too little evidence for a return metric: each one is None with the reason; never 0.0."""
 
     duplicates = raw_equity.index.has_duplicates
-    observed = int((raw_equity.notna() & (raw_equity > 0)).sum())
+    # Counts every finite value: an all-zero book still has the max drawdown of -100 % that max_drawdown() gives it.
+    observed = int(raw_equity.notna().sum())
     return {
         "cagr": None,
         "volatility": None,
