@@ -25,7 +25,12 @@ from typing import Literal
 
 from etf_cockpit.data.local_storage import TransactionalStore
 from etf_cockpit.models.model_promotion import PRETRAINING_CUTOFFS
-from etf_cockpit.validation.protocol import ValidationSpec, build_walk_forward_splits
+from etf_cockpit.validation.protocol import (
+    PROMOTION_THRESHOLDS,
+    VALIDATION_PROTOCOL_VERSION,
+    ValidationSpec,
+    build_walk_forward_splits,
+)
 from etf_cockpit.validation.tuning_registry import TuningDefaults, TuningRegistry, registry_fingerprint
 
 
@@ -34,9 +39,7 @@ _ENTITY_TRIAL = "optimisation.trial"
 _ENTITY_SUMMARY = "optimisation.summary"
 _ENTITY_JUDGEMENT = "optimisation.judgement"
 # OD-4 validation gate of a tuning proposal (module constants: the tuning registry has no keys for them).
-_GATE_MIN_DEFLATED_SHARPE = 0.95
-_GATE_MAX_PBO = 0.2
-_GATE_MAX_FDR = 0.10  # Benjamini-Yekutieli q
+# The DSR, PBO and q-value thresholds are PROMOTION_THRESHOLDS of the protocol.
 _GATE_BOOTSTRAP_REPETITIONS = 1000
 _USEFUL_EDGE_PER_YEAR = 0.01  # owner "useful edge" X: +1%/yr net vs VWCE
 _USEFUL_EDGE_UNITS = "net_return_vs_vwce"  # an evaluator declares its units with an ``edge_units`` attribute
@@ -267,6 +270,7 @@ class OptimisationSummary:
             "best_score": self.best_score,
             "baseline_score": self.baseline_score,
             "effective_independent_trial_count": self.effective_independent_trial_count,
+            "trial_count_basis": "all_rows_no_dependence_discount",
             "parameter_importance": dict(self.parameter_importance),
             "peak_memory_mb": self.peak_memory_mb,
             "elapsed_seconds": self.elapsed_seconds,
@@ -594,8 +598,11 @@ def _refined_parameters(
     rng = random.Random(f"{seed}:{sequence}")
     key = movable[rng.randrange(len(movable))]
     options = values[key]
-    index = options.index(parameters[key]) + rng.choice((-1, 1))
-    parameters[key] = options[min(len(options) - 1, max(0, index))]
+    ordered = sorted(options)  # a neighbour is the next value, not the next grid entry (options[0] is the baseline)
+    position, step = ordered.index(parameters[key]), rng.choice((-1, 1))
+    if not 0 <= position + step < len(ordered):
+        step = -step  # reflect at the ends (more than one option here)
+    parameters[key] = ordered[position + step]
     return parameters
 
 
@@ -642,7 +649,7 @@ def _identifier(value: str, label: str) -> str:
     return value
 
 
-TUNING_PROPOSAL_SCHEMA_VERSION = "tuning-proposal.v1"
+TUNING_PROPOSAL_SCHEMA_VERSION = "tuning-proposal.v2"
 TuningDecision = Literal["keep_current", "propose_change", "unavailable"]
 DataProvenance = Literal["market", "synthetic", "private"]
 TuningEvaluator = Callable[[Mapping[str, float], Sequence[int], DevelopmentOnlyContext], float]
@@ -666,6 +673,12 @@ class TuningProposal:
     search: Mapping[str, object]
     inputs: Mapping[str, object]
 
+    @property
+    def actionable(self) -> bool:
+        """A proposal is actionable only on promotion-grade evidence; synthetic or unverified runs prove machinery only."""
+
+        return self.decision == "propose_change" and self.evidence.get("promotion_evidence_eligible") is True
+
     def to_dict(self) -> dict[str, object]:
         changes = (
             {}
@@ -676,6 +689,7 @@ class TuningProposal:
             "schema_version": TUNING_PROPOSAL_SCHEMA_VERSION,
             "run_id": self.run_id,
             "decision": self.decision,
+            "actionable": self.actionable,
             "reasons": list(self.reasons),
             "current": dict(self.current),
             "candidate": None if self.candidate is None else dict(self.candidate),
@@ -719,8 +733,8 @@ def run_walk_forward_tuning(
     never passed to the search.  Every completed or pruned trial is then scored
     per date (after the change penalty) and judged by one registered
     ``validation.protocol`` evaluation: the fold-selected trial is proposed only
-    if it is promotion-eligible there and passes the OD-4 gate (bootstrap
-    lower_5 above the margin, DSR, PBO, Benjamini-Yekutieli q, a positive final
+    if it is promotion-eligible there and passes the OD-4 gate (one-sided 95 %
+    lower bound above the margin, DSR, PBO, Benjamini-Yekutieli q, a positive final
     test margin and the useful edge in net return vs VWCE per year); otherwise
     the decision is ``keep_current``.  The final test is consumed once; an
     identical resume reuses the stored judgement.  Missing or unverifiable
@@ -755,6 +769,7 @@ def run_walk_forward_tuning(
         "min_eval_samples": guards.min_eval_samples,
         "eval_blocks": guards.eval_blocks,
         "min_block_win_fraction": guards.min_block_win_fraction,
+        "min_block_win_fraction_enforced": False,  # the block win fraction is descriptive, not a gate
         "change_penalty": guards.change_penalty,
         "min_improvement": guards.min_improvement,
         "split": {"eval_size": split.eval_size, "horizon": split.horizon, "embargo": split.embargo, "final_test_size": split.final_test_size},
@@ -885,7 +900,7 @@ def run_walk_forward_tuning(
         return decide("keep_current", "candidate_equals_current")
 
     judgement_key = f"{search_run_id}:" + hashlib.sha256(
-        json.dumps([bound_identity, summary.search_fingerprint], sort_keys=True, default=str).encode("utf-8")
+        json.dumps([bound_identity, summary.search_fingerprint, VALIDATION_PROTOCOL_VERSION], sort_keys=True, default=str).encode("utf-8")
     ).hexdigest()[:24]
     with TransactionalStore(root) as store:
         stored = store.get(_ENTITY_JUDGEMENT, judgement_key)
@@ -943,61 +958,70 @@ def run_walk_forward_tuning(
     # The protocol's selection rule (best mean of fold means, ties by id), frozen before the final test is read.
     selected = max(fold_means, key=lambda key: (sum(fold_means[key]) / len(fold_means[key]), key))
     judged_dates = [dates[index] for index in judged_indices]
+    edge_units = getattr(evaluate, "edge_units", None)
+
+    def development_gate(development_report) -> bool:
+        return all(_development_checks(development_report, edge_units=edge_units, spec=spec, split=split, min_improvement=guards.min_improvement).values())
+
     report = _registered_judgement(
         root, search_run_id, scores, spec, judged_dates, selected,
         identity=[objective_identity if identity_verified else search_run_id, bound_identity["dates_sha256"], base_inputs["registry_fingerprint"]],
         parameters={trial_id: dict(item) for trial_id, item in family.items()},
+        holdout_gate=development_gate,
     )
-    bootstrap = report.uncertainty
-    final = {row.trial_id: row.final_test_score for row in report.trials}
+    inference = report.uncertainty
+    final ={row.trial_id: row.final_test_score for row in report.trials}
     final_margin = None if final.get(selected) is None or final.get("baseline") is None else final[selected] - final["baseline"]
-    edge_units = getattr(evaluate, "edge_units", None)
-    mean_margin = bootstrap.get("mean")
-    annual_edge = (
-        float(mean_margin) * float(spec.periods_per_year) / split.horizon
-        if isinstance(mean_margin, (int, float)) and spec.periods_per_year else None
-    )
+    annual_edge = _annualised_edge(inference.get("mean"), spec, split)
     margins = [cand - cur for cand, cur in zip(fold_means[selected], fold_means["baseline"])]
+    # The change penalty is a per-label hurdle: publish it in the units of the edge (rows a year over the horizon).
+    penalty_per_year = penalty * registry.distance_from_current(family[selected]) * float(spec.periods_per_year) / split.horizon
+    sealed = "development_gate_not_passed" in report.warnings
     checks = {
-        "promotion_eligible": report.promotion_eligible,
-        "bootstrap_lower_5_above_margin": float(bootstrap.get("lower_5", -math.inf)) > guards.min_improvement,
-        "deflated_sharpe": report.deflated_sharpe is not None and report.deflated_sharpe >= _GATE_MIN_DEFLATED_SHARPE,
-        "probability_of_backtest_overfitting": (
-            report.probability_of_backtest_overfitting is not None and report.probability_of_backtest_overfitting <= _GATE_MAX_PBO
-        ),
-        "false_discovery_rate": report.false_discovery_rate is not None and report.false_discovery_rate <= _GATE_MAX_FDR,
+        "promotion_eligible": report.promotion_eligible,  # needs the final test: not a development check
+        **_development_checks(report, edge_units=edge_units, spec=spec, split=split, min_improvement=guards.min_improvement),
         "final_test_same_sign": final_margin is not None and final_margin > 0,
-        # The useful-edge threshold is in net return vs VWCE per year; other objective units cannot show it.
-        "useful_edge": edge_units == _USEFUL_EDGE_UNITS and annual_edge is not None and annual_edge >= _USEFUL_EDGE_PER_YEAR,
     }
     oos = {
-        "method": "validation.protocol registered evaluation: DSR, PBO, Benjamini-Yekutieli q, paired block bootstrap",
+        "method": "validation.protocol registered evaluation: DSR, PBO, Benjamini-Yekutieli q, AR(1)-adjusted Student t on non-overlapping labels",
         "family_trials": len(scores),
         "selected_trial_id": selected,
-        "evaluation_id": bootstrap.get("evaluation_id"),
+        "evaluation_id": inference.get("evaluation_id"),
         "holdout_status": report.holdout_status,
-        "bootstrap": {key: bootstrap.get(key) for key in ("mean", "lower_5", "upper_95", "p_value", "block_size", "repetitions")},
+        "paired_inference": {
+            key: inference.get(key)
+            for key in ("mean", "lower_5", "upper_95", "p_value", "independent_observations", "degrees_of_freedom")
+        },
+        "selection_statistic": inference.get("selection_statistic"),
         "deflated_sharpe": report.deflated_sharpe,
         "probability_of_backtest_overfitting": report.probability_of_backtest_overfitting,
         "false_discovery_rate": report.false_discovery_rate,
         "final_test_margin": final_margin,
         "edge_units": edge_units,
         "annualised_edge": annual_edge,
+        "annualisation_basis": "mean_margin_per_label_times_rows_per_year_over_horizon_rows",
+        "change_penalty_per_year": penalty_per_year,
+        "annualised_edge_before_penalty": None if annual_edge is None else annual_edge + penalty_per_year,
         "checks": checks,
         "thresholds": {
-            "min_deflated_sharpe": _GATE_MIN_DEFLATED_SHARPE, "max_pbo": _GATE_MAX_PBO, "max_fdr": _GATE_MAX_FDR,
+            **PROMOTION_THRESHOLDS,
             "useful_edge_per_year": _USEFUL_EDGE_PER_YEAR, "useful_edge_units": _USEFUL_EDGE_UNITS,
             "required_margin": guards.min_improvement,
         },
         # Descriptive only (not a gate): fold means after the change penalty.
+        "block_win_fraction_basis": "descriptive_not_a_gate",
         "current_scores": fold_means["baseline"],
         "candidate_scores": fold_means[selected],
         "margins_after_cost": margins,
         "block_wins": sum(margin > guards.min_improvement for margin in margins),
         "win_fraction": sum(margin > guards.min_improvement for margin in margins) / len(margins),
     }
+    if sealed:
+        oos["final_test"] = "sealed_development_checks_not_passed"
     if selected == "baseline":
         decision, reason, chosen = "keep_current", "current_selected_on_evaluation_folds", None
+    elif sealed:
+        decision, reason, chosen = "keep_current", "development_checks_not_passed", family[selected]
     elif all(checks.values()):
         decision, reason, chosen = "propose_change", "passed_validation_gate", family[selected]
     else:
@@ -1011,11 +1035,35 @@ def run_walk_forward_tuning(
     return decide(decision, reason, chosen, stored_payload["oos"])
 
 
+def _annualised_edge(mean_margin: object, spec: ValidationSpec, split) -> float | None:
+    """Mean margin per label, in rows a year over the label horizon in rows."""
+
+    if isinstance(mean_margin, (int, float)) and spec.periods_per_year:
+        return float(mean_margin) * float(spec.periods_per_year) / split.horizon
+    return None
+
+
+def _development_checks(report, *, edge_units: object, spec: ValidationSpec, split, min_improvement: float) -> dict[str, bool]:
+    """The checks of a tuning proposal that need no final-test value (the one definition: gate and decision)."""
+
+    inference = report.uncertainty
+    annual_edge = _annualised_edge(inference.get("mean"), spec, split)
+    return {
+        "lower_bound_above_margin": float(inference.get("lower_5_family_adjusted", -math.inf)) > min_improvement,
+        **{key: bool(ok) for key, ok in inference["promotion_threshold_checks"].items()},
+        # The useful-edge threshold is in net return vs VWCE per year; other objective units cannot show it.
+        "useful_edge": edge_units == _USEFUL_EDGE_UNITS and annual_edge is not None and annual_edge >= _USEFUL_EDGE_PER_YEAR,
+    }
+
+
 def _registered_judgement(
     root: Path, search_run_id: str, scores: Mapping[str, Sequence[float]], spec: ValidationSpec, dates: Sequence[date],
     selected: str, *, identity: Sequence[object], parameters: Mapping[str, Mapping[str, float]],
+    holdout_gate: Callable[[object], bool] | None = None,
 ):
-    """One registered protocol evaluation: the family is verified, the final test is consumed once per window."""
+    """One registered protocol evaluation: the family is verified, the final test is consumed once per window.
+
+    ``holdout_gate`` receives the development report; the registry reads the final test only when it returns True."""
 
     from etf_cockpit.features.training_centre import LocalTrainingRegistry  # lazy: training_centre imports this module
     from etf_cockpit.validation.protocol import evaluate_trials
@@ -1035,7 +1083,7 @@ def _registered_judgement(
     return evaluate_trials(
         scores, registry=registry, run_id=run_id, spec=spec, date_labels=list(dates), parameters=parameters,
         frozen_candidate_id=selected if comparators else None, predeclared_comparator_ids=comparators,
-        holdout_id=f"tuner-final-{data_hash[:24]}" if comparators else None,
+        holdout_id=f"tuner-final-{data_hash[:24]}" if comparators else None, holdout_gate=holdout_gate,
     )
 
 
@@ -1047,6 +1095,7 @@ def render_tuning_report(proposal: TuningProposal) -> str:
         f"# Parameter tuning proposal: {proposal.run_id}",
         "",
         f"- Decision: **{proposal.decision}** ({', '.join(proposal.reasons)})",
+        "- Actionable: " + ("yes" if proposal.actionable else "no (machinery-only evidence)" if proposal.decision == "propose_change" else "no"),
         "- Applied to settings: no. Settings modified: no. Execution allowed: no. Owner review required.",
         f"- Evidence class: {proposal.evidence.get('evidence_class')}; promotion evidence eligible: {proposal.evidence.get('promotion_evidence_eligible')}",
     ]

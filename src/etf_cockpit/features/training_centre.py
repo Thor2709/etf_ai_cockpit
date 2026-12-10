@@ -237,6 +237,9 @@ class LocalTrainingRegistry:
             raise TypeError("internal evaluation evidence cannot be supplied by callers")
         for name in ("holdout_use_recorded", "holdout_reused", "prior_trial_scores", "external_trial_count"):
             options.pop(name, None)
+        # Callable[[report], bool] | None. With a gate, the final test is read only when the gate accepts the
+        # development report (no final-test value in it); None keeps the unconditional first inspection.
+        holdout_gate = options.pop("holdout_gate", None)
         spec = options.get("spec") or ValidationSpec()
         arrays = {str(key): np.asarray(value, dtype=float) for key, value in scores.items()}
         if not arrays or any(values.ndim != 1 or not len(values) or not np.isfinite(values).all() for values in arrays.values()):
@@ -288,7 +291,22 @@ class LocalTrainingRegistry:
             reused, holdout_reason = self._holdout_use_state(store, run, holdout_id, holdout_dates)
             audit = None
             # Unavailable family cannot authorize a first holdout inspection.
-            if not reason and not holdout_reason and holdout_id and candidate in arrays and comparators and candidate not in comparators and all(item in arrays for item in comparators):
+            first_inspection = bool(
+                not reason and not holdout_reason and holdout_id and candidate in arrays and comparators
+                and candidate not in comparators and all(item in arrays for item in comparators)
+            )
+            evaluation = dict(
+                prior_trial_scores=prior, external_trial_count=max(0, retained_count - len(prior)),
+                _family_verified=not reason, _family_reason=reason or "", _family_detail=family_detail,
+                _evaluation_id=evaluation_id,
+            )
+            if first_inspection and holdout_gate is not None:
+                development = _evaluate_trials(  # pure: no final-test value in it
+                    arrays, **options, **evaluation, holdout_use_recorded=False, holdout_reused=False, _holdout_reason="",
+                )
+                if not holdout_gate(development):
+                    first_inspection, holdout_reason = False, "development_gate_not_passed"
+            if first_inspection:
                 audit = self._append_holdout_use(
                     store, connection, run, holdout_id, candidate, comparators,
                     candidate_fingerprint=_hash_payload([candidate, arrays[candidate].tolist(), (options.get("parameters") or {}).get(candidate, {})]),
@@ -300,11 +318,7 @@ class LocalTrainingRegistry:
             if audit is not None:
                 reused = bool(audit["reused"])
         return _evaluate_trials(
-            arrays, **options, prior_trial_scores=prior,
-            external_trial_count=max(0, retained_count - len(prior)),
-            holdout_use_recorded=audit is not None, holdout_reused=reused,
-            _family_verified=not reason, _family_reason=reason or "", _family_detail=family_detail,
-            _evaluation_id=evaluation_id,
+            arrays, **options, **evaluation, holdout_use_recorded=audit is not None, holdout_reused=reused,
             _holdout_reason=holdout_reason,
         )
 
