@@ -703,7 +703,7 @@ class _Builder:
     def _balance_block(self, period: Period | None) -> str | None:
         """Why a balance sheet cannot feed leverage or capital ratios: a failed accounting identity or anomaly guard.
 
-        Cash above total assets, the balance identity (assets = liabilities + parent equity + NCI) and
+        Cash above total assets, the balance identity (assets = liabilities + parent equity + NCI + reported temporary equity) and
         the cash roll-forward block the matched ratios; an identity whose legs are not reported is
         unverifiable and does not by itself block (the metric then carries no identity evidence).
         Negative equity is enforced by the ratio functions themselves (not_meaningful, never clamped).
@@ -718,7 +718,8 @@ class _Builder:
         cash_sti, cash = leg("cash_sti"), leg("cash")
         checks = [
             *sm.anomaly_guards(total_assets=leg("total_assets"), cash=cash_sti if cash_sti is not None else cash),
-            sm.balance_identity_check(leg("total_assets"), leg("total_liabilities"), leg("equity_parent"), leg("minority_interest")),
+            sm.balance_identity_check(leg("total_assets"), leg("total_liabilities"), leg("equity_parent"), leg("minority_interest"),
+                                      temporary_equity=leg("temporary_equity")),
             sm.cash_rollforward_check(
                 self._opening_cash(period), leg("cfo"), leg("cfi"), leg("cff"), leg("fx_effect"), cash,
                 relative_tolerance=ROLLFORWARD_TOLERANCE,

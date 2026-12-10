@@ -748,10 +748,11 @@ def balance_identity_check(
     equity_parent: float | None,
     non_controlling_interest: float | None,
     *,
+    temporary_equity: float | None = None,
     relative_tolerance: float = 0.01,
     absolute_tolerance: float = 1.0,
 ) -> IdentityCheck:
-    """assets = liabilities + parent equity + non-controlling interest (NCI is part of the identity)."""
+    """assets = liabilities + parent equity + non-controlling interest (+ reported temporary equity)."""
 
     name = "balance_identity"
     legs = {"total assets": total_assets, "total liabilities": total_liabilities, "parent equity": equity_parent, "non-controlling interest": non_controlling_interest}
@@ -761,7 +762,11 @@ def balance_identity_check(
     difference = float(total_assets) - (float(total_liabilities) + float(equity_parent) + float(non_controlling_interest))  # type: ignore[arg-type]
     if not math.isfinite(difference):
         return IdentityCheck(name, "failed", "identity legs are outside the representable range")
-    if abs(difference) > _tolerance(float(total_assets), relative_tolerance, absolute_tolerance):  # type: ignore[arg-type]
+    tolerance = _tolerance(float(total_assets), relative_tolerance, absolute_tolerance)  # type: ignore[arg-type]
+    if abs(difference) > tolerance:
+        temporary = _finite(temporary_equity)
+        if temporary is not None and temporary > 0 and abs(difference - temporary) <= tolerance:
+            return IdentityCheck(name, "ok", None, difference - temporary)
         return IdentityCheck(name, "failed", f"assets differ from liabilities + equity + NCI by {difference:,.2f}", difference)
     return IdentityCheck(name, "ok", None, difference)
 

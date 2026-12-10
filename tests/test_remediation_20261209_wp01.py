@@ -446,6 +446,7 @@ def test_a16_21_an_old_store_without_the_column_reads_it_as_not_reported(tmp_pat
     assert periods and all("net_income_common" not in period.values for period in periods)
     assert _evidence(periods, _market(100.0)).metrics["pe"].value == pytest.approx(1000.0 / 60.0, rel=1e-12)  # rule (b)
 
+
 # ----- J-08: temporary equity as a stored balance field -----------------------------------------------------------------
 
 def test_j08_3_sec_parse_stores_temporary_equity_when_reported() -> None:
@@ -700,3 +701,71 @@ def test_j07_5_return_on_equity_uses_the_closing_equity() -> None:
     periods = [_period(2024, net_income_parent=20.0, equity_parent=100.0, minority_interest=0.0),
                _period(2025, net_income_parent=20.0, equity_parent=200.0, minority_interest=0.0)]
     assert _metrics(periods)["roe"].value == pytest.approx(0.10, rel=1e-12)
+
+
+# ----- J-08: temporary equity in the balance identity; split-adjusted provider shares; lease reason; EV without the minority tag --
+
+def test_j08_1_reported_temporary_equity_is_a_leg_of_the_balance_identity() -> None:
+    assert sm.balance_identity_check(1000.0, 600.0, 350.0, 0.0, temporary_equity=50.0).status == "ok"
+    plain = sm.balance_identity_check(1000.0, 600.0, 350.0, 0.0)
+    assert plain.status == "failed" and plain.difference == pytest.approx(50.0)
+
+
+def test_j08_2_the_temporary_equity_leg_is_optional_and_never_forces_a_pass() -> None:
+    assert sm.balance_identity_check(1000.0, 600.0, 350.0, 0.0, temporary_equity=None).status == "failed"
+    assert sm.balance_identity_check(1000.0, 600.0, 400.0, 0.0, temporary_equity=50.0).status == "ok"  # balances without the leg
+    assert sm.balance_identity_check(1000.0, 600.0, 350.0, 0.0, temporary_equity=30.0).status == "failed"
+
+
+def _shares_builder(provider: float, filed: float, splits=(), evidenced=date(2024, 1, 2)) -> _Builder:
+    market = _market(shares_fallback=provider, shares_fallback_known_at=datetime(2026, 2, 20, tzinfo=UTC),
+                     splits=splits, splits_evidenced_from=evidenced)
+    return _builder([_period(2025, shares_outstanding=filed, **ZERO_CLAIMS)], market)
+
+
+def test_j08_4_a_provider_count_known_before_a_split_is_put_on_the_price_date_basis() -> None:
+    builder = _shares_builder(100.0, 100.0, splits=((date(2026, 4, 15), 2.0),))
+    assert builder.shares()[0] == pytest.approx(200.0)
+    assert builder.market_cap()[0] is not None
+
+
+def test_j08_5_without_a_split_the_share_cross_check_is_as_before() -> None:
+    assert _shares_builder(100.0, 100.0).shares()[0] == pytest.approx(100.0)
+    builder = _shares_builder(100.0, 150.0)
+    assert builder.shares()[0] is None and "differ by more than 25%" in str(builder.share_count_reason)
+
+
+def test_j08_6_unreported_lease_liabilities_are_named_in_the_roic_reason() -> None:
+    def roic(**overrides):
+        return _metrics([_period(year, minority_interest=0.0, **overrides) for year in (2022, 2023, 2024, 2025)])["roic"]
+
+    missing, zero = roic(lease_liabilities=None), roic(lease_liabilities=0.0)
+    assert missing.available and zero.available and missing.value == pytest.approx(zero.value, rel=1e-12)
+    assert "lease liabilities are not reported" in str(missing.reason)
+    assert "lease liabilities are not reported" not in str(zero.reason)
+    cash_only = roic(lease_liabilities=None, cash_sti=None, cash=150.0)
+    assert "lease liabilities are not reported" in str(cash_only.reason) and "reported cash only" in str(cash_only.reason)
+
+
+def test_j08_7_enterprise_value_without_the_minority_tag_follows_the_residual_claim() -> None:
+    assert _metrics(_ev_period(minority_interest=None))["ev"].value == pytest.approx(1300.0)
+    ev = _metrics(_ev_period(minority_interest=None, total_liabilities=None))["ev"]
+    assert ev.value is None and str(ev.reason).startswith("missing_balance_totals")
+
+
+# ----- J-09: price of a peer snapshot in the major currency unit ---------------------------------------------------------------
+
+def _peer_snapshot(currency: str) -> dict:
+    return {"market_cap_provider": 1e9, "shares_outstanding": 1e8, "quote_currency": currency, "known_at": datetime(2026, 10, 1, tzinfo=UTC)}
+
+
+def test_j09_1_a_peer_snapshot_price_is_labelled_with_the_major_currency() -> None:
+    minor = CONFIG["reporting"]["minor_currency_units"]
+    market = su._market_from_snapshot(_peer_snapshot("GBp"), DECISION, minor)
+    assert market.price == pytest.approx(10.0) and market.price_currency == "GBP"
+
+
+def test_j09_2_a_major_currency_snapshot_is_unchanged() -> None:
+    minor = CONFIG["reporting"]["minor_currency_units"]
+    market = su._market_from_snapshot(_peer_snapshot("USD"), DECISION, minor)
+    assert market.price == pytest.approx(10.0) and market.price_currency == "USD"
