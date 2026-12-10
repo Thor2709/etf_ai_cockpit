@@ -54,6 +54,12 @@ def _require(frame: pd.DataFrame, name: str, columns: Sequence[str], keys: Seque
     return frame
 
 
+def _strict_bool(series: pd.Series, name: str) -> np.ndarray:
+    if not pd.api.types.is_bool_dtype(series) or series.isna().any():
+        raise ValueError(f"{name} must be a boolean column without missing values")
+    return series.to_numpy(dtype=bool)
+
+
 def load_tuning_panel(components: pd.DataFrame, outcomes: pd.DataFrame, returns: pd.DataFrame) -> TuningPanel:
     """Build the panel from long rows.
 
@@ -79,12 +85,12 @@ def load_tuning_panel(components: pd.DataFrame, outcomes: pd.DataFrame, returns:
     at = (s_of.get_indexer(comp["decision_session"]), i_of.get_indexer(comp["instrument_id"]), k_of.get_indexer(comp["component_key"]))
     values = pd.to_numeric(comp["raw_score"], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
     raw[at] = np.clip(values, -1.0, 1.0)
-    eligible[at] = comp["eligible"].astype(bool).to_numpy() & np.isfinite(values)
+    eligible[at] = _strict_bool(comp["eligible"], "eligible") & np.isfinite(values)
 
     gate = np.zeros((n_sessions, n_instruments), dtype=bool)
     fwd, adv = np.full((n_sessions, n_instruments), np.nan), np.full((n_sessions, n_instruments), np.nan)
     at2 = (s_of.get_indexer(out["decision_session"]), i_of.get_indexer(out["instrument_id"]))
-    gate[at2] = out["gate"].astype(bool).to_numpy()
+    gate[at2] = _strict_bool(out["gate"], "gate")
     fwd[at2] = pd.to_numeric(out["net_forward_return"], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
     adv[at2] = pd.to_numeric(out["adv"], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
     bench_rows = pd.to_numeric(out["benchmark_net_return"], errors="coerce").groupby(out["decision_session"])
