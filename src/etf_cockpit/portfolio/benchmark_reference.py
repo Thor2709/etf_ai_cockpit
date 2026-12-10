@@ -500,7 +500,12 @@ def clip_to_decision_window(
         effective_dates.loc[end_date_only] = end_date_ts + pd.Timedelta(days=1) - pd.Timedelta(seconds=1)
     except (TypeError, ValueError, OverflowError):
         return pd.DataFrame()
-    return frame.loc[(dates >= start) & (effective_dates <= upper)].copy()
+    keep = (dates >= start) & (effective_dates <= upper)
+    if "known_at" in frame.columns:
+        # A row learned after the decision time is not decision evidence (a row without a stamp keeps its path's handling).
+        known = pd.to_datetime(frame["known_at"], errors="coerce", utc=True, format="mixed")
+        keep &= known.isna() | (known <= decision)
+    return frame.loc[keep].copy()
 
 
 def adjusted_price_snapshot_binding(
@@ -516,8 +521,9 @@ def adjusted_price_snapshot_binding(
     if not isinstance(prices, pd.DataFrame) or not {"date", "etf_id", "adjusted_close"}.issubset(prices.columns):
         return None
     window = {key: str(calculation_window[key]) for key in required_window}
-    # Pure function of the three price columns and the window: memoised on their exact content.
-    prices_key = columns_key(prices, ("date", "etf_id", "adjusted_close"))
+    # Pure function of the three price columns, the stamps that clip them and the window: memoised on their exact content.
+    key_columns = ("date", "etf_id", "adjusted_close") + (("known_at",) if "known_at" in prices.columns else ())
+    prices_key = columns_key(prices, key_columns)
     if prices_key is None:
         return _adjusted_price_snapshot_binding(prices, window)
     key = (prices_key, tuple(window[name] for name in required_window))

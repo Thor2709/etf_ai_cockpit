@@ -1,11 +1,12 @@
-"""Remediation 2026-12-09, work package WP07: tasks T-D04, T-D06 and T-G07.
+"""Remediation 2026-12-09, work package WP07: tasks T-D04, T-D06, T-G07 (stage 2) and T-B06, T-B14, T-B17, T-D03 (stage 3).
 
-Test ids follow the spec: D03-1 .. D14-4 and G07-1 .. G07-3.
+Test ids follow the spec: D03-1 .. D14-4, G07-1 .. G07-3, B06-1 .. B06-7, B14-1 .. B14-3, B17-1/2, D03-5, D16-5, D17-6.
 """
 
 from __future__ import annotations
 
 import math
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import flet as ft
@@ -13,9 +14,19 @@ import numpy as np
 import pandas as pd
 import pytest
 
+import etf_cockpit.application.backtest_service as backtest_service
+import etf_cockpit.application.reference_context as reference_context
+import etf_cockpit.backtest.engine as engine
+from etf_cockpit.analysis import stock_universe
 from etf_cockpit.app.pages import backtests
 from etf_cockpit.backtest import benchmarks
 from etf_cockpit.backtest.engine import ai_added_value_vs_baseline
+from etf_cockpit.core.config import load_config
+from etf_cockpit.data.etf_structure import LocalStructuralEvidence
+from etf_cockpit.data.fx_data import sample_fx_rates
+from etf_cockpit.data.sample_data import generate_sample_prices
+from etf_cockpit.features.feature_pipeline import _resolve_quote_currencies
+from etf_cockpit.portfolio import benchmark_reference
 from etf_cockpit.backtest.metrics import (
     _empty_tail_diagnostics,
     _observed_returns,
@@ -304,3 +315,128 @@ def test_G07_3_nan_metrics_are_not_plotted_and_the_insight_is_unavailable(tmp_pa
     assert str(captured["insight"]).startswith("Unavailable:")
     cells = [row["cagr"] for rows in tables for row in rows if isinstance(row.get("cagr"), ft.Text)]
     assert [cell.value for cell in cells] == ["Unavailable"]
+
+
+_END = date(2026, 6, 26)
+
+
+@pytest.fixture(scope="module")
+def sample_panel():
+    config = load_config()
+    return config, generate_sample_prices(config, periods=340, end_date=_END)
+
+
+@pytest.fixture(scope="module")
+def _small_report(sample_panel):
+    config, prices = sample_panel
+    return engine.run_backtest(config, prices, rebalance_frequency_days=42)
+
+
+# ---------------------------------------------------------------------------
+# T-B06: rows known after the cut-off are not decision evidence
+# ---------------------------------------------------------------------------
+
+_WINDOW = {"start_date": "2025-01-01", "end_date": "2025-01-10"}
+
+
+def _stamped(rows: list[tuple[str, str, float, str | None]]) -> pd.DataFrame:
+    return pd.DataFrame(rows, columns=["date", "etf_id", "adjusted_close", "known_at"])
+
+
+_LATE_ROW = ("2025-01-01", "A", 100.0, "2025-01-10T00:00:00Z")
+
+
+def test_B06_1_clip_drops_a_row_known_after_the_cutoff() -> None:
+    frame = _stamped([_LATE_ROW])
+    early = benchmark_reference.clip_to_decision_window(frame, **_WINDOW, decision_time="2025-01-03T23:59:59Z")
+    assert early.empty
+    later = benchmark_reference.clip_to_decision_window(frame, **_WINDOW, decision_time="2025-01-10T00:00:00Z")
+    assert len(later) == 1
+
+
+def test_B06_2_prices_as_of_drops_a_row_known_after_the_session_end() -> None:
+    frame = _stamped([_LATE_ROW, ("2025-01-02", "A", 101.0, "2025-01-02T21:00:00Z")])
+    kept = backtest_service._prices_as_of(frame, date(2025, 1, 3))
+    assert kept["date"].tolist() == ["2025-01-02"]
+
+
+def _binding(frame: pd.DataFrame, decision_time: str = "2025-01-03T23:59:59Z"):
+    window = {**_WINDOW, "decision_time": decision_time}
+    return benchmark_reference.adjusted_price_snapshot_binding(frame, calculation_window=window)
+
+
+def test_B06_3_rows_known_after_the_cutoff_change_neither_the_clip_nor_the_binding() -> None:
+    base = _stamped([("2025-01-02", "A", 100.0, "2025-01-02T21:00:00Z"), ("2025-01-03", "A", 101.0, "2025-01-03T21:00:00Z")])
+    extended = pd.concat(
+        [base, _stamped([("2025-01-02", "B", 50.0, "2025-01-09T00:00:00Z"), ("2025-01-03", "A", 99.0, "2025-01-09T00:00:00Z")])],
+        ignore_index=True,
+    )
+    window = {**_WINDOW, "decision_time": "2025-01-03T23:59:59Z"}
+    pd.testing.assert_frame_equal(
+        benchmark_reference.clip_to_decision_window(base, **window).reset_index(drop=True),
+        benchmark_reference.clip_to_decision_window(extended, **window).reset_index(drop=True),
+    )
+    benchmark_reference._BINDING_CACHE.clear()
+    binding_base = _binding(base)
+    assert binding_base is not None
+    assert _binding(extended) == binding_base
+
+
+def test_B06_4_bindings_of_frames_that_differ_only_in_known_at_differ() -> None:
+    rows = [("2025-01-02", "A", 100.0, "2025-01-02T21:00:00Z"), ("2025-01-03", "A", 101.0, "2025-01-03T21:00:00Z")]
+    early = _stamped(rows)
+    late = _stamped([rows[0], (*rows[1][:3], "2025-01-10T00:00:00Z")])
+    assert early[["date", "etf_id", "adjusted_close"]].equals(late[["date", "etf_id", "adjusted_close"]])
+    benchmark_reference._BINDING_CACHE.clear()
+    first = _binding(early)
+    second = _binding(late)
+    assert first is not None and second is not None
+    assert first["price_snapshot_checksum"] != second["price_snapshot_checksum"]
+
+
+def test_B06_5_rows_without_known_at_stay_in_both_helpers() -> None:
+    frame = _stamped([("2025-01-02", "A", 100.0, None), ("2025-01-03", "A", 101.0, "")])
+    clipped = benchmark_reference.clip_to_decision_window(frame, **_WINDOW, decision_time="2025-01-03T23:59:59Z")
+    assert len(clipped) == 2
+    assert len(backtest_service._prices_as_of(frame, date(2025, 1, 3))) == 2
+
+
+def test_B06_6_unavailable_reference_hands_the_runner_no_later_date(monkeypatch, tmp_path) -> None:
+    config = load_config()
+    prices = generate_sample_prices(config, periods=60, end_date=date(2026, 6, 26))
+    seen: dict[str, pd.Timestamp] = {}
+
+    def fake_regimes(_config, run_prices, **_kwargs):
+        seen["last_session"] = pd.to_datetime(run_prices["date"]).max()
+        raise engine.BacktestDataUnavailableError("stop after capturing the price window")
+
+    as_of = pd.Timestamp(sorted(pd.to_datetime(prices["date"]).unique())[30]).date()
+    monkeypatch.setattr(backtest_service, "BACKTESTS_DIR", tmp_path)
+    monkeypatch.setattr(backtest_service, "load_prices", lambda **_kwargs: prices.copy())
+    monkeypatch.setattr(backtest_service, "load_fundamental_evidence", pd.DataFrame)
+    monkeypatch.setattr(
+        backtest_service,
+        "_load_local_structural_evidence",
+        lambda: LocalStructuralEvidence(pd.DataFrame(), pd.DataFrame(), pd.DataFrame(), pd.DataFrame()),
+    )
+    monkeypatch.setattr(backtest_service, "_open_backtest_calendar_identity_resolver", lambda: (None, None))
+    monkeypatch.setattr(backtest_service, "run_backtest_cost_regimes", fake_regimes)
+    service = backtest_service.BacktestService(config, universe_revision="b06")
+    assert service.reference_context.resolution is None  # the reference is unavailable
+    service.run_backtest(as_of_date=as_of)
+    assert seen["last_session"].date() <= as_of
+
+
+def test_B06_7_live_decision_time_and_an_explicit_universe_decision_time() -> None:
+    now = datetime(2026, 12, 10, 12, 0, tzinfo=timezone.utc)
+    assert stock_universe.live_decision_time((now - timedelta(days=4)).date(), now) == now
+    stale = (now - timedelta(days=6)).date()
+    assert stock_universe.live_decision_time(stale, now) == datetime(stale.year, stale.month, stale.day, 23, 59, 59, tzinfo=timezone.utc)
+    assert "A replay passes its decision time explicitly" in (stock_universe.live_decision_time.__doc__ or "")
+    stamp = datetime(2025, 3, 1, 9, 30, tzinfo=timezone.utc)
+    result = stock_universe.build_universe_evidence([], pd.DataFrame(), stamp, config={"sources": {"chain": ["sec_edgar"]}})
+    assert result.decision_time == stamp
+
+
+def test_B06_8_report_metadata_states_the_price_vintage(_small_report) -> None:
+    assert _small_report.metadata["price_vintage_basis"] == "latest_vintage_known_at_decision_cutoff"

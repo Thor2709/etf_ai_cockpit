@@ -103,7 +103,13 @@ def _prices_as_of(prices: pd.DataFrame, as_of_date: date | None) -> pd.DataFrame
     if as_of_date is None or not isinstance(prices, pd.DataFrame) or prices.empty or "date" not in prices.columns:
         return prices
     sessions = pd.to_datetime(prices["date"], errors="coerce", utc=True).dt.tz_localize(None).dt.normalize()
-    return prices.loc[sessions <= pd.Timestamp(as_of_date)].copy()
+    keep = sessions <= pd.Timestamp(as_of_date)
+    if "known_at" in prices.columns:
+        # A row learned after the end of ``as_of_date`` is not evidence of that date (no stamp: kept, as before).
+        known = pd.to_datetime(prices["known_at"], errors="coerce", utc=True, format="mixed")
+        cutoff = pd.Timestamp(as_of_date, tz="UTC") + pd.Timedelta(days=1) - pd.Timedelta(microseconds=1)
+        keep &= known.isna() | (known <= cutoff)
+    return prices.loc[keep].copy()
 
 
 def _json_safe_records(frame: pd.DataFrame) -> list[dict[str, object]]:

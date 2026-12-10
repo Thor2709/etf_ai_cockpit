@@ -1814,6 +1814,7 @@ def run_backtest(
         cost_regime = COST_REGIME_MODELLED
     metadata["cost_regime"] = cost_regime
     metadata["cost_stress_multiplier"] = stress_multiplier
+    metadata["price_vintage_basis"] = "latest_vintage_known_at_decision_cutoff"
     metadata["is_execution_evidence"] = False
     metadata["cost_regime_note"] = (
         _FLAT_COST_NOT_EVIDENCE
