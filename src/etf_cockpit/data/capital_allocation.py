@@ -665,7 +665,7 @@ def _equity_reconciliation(flow_rows: pd.DataFrame, point_rows: pd.DataFrame, pr
 
 def _share_reconciliation(flow_rows: pd.DataFrame, point_rows: pd.DataFrame, previous_rows: pd.DataFrame, *, period: str, action_evidence: Mapping[str, object]) -> dict[str, object]:
     checks: list[tuple[str, dict[str, object], dict[str, object]]] = [
-        ("shares_outstanding", _first_metric_value(point_rows, ("shares_outstanding", "basic_shares")), _first_metric_value(previous_rows, ("shares_outstanding", "basic_shares"))),
+        ("shares_outstanding", _metric_value(point_rows, "shares_outstanding"), _metric_value(previous_rows, "shares_outstanding")),
     ]
     discrepancies: list[float] = []
     source_items: list[dict[str, object]] = []
@@ -677,7 +677,8 @@ def _share_reconciliation(flow_rows: pd.DataFrame, point_rows: pd.DataFrame, pre
                 "share_count_roll_forward", "unavailable",
                 "current_shares - prior_shares * split_factor = shares_issued - shares_repurchased",
                 period, None, "shares", _sources(current, previous, issued, repurchased),
-                "share_issuance_or_repurchase_and_corporate_action_evidence_required",
+                "point_in_time_share_count_required" if current["value"] is None or previous["value"] is None
+                else "share_issuance_or_repurchase_and_corporate_action_evidence_required",
             )
         factor = float(action_evidence["split_factor"])
         residual = (float(current["value"]) - float(previous["value"]) * factor) - (float(issued["value"]) - float(repurchased["value"]))

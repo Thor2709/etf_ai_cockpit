@@ -374,3 +374,29 @@ def test_a12_4_reported_other_movements_that_do_not_explain_it_fail() -> None:
     assert check["status"] == "failed" and check["value"] == pytest.approx(15.0)
 
 
+# --- T-A13: share roll-forward uses point-in-time shares only ---------------------------------------------------------
+
+
+def _share_check(opening: float, closing: float, issued: float, repurchased: float, *, metric: str = "shares_outstanding", factor: float = 1.0) -> dict[str, object]:
+    from etf_cockpit.data.capital_allocation import _share_reconciliation
+
+    flows = pd.DataFrame([_fact(2025, "shares_issued", issued), _fact(2025, "shares_repurchased", repurchased)])
+    point = pd.DataFrame([_fact(2025, metric, closing, instant=True)])
+    previous = pd.DataFrame([_fact(2024, metric, opening, instant=True)])
+    return _share_reconciliation(flows, point, previous, period="FY2025", action_evidence={"status": "available", "split_factor": factor})
+
+
+def test_a13_1_a_weighted_average_share_count_does_not_enter_the_roll_forward() -> None:
+    check = _share_check(100.0, 104.0, 6.0, 2.0, metric="basic_shares")
+    assert check["status"] == "unavailable"
+    assert check["limitation"] == "point_in_time_share_count_required"
+
+
+def test_a13_2_point_in_time_shares_reconcile() -> None:
+    check = _share_check(100.0, 104.0, 6.0, 2.0)
+    assert check["status"] == "passed" and check["value"] == pytest.approx(0.0)
+
+
+def test_a13_3_point_in_time_shares_reconcile_across_a_split() -> None:
+    check = _share_check(100.0, 208.0, 10.0, 2.0, factor=2.0)
+    assert check["status"] == "passed" and check["value"] == pytest.approx(0.0)
