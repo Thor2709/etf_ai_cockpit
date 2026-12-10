@@ -338,17 +338,22 @@ def _describe_file(path: Path) -> dict[str, object]:
     return {"kind": "other"}
 
 
+EXCLUDED_PERSISTED_FILES = ("data/universe/universe_store.json",)  # tracked seed copy; its structure is pinned by G03-5
+
+
 def persisted_schema_section(root: Path) -> dict[str, object]:
     data = root / "data"
     files: dict[str, object] = {}
     for path in sorted(data.rglob("*")):
-        if not path.is_file() or path.name == ".atomic-write-group.guard" or ".schema_versions" in path.parts or path.parent == data / "universe":
+        if not path.is_file() or path.name == ".atomic-write-group.guard" or ".schema_versions" in path.parts:
+            continue
+        if path.relative_to(root).as_posix() in EXCLUDED_PERSISTED_FILES:
             continue
         relative = _SCORE_RUN_NAME.sub(_SCORE_RUN_MASK, path.relative_to(root).as_posix())
         relative = _FEATURE_PRICE_DIGEST.sub(lambda match: f"{match.group(1)}<12hex>" + (f"{match.group(2)}<12hex>" if match.group(2) else ""), relative)
         relative = _FORECAST_REQUEST_DIGEST.sub(r"\1<sha256>", relative)
         files[relative] = _describe_file(path)
-    return {"excluded_fields": EXCLUDED_FIELDS, "files": files}
+    return {"excluded_fields": EXCLUDED_FIELDS, "excluded_files": list(EXCLUDED_PERSISTED_FILES), "files": files}
 
 
 def forecast_section(root: Path) -> dict[str, object]:
