@@ -2330,30 +2330,34 @@ def backup_paths(paths: Iterable[Path], backup_root: Path) -> BackupManifest:
 
 
 def verify_backup_manifest(manifest: BackupManifest) -> bool:
-    if not manifest.manifest_path.is_file():
+    """Return True only for a well-formed manifest whose backups match; never raise on malformed content."""
+    try:
+        payload = json.loads(manifest.manifest_path.read_bytes().decode("utf-8"))
+    except (OSError, ValueError, RecursionError):  # ValueError: JSON and UTF-8 decode errors
+        return False
+    if not isinstance(payload, dict) or type(payload.get("schema_version")) is not int or payload["schema_version"] != 1:
+        return False
+    recorded_entries = payload.get("entries")
+    if not isinstance(recorded_entries, list) or len(recorded_entries) != len(manifest.entries):
         return False
     try:
-        payload = json.loads(manifest.manifest_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        for entry, recorded in zip(manifest.entries, recorded_entries, strict=True):
+            expected = {
+                "source_path": str(entry.source_path),
+                "backup_path": str(entry.backup_path),
+                "sha256": entry.sha256,
+                "bytes_copied": entry.bytes_copied,
+            }
+            if not isinstance(recorded, dict) or recorded != expected or type(recorded["bytes_copied"]) is not int:
+                return False  # True == 1 in Python: the type is checked too
+            if (
+                not entry.backup_path.is_file()
+                or entry.backup_path.stat().st_size != entry.bytes_copied
+                or sha256_file(entry.backup_path) != entry.sha256
+            ):
+                return False
+    except OSError:
         return False
-    recorded_entries = payload.get("entries", ())
-    if len(recorded_entries) != len(manifest.entries):
-        return False
-    for entry, recorded in zip(manifest.entries, recorded_entries, strict=True):
-        expected = {
-            "source_path": str(entry.source_path),
-            "backup_path": str(entry.backup_path),
-            "sha256": entry.sha256,
-            "bytes_copied": entry.bytes_copied,
-        }
-        if recorded != expected:
-            return False
-        if (
-            not entry.backup_path.is_file()
-            or entry.backup_path.stat().st_size != entry.bytes_copied
-            or sha256_file(entry.backup_path) != entry.sha256
-        ):
-            return False
     return True
 
 
