@@ -1661,10 +1661,7 @@ def _forward_return_with_revisions(
         delisted = future.iloc[0:0]
     if not delisted.empty:
         terminal = delisted.loc[delisted["_date"].eq(delisted["_date"].min())].iloc[-1]
-        return _terminal_return(
-            terminal.get("delisting_return"), terminal["_close"], entry,
-            require_verified_payoff=price_multiplier is not None,
-        )
+        return _terminal_return(terminal.get("delisting_return"), terminal["_close"], entry)
     target = future.loc[future["_date"].eq(target_session)]
     if len(target) != 1 or not _finite(target.iloc[0]["_close"]) or float(target.iloc[0]["_close"]) <= 0:
         return None, "target_price_unavailable"
@@ -1688,13 +1685,13 @@ def _target_return(
     return (None, "target_fx_unavailable") if value is None else (value / entry - 1.0, "available")
 
 
-def _terminal_return(
-    reported: object, price: object, entry: float, *, require_verified_payoff: bool,
-) -> tuple[float | None, str]:
-    if require_verified_payoff and pd.isna(reported):
+def _terminal_return(reported: object, price: object, entry: float) -> tuple[float | None, str]:
+    """The outcome of a delisted position for every caller: only a reported total loss (-1) is verified (H-32)."""
+
+    if pd.isna(reported):
         return None, "delisting_terminal_payoff_unverified"
     value, status = _delisting_outcome(reported, price, entry)
-    if require_verified_payoff and value is not None and value != -1.0:
+    if value is not None and value != -1.0:
         return None, "delisting_return_holding_period_basis_unverified"
     return value, status
 
@@ -1787,10 +1784,7 @@ def _forward_returns(
         if first < len(flagged) and flagged[first] < end:  # delisted inside the window
             terminal_day = days[flagged[first]]
             terminal = flagged[np.searchsorted(days[flagged], terminal_day, "right") - 1]
-            results.append(_terminal_return(
-                None if reported is None else reported[terminal], float(close[terminal]), entry,
-                require_verified_payoff=price_multiplier is not None,
-            ))
+            results.append(_terminal_return(None if reported is None else reported[terminal], float(close[terminal]), entry))
         elif end - low != 1 or not (np.isfinite(close[low]) and close[low] > 0):
             results.append((None, "target_price_unavailable"))
         else:

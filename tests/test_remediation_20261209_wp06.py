@@ -1151,3 +1151,49 @@ def test_k01_7_the_kernel_and_its_python_reference_agree_bit_for_bit() -> None:
     expected = table[1:] / table[:-1]
     assert ratios.tobytes() == expected.tobytes() and len(rows_out) == 37
 
+
+# T-K16 (AUD-026.a, AUD-026.b, DELTA-10-03)
+
+def _delisting_rows(reported) -> tuple[pd.DataFrame, pd.Timestamp, date]:
+    first, last = pd.Timestamp("2024-01-02T22:00:00Z"), pd.Timestamp("2024-01-04T22:00:00Z")
+    rows = pd.DataFrame({
+        "instrument_id": "A", "date": [first.date(), last.date()], "known_at": [first, last],
+        "currency": "EUR", "adjusted_close": [100.0, 50.0], "delisted": [False, True], "delisting_return": [math.nan, reported],
+    })
+    return rows, first, last.date()
+
+
+_K16 = [
+    (0.25, (None, "delisting_return_holding_period_basis_unverified")),
+    (-1.0, (-1.0, "available_delisting_return")),
+    (float("nan"), (None, "delisting_terminal_payoff_unverified")),
+]
+
+
+@pytest.mark.parametrize("duplicated", [False, True], ids=["batched", "revision_path"])
+@pytest.mark.parametrize(("reported", "expected"), _K16, ids=["partial", "total_loss", "none"])
+def test_k16_1_the_strict_payoff_rule_holds_without_a_multiplier(reported, expected, duplicated) -> None:
+    rows, first, target = _delisting_rows(reported)
+    rows = pd.concat([rows, rows], ignore_index=True) if duplicated else rows
+    assert rv._forward_returns(rows, [first], [target]) == [expected]
+    assert rv._forward_return(rows, "A", first, 2, target_session=target) == expected
+
+
+@pytest.mark.parametrize("duplicated", [False, True], ids=["batched", "revision_path"])
+@pytest.mark.parametrize(("reported", "expected"), _K16, ids=["partial", "total_loss", "none"])
+def test_k16_2_the_same_results_with_a_multiplier(reported, expected, duplicated) -> None:  # pin
+    rows, first, target = _delisting_rows(reported)
+    rows = pd.concat([rows, rows], ignore_index=True) if duplicated else rows
+    assert rv._forward_returns(rows, [first], [target], price_multiplier=lambda *_: 1.0) == [expected]
+
+
+def test_k16_3_two_cutoffs_on_one_date_keep_both_rows_and_get_no_benchmark_value() -> None:  # pin
+    inputs = _pit_inputs()
+    first, second = "2023-12-31T10:00:00Z", "2023-12-31T15:00:00Z"
+    inputs["decision_times"] = [first, second]
+    comparator = pd.concat([inputs["benchmark_returns"]] * 2, ignore_index=True)
+    replay = rv.replay_rank_panel(
+        inputs["evidence"], inputs["memberships"], inputs["prices"], inputs["costs"], comparator,
+        inputs["cash_returns"], [first, second], policy=inputs["policy"])
+    assert sorted(set(replay.rows["decision_time"])) == [first, second]
+    assert replay.rows["benchmark_net_return"].isna().all()
