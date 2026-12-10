@@ -232,27 +232,34 @@ def compute_earnings_events(
 def record_earnings_events(
     store: BitemporalStore, instrument_id: str, events: list[dict], *, run_id: str, revised_at: datetime | None = None,
 ) -> None:
-    """Append available features as observed rows; rows already stored are skipped.
+    """Append available features as observed rows; an unchanged stored row is skipped.
 
-    With ``revised_at``, a stored row whose release time was unavailable and is now known gets a new
-    revision, available from ``revised_at`` (never earlier), so an earlier decision never sees it.
+    With ``revised_at`` (the knowledge time of the recomputation), a stored row whose value, availability evidence
+    or release time changed gets a new revision, and a feature that is no longer available is withdrawn
+    (retraction); both are available from ``revised_at`` (never earlier), so an earlier decision never sees them.
+    No stored row is changed or deleted.
     """
     latest = {}
     for item in store.observations(DATASET_ID, entity_id=instrument_id):
         if item.stable_id not in latest or item.revision > latest[item.stable_id].revision:
             latest[item.stable_id] = item
     for event in events:
+        confidence = "exact" if event["exact_acceptance"] else "inferred"
         for feature, result in event["features"].items():
             stable_id = f"{event['quarter_end']}:{feature}"
+            previous = latest.get(stable_id)
             if result["status"] != "available":
+                if previous is not None and previous.status == "active" and revised_at is not None:
+                    store.record_retraction(previous.observation_id, available_at=revised_at, run_id=run_id,
+                                            reason=f"recomputed_unavailable:{result.get('reason')}")
                 continue
             value = {"feature": feature, "value": result["value"], "event_key": event["quarter_end"],
                      "event_definition": "sec_receipt", "sec_receipt_time": event["sec_receipt_time"],
                      "public_announcement_time": event.get("public_announcement_time", "unavailable"), "pit_grade": "observed", "inputs": result["inputs"]}
             revision, available_at = 1, result["available_at"]
-            previous = latest.get(stable_id)
             if previous is not None:
-                if revised_at is None or previous.value.get("public_announcement_time") != "unavailable" or value["public_announcement_time"] == "unavailable":
+                unchanged = previous.status == "active" and previous.value == value and previous.availability_confidence == confidence
+                if unchanged or revised_at is None:  # a correction needs its knowledge time
                     continue
                 revision = previous.revision + 1
                 available_at = max(datetime.fromisoformat(previous.available_at), datetime.fromisoformat(result["available_at"]), revised_at)
@@ -262,25 +269,38 @@ def record_earnings_events(
                     json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest(),
                 revision=revision, valid_from=event["sec_receipt_time"], published_at=event["sec_receipt_time"],
                 observed_at=event["sec_receipt_time"], available_at=available_at, run_id=run_id,
-                revised_at=revised_at if revision > 1 else None,
-                availability_confidence="exact" if event["exact_acceptance"] else "inferred",
+                revised_at=revised_at if revision > 1 else None, availability_confidence=confidence,
             )
 
 
 def earnings_information_features(store: BitemporalStore, feature_store: LocalFeatureStore, instrument_id: str) -> pd.DataFrame:
-    """Register the features and return panel input rows; one row per event and availability time."""
+    """Register the features and return panel input rows; one row per event and availability time.
+
+    A withdrawn (retracted) feature reads as ``None`` from its retraction time. ``availability_confidence`` is
+    ``inferred`` when any feature value of the row comes from an inferred observation.
+    """
     for feature in FEATURES:
         feature_store.register_feature(FeatureDefinition(
             feature, feature, units="ratio" if feature.startswith("sue") else "decimal", source_dataset=DATASET_ID))
     rows: dict[tuple[str, str], dict] = {}
     known: dict[str, dict] = {}
-    for item in sorted(store.observations(DATASET_ID, entity_id=instrument_id), key=lambda o: o.available_at):
-        if item.status != "active":
+    inferred: dict[str, set[str]] = {}
+    grade: dict[str, str] = {}
+    for item in sorted(store.observations(DATASET_ID, entity_id=instrument_id), key=lambda o: (o.available_at, o.revision)):
+        event, feature = item.stable_id.rsplit(":", 1)
+        state = known.setdefault(event, {name: None for name in FEATURES})
+        marks = inferred.setdefault(event, set())
+        if item.status == "retracted":
+            state[feature] = None
+            marks.discard(feature)
+        elif item.status == "active":
+            state[feature] = item.value["value"]
+            grade[event] = item.value["pit_grade"]
+            (marks.add if item.availability_confidence == "inferred" else marks.discard)(feature)
+        else:
             continue
-        event = item.value["event_key"]
-        known.setdefault(event, {name: None for name in FEATURES})[item.value["feature"]] = item.value["value"]
         rows[(event, item.available_at)] = {
             "instrument_id": instrument_id, "date": item.valid_from[:10], "available_at": item.available_at,
-            "pit_grade": item.value["pit_grade"], **known[event],
+            "pit_grade": grade.get(event, "observed"), "availability_confidence": "inferred" if marks else "exact", **state,
         }
-    return pd.DataFrame(list(rows.values()), columns=["instrument_id", "date", "available_at", "pit_grade", *FEATURES])
+    return pd.DataFrame(list(rows.values()), columns=["instrument_id", "date", "available_at", "pit_grade", "availability_confidence", *FEATURES])
