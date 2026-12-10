@@ -290,7 +290,7 @@ def test_e04_4_the_protocol_applies_the_thresholds(tmp_path, monkeypatch) -> Non
 
     def run(root, dsr, pbo, q):
         monkeypatch.setattr(protocol, "_deflated_sharpe", lambda *args, **kwargs: dsr)
-        monkeypatch.setattr(protocol, "_pbo_probability", lambda *args, **kwargs: (pbo, None))
+        monkeypatch.setattr(protocol, "_pbo_probability", lambda *args, **kwargs: (pbo, None, None))  # T-L02 (AUD-028): a third value, the split basis
         monkeypatch.setattr(protocol, "_by_adjusted", lambda p_values: [q] * len(p_values))
         return _registered(root, scores, spec, **options)
 
