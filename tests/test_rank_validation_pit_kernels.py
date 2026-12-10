@@ -233,7 +233,12 @@ def _replay_frames(names: int = 6, sessions: int = 30) -> dict[str, object]:
     costs = pd.DataFrame([{"instrument_id": f"I{item}", "known_at": "2023-12-01T00:00:00Z", "round_trip_cost_bps": 10.0 + item,
                            "cost_model_id": COST_MODEL_ID} for item in range(names)])
     texts = [f"{day.isoformat()}T23:59:59Z" for day in decisions]
-    comparator = pd.DataFrame([{"decision_date": day.isoformat(), "net_return": 0.001} for day in decisions])
+    comparator = pd.DataFrame([  # bound to the window of the stock returns: entry one session later, exit 3 sessions after that
+        {"decision_date": day.isoformat(), "net_return": 0.001, "forward_window_start": days[days.index(day) + 1].isoformat(),
+         "forward_window_end": days[days.index(day) + 4].isoformat(), "currency": "EUR", "comparator_id": "bench",
+         "return_basis": "simple_total_return"}
+        for day in decisions
+    ])
 
     def evidence(shift: float) -> pd.DataFrame:
         return pd.DataFrame([

@@ -133,7 +133,8 @@ def test_delisted_asset_missing_prices_gives_conditional_label_never_zero_pnl(co
     assert report.metadata["date_range_end"] <= pd.Timestamp(cutoff).date()
     assert np.isfinite(report.equity_curves.dropna().to_numpy()).all()
     # Complete history keeps the unconditional label only with explicit point-in-time membership evidence.
-    evidence = {"status": "point_in_time_verified", "source_id": "membership-fixture"}
+    evidence = {"status": "point_in_time_verified", "source_id": "membership-fixture", "dataset_sha256": "a" * 64,
+        "coverage_start": "1900-01-01", "coverage_end": "2999-12-31", "includes_delisted": True}
     enabled_panel = prices[prices["etf_id"].isin(config.universe.enabled_ids)]
     full = run_backtest(config, enabled_panel, rebalance_frequency_days=42, point_in_time_membership_evidence=evidence)
     assert full.metadata["survivorship_label"] != SURVIVORSHIP_CONDITIONAL

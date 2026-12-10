@@ -10,7 +10,7 @@ from etf_cockpit.analysis.decision.rank_validation import window_decision_times
 from etf_cockpit.data.sp500_capture import COVERAGE_COLUMNS, COVERAGE_RELATIVE_PATH
 from etf_cockpit.data.universe_membership import import_licensed_history, membership_frame
 from etf_cockpit.portfolio.costs import COST_MODEL_ID
-from tests.test_decision_rank_validation import _policy
+from tests.test_decision_rank_validation import _policy, _window_cash_rows
 
 SCOPE = "listing:sp500:all"
 _STORED = "2026-11-15T00:00:00+00:00"  # licensed history acquired long after the replayed sessions
@@ -45,13 +45,14 @@ def _inputs(tmp_path):
         for t, day in enumerate(days)
         for close in [100.0 * math.exp(0.0004 * (i + 1) * t + 0.03 * math.sin(t / (4.0 + i)))]
     ])
-    times, _ = window_decision_times(prices, 1, step_sessions=20, holding_period_sessions=20)
+    times, _ = window_decision_times(prices, 1, step_sessions=20, holding_period_sessions=20,
+                                     execution_delay_sessions=1)
     prices.to_parquet(tmp_path / "prices.parquet")
     pd.DataFrame([
         {"instrument_id": f"I{i}", "known_at": "2023-01-01T00:00:00Z", "round_trip_cost_bps": 10.0, "cost_model_id": COST_MODEL_ID}
         for i in range(6)
     ]).to_csv(tmp_path / "costs.csv", index=False)
-    pd.DataFrame([{"decision_date": text[:10], "net_return": 0.0001} for text in times]).to_csv(tmp_path / "cash.csv", index=False)
+    _window_cash_rows(prices, times, 20).to_csv(tmp_path / "cash.csv", index=False)
     files = dict(prices_path=tmp_path / "prices.parquet", costs_path=tmp_path / "costs.csv", cash_path=tmp_path / "cash.csv")
     return times, files
 

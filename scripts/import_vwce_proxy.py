@@ -54,6 +54,8 @@ def import_vwce_proxy(root: Path, *, provider: object = None, known_at: datetime
         if rows is not None and not rows.empty:
             parts.append(rows)
     quarantined = pd.concat(parts, ignore_index=True) if parts else None
+    if quarantined is None:  # a clean import replaces the file of an older one
+        quarantined = result.data.iloc[0:0].assign(quarantine_reason=pd.Series(dtype=object))
     frame = result.data.reset_index(drop=True)
     stamp = known_at or result.metadata.ingested_at
     check = validate_vwce_proxy_series(frame, known_at=stamp, provider_metadata=result.metadata)
@@ -67,7 +69,7 @@ def import_vwce_proxy(root: Path, *, provider: object = None, known_at: datetime
         "currency": "EUR", "source": "yfinance", "splice_date": VWCE_SPLICE_DATE.isoformat(),
         "first_date": check.first_date, "last_date": check.last_date, "rows": len(stored),
         "known_at": pd.Timestamp(stamp).isoformat(), "execution_allowed": False,
-        "quarantined_rows": {} if quarantined is None else {
+        "quarantined_rows": {
             str(reason): int(count) for reason, count in quarantined["quarantine_reason"].value_counts().sort_index().items()
         },
     }
@@ -79,11 +81,10 @@ def import_vwce_proxy(root: Path, *, provider: object = None, known_at: datetime
         AtomicWriteRequest(sidecar, json.dumps(manifest, indent=2, sort_keys=True).encode("utf-8"),
                            lambda path: json.loads(path.read_text(encoding="utf-8"))),
     ]
-    if quarantined is not None:  # kept like the nightly's data/quality/price_quarantine_*.parquet
-        rejected = io.BytesIO()
-        quarantined.to_parquet(rejected, index=False)
-        requests.append(AtomicWriteRequest(
-            reference / f"{VWCE_PROXY_FILE}_quarantine.parquet", rejected.getvalue(), lambda path: pd.read_parquet(path)))
+    rejected = io.BytesIO()  # kept like the nightly's data/quality/price_quarantine_*.parquet
+    quarantined.to_parquet(rejected, index=False)
+    requests.append(AtomicWriteRequest(
+        reference / f"{VWCE_PROXY_FILE}_quarantine.parquet", rejected.getvalue(), lambda path: pd.read_parquet(path)))
     atomic_write_group(requests)
     return parquet
 

@@ -110,11 +110,16 @@ def fetch_overnight_rates(root: Path, *, transport: Callable[[str], bytes] | Non
     return parquet
 
 
-def forward_cash_returns(rates: pd.DataFrame, sessions: Sequence[date], holding_period_sessions: int) -> pd.DataFrame:
-    """``decision_date, net_return, source`` per session with a full holding period of later sessions.
+def forward_cash_returns(
+    rates: pd.DataFrame, sessions: Sequence[date], holding_period_sessions: int, execution_delay_sessions: int,
+) -> pd.DataFrame:
+    """One row per decision session with a full window of later sessions, bound to that window.
 
-    The window runs from the decision session to the ``holding_period_sessions``-th later session, as rank validation's
-    forward return. Each overnight rate accrues ``rate/100 * days/360`` over the calendar days it applies in the window.
+    The window runs from the ``execution_delay_sessions``-th session after the decision session to the
+    ``holding_period_sessions``-th session after that: the entry and exit of rank validation's forward return.  Each
+    overnight rate accrues ``rate/100 * days/360`` over the calendar days it applies in the window.  The rows carry
+    ``forward_window_start``, ``forward_window_end``, ``currency``, ``comparator_id`` and ``return_basis``; the replay
+    uses a row only when its window equals the window of the stock return.
     """
 
     ordered = rates.sort_values("rate_date", ignore_index=True)
@@ -123,10 +128,11 @@ def forward_cash_returns(rates: pd.DataFrame, sessions: Sequence[date], holding_
     sources = ordered["source"].astype(str).tolist()
     calendar = sorted(set(sessions))
     rows = []
-    for position, decision in enumerate(calendar[: max(len(calendar) - holding_period_sessions, 0)]):
-        end = calendar[position + holding_period_sessions]
-        index = bisect_right(days, decision) - 1
-        growth, cursor, used = 1.0, decision, set()
+    for position, decision in enumerate(calendar[: max(len(calendar) - holding_period_sessions - execution_delay_sessions, 0)]):
+        start = calendar[position + execution_delay_sessions]
+        end = calendar[position + execution_delay_sessions + holding_period_sessions]
+        index = bisect_right(days, start) - 1
+        growth, cursor, used = 1.0, start, set()
         while index >= 0 and cursor < end:
             if index + 1 >= len(days) or (days[index + 1] - days[index]).days > MAX_RATE_GAP_DAYS:
                 break  # the series stops or has a gap inside the window
@@ -135,5 +141,13 @@ def forward_cash_returns(rates: pd.DataFrame, sessions: Sequence[date], holding_
             used.add(sources[index])
             cursor, index = stop, index + 1
         if index >= 0 and cursor == end:
-            rows.append({"decision_date": decision.isoformat(), "net_return": growth - 1.0, "source": "+".join(sorted(used))})
-    return pd.DataFrame(rows, columns=["decision_date", "net_return", "source"])
+            rows.append({
+                "decision_date": decision.isoformat(), "net_return": growth - 1.0,
+                "forward_window_start": start.isoformat(), "forward_window_end": end.isoformat(),
+                "currency": "EUR", "comparator_id": "ecb_overnight_cash", "return_basis": "simple_total_return",
+                "source": "+".join(sorted(used)),
+            })
+    return pd.DataFrame(rows, columns=[
+        "decision_date", "net_return", "forward_window_start", "forward_window_end", "currency", "comparator_id",
+        "return_basis", "source",
+    ])
