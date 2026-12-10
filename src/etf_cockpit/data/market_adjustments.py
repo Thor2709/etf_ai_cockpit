@@ -743,7 +743,12 @@ def _action_group_key(action: CorporateAction) -> tuple[str, ...]:
     if action.action_type == CorporateActionType.SPLIT.value:
         # Providers name the same split differently: identity is (instrument, ex-date).
         return ("split", action.instrument_id, _event_date(action))
-    return (action.action_id, action.action_type)
+    # A cash action has no provider id in its key: two providers name one payment differently.
+    return (action.action_type, action.instrument_id, _event_date(action), action.currency or "")
+
+
+def _claim_terms(action: CorporateAction) -> tuple[float, float, float]:
+    return (action.cash_amount, action.quantity_factor, action.withholding_rate)
 
 
 @dataclass(frozen=True)
@@ -757,21 +762,61 @@ class _ResolvedActions:
 def _resolve_actions(actions: Sequence[CorporateAction], tolerance: float) -> _ResolvedActions:
     """Deduplicate actions across providers; disagreeing candidates are conflicts, never summed."""
 
-    groups: dict[tuple[str, ...], list[CorporateAction]] = defaultdict(list)
-    for action in actions:
-        groups[_action_group_key(action)].append(action)
     selected: list[CorporateAction] = []
     reconciliations: list[ProviderReconciliation] = []
     warnings: list[str] = []
     conflicts: list[tuple[CorporateAction, ...]] = []
-    for candidates in groups.values():
-        report = reconcile_provider_observations(candidates, tolerance=tolerance)
+
+    def quarantine(candidates: Sequence[CorporateAction], report: ProviderReconciliation) -> None:
         reconciliations.append(report)
-        if not report.available or report.selected_source_id is None:
-            warnings.append(f"quarantined_action:{candidates[0].action_id}")
-            conflicts.append(tuple(candidates))
+        warnings.append(f"quarantined_action:{candidates[0].action_id}")
+        conflicts.append(tuple(candidates))
+
+    # One provider id names one event: an id whose rows disagree (ex-date or terms) is quarantined whole.
+    by_id: dict[tuple[str, str], list[CorporateAction]] = defaultdict(list)
+    for action in actions:
+        if action.action_type != CorporateActionType.SPLIT.value:
+            by_id[(action.action_id, action.action_type)].append(action)
+    disputed: set[tuple[str, str]] = set()
+    for id_key, candidates in by_id.items():
+        report = reconcile_provider_observations(candidates, tolerance=tolerance)
+        if not report.available:
+            disputed.add(id_key)
+            quarantine(candidates, report)
+
+    groups: dict[tuple[str, ...], list[CorporateAction]] = defaultdict(list)
+    for action in actions:
+        if (action.action_id, action.action_type) not in disputed:
+            groups[_action_group_key(action)].append(action)
+    for key, candidates in groups.items():
+        if key[0] == CorporateActionType.SPLIT.value:
+            report = reconcile_provider_observations(candidates, tolerance=tolerance)
+            if not report.available or report.selected_source_id is None:
+                quarantine(candidates, report)
+                continue
+            reconciliations.append(report)
+            selected.append(next(item for item in candidates if item.source_id == report.selected_source_id))
             continue
-        selected.append(next(item for item in candidates if item.source_id == report.selected_source_id))
+        # Per key and provider the sorted claims are the events of that provider; all providers must agree.
+        claims: dict[str, dict[str, CorporateAction]] = defaultdict(dict)
+        for action in candidates:
+            claims[action.source].setdefault(action.action_id, action)
+        ordered = [sorted(items.values(), key=_claim_terms) for _, items in sorted(claims.items())]
+        first = ordered[0]
+        discrepancies = tuple(
+            f"{first[0].source_id}!={other[0].source_id}:action_terms"
+            for other in ordered[1:]
+            if len(other) != len(first)
+            or any(
+                not all(math.isclose(a, b, rel_tol=tolerance, abs_tol=tolerance) for a, b in zip(_claim_terms(left), _claim_terms(right), strict=True))
+                for left, right in zip(first, other, strict=True)
+            )
+        )
+        if discrepancies:
+            quarantine(candidates, ProviderReconciliation("quarantined", tuple(candidates), discrepancies, None, tolerance))
+            continue
+        reconciliations.append(ProviderReconciliation("reconciled", tuple(candidates), (), first[0].source_id, tolerance))
+        selected.extend(first)
     return _ResolvedActions(tuple(selected), tuple(reconciliations), tuple(warnings), tuple(conflicts))
 
 

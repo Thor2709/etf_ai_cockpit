@@ -10,6 +10,7 @@ import pandas as pd
 import pytest
 
 from etf_cockpit.data.market_adjustments import (
+    CorporateAction,
     FXObservation,
     apply_total_return_adjustments,
     derive_fx_cross,
@@ -34,6 +35,74 @@ def _fx(observation_id: str, authority: str, instant: str, rate: str) -> FXObser
         source_checksum=f"sha256:{observation_id}",
         authority=authority,
     )
+
+
+# --- T-K02 (AUD-012.a, AUD-012.c) -------------------------------------------------------------
+
+
+def _cash_action(provider: str, action_id: str, kind: str, amount: float | None = None, ratio: float | None = None):
+    return CorporateAction(
+        action_id=action_id,
+        instrument_id="US-ETF-001",
+        action_type=kind,
+        announced_at="2023-12-15T00:00:00Z",
+        effective_at="2024-01-10T00:00:00Z",
+        ex_date="2024-01-10",
+        payable_at="2024-01-20",
+        known_at="2024-01-02T00:00:00Z",
+        revision=1,
+        source=provider,
+        source_id=f"{provider}:{action_id}",
+        source_checksum=f"sha256:{provider}:{action_id}",
+        amount=amount,
+        ratio=ratio,
+        currency="USD" if amount is not None else None,
+    )
+
+
+_K02_DAYS = ["2024-01-09", "2024-01-10"]
+
+
+def _k02_prices(closes: list[float]) -> pd.DataFrame:
+    return pd.DataFrame({"date": _K02_DAYS, "close": closes, "currency": "USD"})
+
+
+def test_k02_1_one_dividend_from_two_providers_counts_once() -> None:
+    result = apply_total_return_adjustments(
+        _k02_prices([100.0, 100.0]),
+        (_cash_action("provider:a", "a:1", "dividend", 1.0), _cash_action("provider:b", "b:9", "dividend", 1.0)),
+    )
+
+    assert result.status == "available"
+    assert result.income_return == pytest.approx(0.01, rel=1e-12, abs=1e-12)
+
+
+def test_k02_2_equal_claim_lists_give_two_events_and_unequal_lists_quarantine() -> None:
+    agree = apply_total_return_adjustments(
+        _k02_prices([100.0, 100.0]),
+        (
+            _cash_action("provider:a", "a:1", "dividend", 0.5),
+            _cash_action("provider:a", "a:2", "dividend", 2.0),
+            _cash_action("provider:b", "b:1", "dividend", 0.5),
+            _cash_action("provider:b", "b:2", "dividend", 2.0),
+        ),
+    )
+    assert agree.status == "available"
+    assert agree.income_return == pytest.approx(0.025, rel=1e-12, abs=1e-12)
+
+    differ = apply_total_return_adjustments(
+        _k02_prices([100.0, 100.0]),
+        (
+            _cash_action("provider:a", "a:1", "dividend", 0.5),
+            _cash_action("provider:a", "a:2", "dividend", 2.0),
+            _cash_action("provider:b", "b:1", "dividend", 2.5),
+        ),
+    )
+    # The spec names the status `conflict`; the code has no such status, a conflict is `quarantined`.
+    assert differ.status == "quarantined"
+    assert differ.income_return is None
+    assert differ.total_return is None
+    assert any(item.startswith("quarantined_action:") for item in differ.warnings)
 
 
 def test_k02_4_official_quote_wins_over_a_later_provider_quote_of_the_same_day() -> None:
