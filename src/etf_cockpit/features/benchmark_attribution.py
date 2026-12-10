@@ -80,6 +80,10 @@ class AttributionResult:
     cash_knowledge_cutoff: str | None = None
     inflation_context: object = None
     source_return_coverage: float | None = None
+    # Estimands of the two alpha figures differ: the proxy is compounded, the t statistic tests the OLS intercept.
+    alpha_intercept: float | None = None
+    alpha_t_stat_estimand: str = "ols_intercept_of_period_returns"
+    alpha_proxy_estimand: str = "compounded_return_less_beta_times_compounded_benchmark"
 
     @property
     def broad_return(self) -> float | None:
@@ -168,6 +172,7 @@ def build_benchmark_attribution(
     beta, correlation = _beta_corr(broad_frame["instrument"], broad_frame["broad"])
     alpha_proxy = _alpha(instrument_return, benchmark_return, beta)
     alpha_t_stat = _alpha_t_stat(broad_frame["instrument"], broad_frame["broad"], beta)
+    alpha_intercept = _alpha_intercept(broad_frame["instrument"], broad_frame["broad"], beta)
 
     sector_return = sector_beta = sector_correlation = sector_relative_return = sector_alpha_proxy = None
     sector_sample_size = 0
@@ -238,6 +243,7 @@ def build_benchmark_attribution(
         status="available",
         reason="Broad benchmark attribution computed from overlapping clean returns.",
         source_return_coverage=coverage,
+        alpha_intercept=alpha_intercept,
         **cash,
     )
 
@@ -302,6 +308,12 @@ def _alpha(instrument_return: float | None, benchmark_return: float | None, beta
     return float(instrument_return - beta * benchmark_return)
 
 
+def _alpha_intercept(instrument: pd.Series, benchmark: pd.Series, beta: float | None) -> float | None:
+    if beta is None:
+        return None
+    return float(instrument.mean()) - beta * float(benchmark.mean())
+
+
 def _alpha_t_stat(instrument: pd.Series, benchmark: pd.Series, beta: float | None) -> float | None:
     if beta is None or len(instrument) < 3:
         return None
@@ -311,7 +323,7 @@ def _alpha_t_stat(instrument: pd.Series, benchmark: pd.Series, beta: float | Non
     slope_variation = float((centered_benchmark ** 2).sum())
     if not isfinite(slope_variation) or slope_variation <= 0:
         return None
-    intercept = float(instrument.mean()) - beta * mean_benchmark
+    intercept = _alpha_intercept(instrument, benchmark, beta)
     residuals = (instrument - instrument.mean()) - beta * centered_benchmark
     residual_variance = float((residuals ** 2).sum()) / (count - 2)
     intercept_variance = residual_variance * (1.0 / count + (mean_benchmark * mean_benchmark) / slope_variation)

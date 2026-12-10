@@ -396,11 +396,15 @@ def _price_frame(prices: pd.DataFrame, *, window: int, cutoff: pd.Timestamp | No
         clean = clean.dropna(subset=["date", "adjusted_close", "etf_id"])
         if clean.empty:
             return pd.DataFrame()
-        # Pivot only the last ``window`` clean dates up to the cutoff (the caller reads no other row); every
-        # instrument with a clean row stays a column, as in a pivot of the full history.
+        # Cut to the cutoff first: an instrument first listed after it gets no column, row or coverage count.
+        if cutoff is not None:
+            clean = clean.loc[clean["date"] <= cutoff]
+            if clean.empty:
+                return pd.DataFrame()
+        # Pivot only the last ``window`` clean dates (the caller reads no other row); every instrument with a
+        # clean row up to the cutoff stays a column, as in a pivot of the full history.
         instrument_ids = pd.Index(sorted(pd.unique(clean["etf_id"])), name="etf_id")
-        dates = clean["date"] if cutoff is None else clean["date"].loc[clean["date"] <= cutoff]
-        distinct = np.unique(dates.to_numpy())
+        distinct = np.unique(clean["date"].to_numpy())
         if len(distinct) > window:
             clean = clean.loc[clean["date"] >= distinct[-window]]
         pivot = clean.pivot_table(index="date", columns="etf_id", values="adjusted_close", aggfunc="last")
