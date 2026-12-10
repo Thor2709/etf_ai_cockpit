@@ -374,3 +374,12 @@ def test_e05_5_and_e07_3_labels_of_the_trial_count_and_the_selection_statistic()
         parameter_importance={}, peak_memory_mb=1.0, elapsed_seconds=1.0, stop_reason="done",
     )
     assert summary.to_dict()["trial_count_basis"] == "all_rows_no_dependence_discount"
+
+
+def test_a_trial_identical_to_the_baseline_gets_p_one_not_an_unavailable_family(tmp_path) -> None:
+    rng = np.random.default_rng(31)
+    baseline = rng.normal(0.0, 0.01, 80)
+    scores = {"baseline": baseline, "same": baseline.copy(), "better": baseline + rng.normal(0.01, 0.002, 80)}
+    report = _registered(tmp_path, scores, _spec(periods_per_year=12))
+    assert report.false_discovery_rate is not None
+    assert report.uncertainty["false_discovery_q_values"]["same"] == 1.0

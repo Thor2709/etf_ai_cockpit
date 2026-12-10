@@ -423,11 +423,12 @@ def _evaluate_trials(
         for trial_id, values in family_arrays.items():
             if trial_id == baseline_trial_id or trial_id == f"prior:{baseline_trial_id}":
                 continue
-            paired = _paired_mean_inference(
-                values[validation_indices] - baseline_validation[validation_indices],
-                definition,
-                paired_with=baseline_trial_id,
-            )
+            difference = values[validation_indices] - baseline_validation[validation_indices]
+            if not difference.any():  # identical to the baseline: no evidence of improvement, p = 1 (as the bootstrap gave)
+                p_values.append(1.0)
+                p_trials.append(str(trial_id))
+                continue
+            paired = _paired_mean_inference(difference, definition, paired_with=baseline_trial_id)
             p_value = paired.get("p_value")
             if paired.get("status") != "available" or not isinstance(p_value, (int, float)):
                 p_values = []
