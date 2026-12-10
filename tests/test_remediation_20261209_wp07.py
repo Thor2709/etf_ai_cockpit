@@ -898,7 +898,7 @@ def test_K11_6_the_engine_equity_already_holds_a_nan_row_at_a_skipped_session(sa
     # reindexes the equity to the full session grid (engine.py diagnostic_index), so the gap is a NaN row and the count stays 0.
     config, prices = sample_panel
     dates = sorted(prices["date"].unique())
-    skipped = dates[len(dates) // 2]
+    skipped = dates[-60]  # inside the equity window (it starts after 260 sessions)
     gapped = prices[~((prices["date"] == skipped) & (prices["etf_id"] == prices["etf_id"].iloc[0]))]
     report = engine.run_backtest(config, gapped, rebalance_frequency_days=42)
     assert report.metadata["missing_observation_rows"] == 1

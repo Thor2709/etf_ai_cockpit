@@ -2929,7 +2929,7 @@ def _probabilistic_sharpe(returns: pd.Series, *, benchmark_sharpe: float = 0.0) 
     """Probabilistic Sharpe ratio that treats the daily returns as independent (sqrt(n - 1)); None for fewer than 4 returns or no deviation."""
 
     returns = returns.dropna()
-    if len(returns) < 4 or float(returns.std()) <= 0:
+    if len(returns) < 4 or not float(returns.std()) > 1e-12:  # equal returns leave float noise, not zero
         return None
     sharpe_daily = float(returns.mean() / returns.std())
     benchmark_daily = benchmark_sharpe / np.sqrt(TRADING_DAYS_PER_YEAR)
