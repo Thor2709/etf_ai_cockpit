@@ -17,7 +17,7 @@ import numpy as np
 import pandas as pd
 
 from etf_cockpit.portfolio.optimiser_skfolio import SKFOLIO_METHODS, SkfolioUnavailable, solve_skfolio
-from etf_cockpit.portfolio.robust_risk import _covariance_estimators, _out_of_sample_selection, _psd_repair, _return_matrix, ledoit_wolf_covariance
+from etf_cockpit.portfolio.robust_risk import _covariance_estimators, _out_of_sample_selection, _psd_repair, _return_matrix, expected_shortfall, ledoit_wolf_covariance
 
 OPTIMISER_MODEL_VERSION = "portfolio-optimiser.v3"
 METHODS = (
@@ -786,11 +786,6 @@ def _cvar_tail_size(observations: int, alpha: float = CVAR_ALPHA) -> int:
     return int(math.ceil(float(alpha) * int(observations) - 1e-12))
 
 
-def _tail_mean(portfolio: np.ndarray, alpha: float = CVAR_ALPHA) -> float:
-    size = max(_cvar_tail_size(len(portfolio), alpha), 1)
-    return float(np.sort(portfolio)[:size].mean())
-
-
 def _cvar(returns: pd.DataFrame, constraints: OptimiserConstraints, ids: list[str], current: pd.Series | None = None) -> pd.Series:
     held = _held(current, ids)
     _require_feasible(constraints, ids, held)
@@ -812,12 +807,12 @@ def _cvar(returns: pd.DataFrame, constraints: OptimiserConstraints, ids: list[st
     from scipy import sparse
     from scipy.optimize import linprog  # lazy; scipy ships with scikit-learn, a base dependency
 
-    # min z + sum(u) / tail_size subject to u_t >= -r_t.w - z, u >= 0: the mean of the tail_size worst losses.
+    # min z + sum(u) / (alpha T) subject to u_t >= -r_t.w - z, u >= 0: the exact expected shortfall at alpha (Rockafellar-Uryasev).
     # With a turnover limit the columns t (cost 0) and the rows t_i >= |w_i - held_i|, sum(t) <= limit join the problem.
     observations, count = matrix.shape
     turnover = constraints.turnover_limit is not None and held is not None
     extra = count if turnover else 0
-    cost = np.concatenate([np.zeros(count), [1.0], np.full(observations, 1.0 / tail_size), np.zeros(extra)])
+    cost = np.concatenate([np.zeros(count), [1.0], np.full(observations, 1.0 / (CVAR_ALPHA * observations)), np.zeros(extra)])
     tail_rows = sparse.hstack([sparse.csr_matrix(-matrix), sparse.csr_matrix(-np.ones((observations, 1))), -sparse.identity(observations), sparse.csr_matrix((observations, extra))])
     masks = _group_masks(constraints, ids)
     group_rows = [sparse.hstack([sparse.csr_matrix(members.astype(float)), sparse.csr_matrix((1, 1 + observations + extra))]) for members, _ in masks]
@@ -1013,7 +1008,7 @@ def _objective(
         portfolio = returns.reindex(columns=covariance.index).to_numpy(float) @ vector
         if _cvar_tail_size(len(portfolio)) < MIN_CVAR_TAIL_OBSERVATIONS:
             return None, "cvar_daily_loss_5pct"
-        return float(-_tail_mean(portfolio)), "cvar_daily_loss_5pct"
+        return float(-expected_shortfall(portfolio, CVAR_ALPHA)), "cvar_daily_loss_5pct"
     if method == "maximum_diversification":
         volatility = np.sqrt(np.maximum(np.diag(matrix), 0.0))
         denominator = math.sqrt(variance)

@@ -122,7 +122,8 @@ def test_calc045_minimum_variance_is_the_constrained_optimum() -> None:
 
 
 def test_calc046_cvar_is_the_lp_optimum() -> None:
-    from etf_cockpit.portfolio.optimiser import PortfolioOptimiser, _tail_mean
+    from etf_cockpit.portfolio.optimiser import PortfolioOptimiser
+    from etf_cockpit.portfolio.robust_risk import expected_shortfall as _tail_mean  # T-F03b (CONSOL-061): _tail_mean is deleted; the exact expected shortfall equals it at n = 500 (tail mass 25)
 
     rng = np.random.default_rng(11)
     returns = pd.DataFrame({"SAFE": rng.normal(0.0002, 0.001, 500), "RISKY": rng.normal(0.0005, 0.03, 500)},
