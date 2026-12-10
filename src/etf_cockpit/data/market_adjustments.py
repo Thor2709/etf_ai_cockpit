@@ -743,7 +743,12 @@ def _action_group_key(action: CorporateAction) -> tuple[str, ...]:
     if action.action_type == CorporateActionType.SPLIT.value:
         # Providers name the same split differently: identity is (instrument, ex-date).
         return ("split", action.instrument_id, _event_date(action))
-    return (action.action_id, action.action_type)
+    # A cash action has no provider id in its key: two providers name one payment differently.
+    return (action.action_type, action.instrument_id, _event_date(action), action.currency or "")
+
+
+def _claim_terms(action: CorporateAction) -> tuple[float, float, float]:
+    return (action.cash_amount, action.quantity_factor, action.withholding_rate)
 
 
 @dataclass(frozen=True)
@@ -757,21 +762,61 @@ class _ResolvedActions:
 def _resolve_actions(actions: Sequence[CorporateAction], tolerance: float) -> _ResolvedActions:
     """Deduplicate actions across providers; disagreeing candidates are conflicts, never summed."""
 
-    groups: dict[tuple[str, ...], list[CorporateAction]] = defaultdict(list)
-    for action in actions:
-        groups[_action_group_key(action)].append(action)
     selected: list[CorporateAction] = []
     reconciliations: list[ProviderReconciliation] = []
     warnings: list[str] = []
     conflicts: list[tuple[CorporateAction, ...]] = []
-    for candidates in groups.values():
-        report = reconcile_provider_observations(candidates, tolerance=tolerance)
+
+    def quarantine(candidates: Sequence[CorporateAction], report: ProviderReconciliation) -> None:
         reconciliations.append(report)
-        if not report.available or report.selected_source_id is None:
-            warnings.append(f"quarantined_action:{candidates[0].action_id}")
-            conflicts.append(tuple(candidates))
+        warnings.append(f"quarantined_action:{candidates[0].action_id}")
+        conflicts.append(tuple(candidates))
+
+    # One provider id names one event: an id whose rows disagree (ex-date or terms) is quarantined whole.
+    by_id: dict[tuple[str, str], list[CorporateAction]] = defaultdict(list)
+    for action in actions:
+        if action.action_type != CorporateActionType.SPLIT.value:
+            by_id[(action.action_id, action.action_type)].append(action)
+    disputed: set[tuple[str, str]] = set()
+    for id_key, candidates in by_id.items():
+        report = reconcile_provider_observations(candidates, tolerance=tolerance)
+        if not report.available:
+            disputed.add(id_key)
+            quarantine(candidates, report)
+
+    groups: dict[tuple[str, ...], list[CorporateAction]] = defaultdict(list)
+    for action in actions:
+        if (action.action_id, action.action_type) not in disputed:
+            groups[_action_group_key(action)].append(action)
+    for key, candidates in groups.items():
+        if key[0] == CorporateActionType.SPLIT.value:
+            report = reconcile_provider_observations(candidates, tolerance=tolerance)
+            if not report.available or report.selected_source_id is None:
+                quarantine(candidates, report)
+                continue
+            reconciliations.append(report)
+            selected.append(next(item for item in candidates if item.source_id == report.selected_source_id))
             continue
-        selected.append(next(item for item in candidates if item.source_id == report.selected_source_id))
+        # Per key and provider the sorted claims are the events of that provider; all providers must agree.
+        claims: dict[str, dict[str, CorporateAction]] = defaultdict(dict)
+        for action in candidates:
+            claims[action.source].setdefault(action.action_id, action)
+        ordered = [sorted(items.values(), key=_claim_terms) for _, items in sorted(claims.items())]
+        first = ordered[0]
+        discrepancies = tuple(
+            f"{first[0].source_id}!={other[0].source_id}:action_terms"
+            for other in ordered[1:]
+            if len(other) != len(first)
+            or any(
+                not all(math.isclose(a, b, rel_tol=tolerance, abs_tol=tolerance) for a, b in zip(_claim_terms(left), _claim_terms(right), strict=True))
+                for left, right in zip(first, other, strict=True)
+            )
+        )
+        if discrepancies:
+            quarantine(candidates, ProviderReconciliation("quarantined", tuple(candidates), discrepancies, None, tolerance))
+            continue
+        reconciliations.append(ProviderReconciliation("reconciled", tuple(candidates), (), first[0].source_id, tolerance))
+        selected.extend(first)
     return _ResolvedActions(tuple(selected), tuple(reconciliations), tuple(warnings), tuple(conflicts))
 
 
@@ -835,7 +880,9 @@ def apply_total_return_adjustments(
     """Derive adjusted and total-return series without modifying raw prices.
 
     Price return (split/quantity adjusted, cash excluded) and total return (cash
-    included) are separate columns. ``adjusted_close`` stays total-return based;
+    included) are separate columns: the price-only series is the column
+    ``price_adjusted_close``, whatever the convention (``split_adjusted`` is accepted
+    and gives the same total-return basis). ``adjusted_close`` stays total-return based;
     ``applied_ratio`` is split-only for share-count reconciliation. A conflict
     or unusable action makes only the affected basis NaN; ``raw_close`` remains.
     When candles have no ``known_at``, action visibility uses the UTC start of
@@ -879,6 +926,9 @@ def apply_total_return_adjustments(
         income_return = sum(item.net_cash_amount for item in chosen if item.cash_flow_classification == "investment_income") / values[0]
         security_cash = sum(item.net_cash_amount for item in chosen)
         total_return = (values[-1] * ratio + security_cash) / values[0] - 1.0
+        if ratio != 1.0 and security_cash:
+            # Undated prices cannot say whether cash is per pre- or post-split share (AUD-012.c): withhold both.
+            income_return = total_return = None
         return _mark_canonical_adjustment(AdjustmentResult(
             "available",
             # Undated prices cannot reinvest cash on its ex-date, so the total-return adjusted_close is withheld
@@ -1044,7 +1094,8 @@ def apply_total_return_adjustments(
         principal_cash = sum(item.net_cash_amount for item in day_actions if item.cash_flow_classification == "security_principal")
         # Price return is quantity-adjusted only: cash distributions never enter it.
         price_returns.append(current * quantity_factor / reference_close - 1.0)
-        local_returns.append((current * quantity_factor + net_cash) / reference_close - 1.0)
+        # The stated cash is per share held at the open of the ex-date, after a split of that date (AUD-012.c).
+        local_returns.append((current * quantity_factor + net_cash * quantity_factor) / reference_close - 1.0)
         quantities.append(quantity_factor)
         cashflows.append(net_cash)
         income.append(income_cash)
@@ -1168,10 +1219,10 @@ def _chain_index_by_day(frame: pd.DataFrame, vintage_paths: Sequence[Sequence[in
     quantities = frame["quantity_factor"].to_numpy(dtype=float)
     cash = frame["security_cash_flow"].to_numpy(dtype=float) if include_cash else np.zeros(len(frame))
     if all(isinstance(path, range) for path in vintage_paths):
-        factors = (closes[1:] * quantities[1:] + cash[1:]) / closes[:-1]
+        factors = (closes[1:] * quantities[1:] + cash[1:] * quantities[1:]) / closes[:-1]
         return pd.Series(np.r_[100.0, 100.0 * np.cumprod(factors)], index=frame.index, dtype=float)
     values = [
-        100.0 * math.prod((closes[current] * quantities[current] + cash[current]) / closes[prior]
+        100.0 * math.prod((closes[current] * quantities[current] + cash[current] * quantities[current]) / closes[prior]
                           for prior, current in zip(path, path[1:]))
         for path in vintage_paths
     ]
@@ -1242,7 +1293,8 @@ def reconcile_adjustments(
         observed = float(frame.iloc[index]["local_total_return"])
         if not math.isfinite(observed):
             return AdjustmentReconciliation("unavailable", None, len(residuals), ("missing_adjustment_return",))
-        expected_return = (float(frame.iloc[index]["raw_close"]) * float(frame.iloc[index]["quantity_factor"]) + float(frame.iloc[index]["security_cash_flow"])) / reference_close - 1.0
+        quantity = float(frame.iloc[index]["quantity_factor"])
+        expected_return = (float(frame.iloc[index]["raw_close"]) * quantity + float(frame.iloc[index]["security_cash_flow"]) * quantity) / reference_close - 1.0
         residuals.append(abs(observed - expected_return))
     maximum = max(residuals, default=0.0)
     discrepancies = () if maximum <= tolerance else (f"adjustment_identity_residual={maximum:.12g}",)
@@ -1282,17 +1334,21 @@ def _dated_candidates(observations: Sequence[FXObservation], valuation_at: str |
     eligible = [item for item in observations if item.status == "active" and pd.Timestamp(item.valuation_at) <= target and pd.Timestamp(item.available_at or item.known_at) <= decision]
     if not eligible:
         return []
-    latest_date = max(pd.Timestamp(item.valuation_at) for item in eligible)
-    if target - latest_date > timedelta(days=max_age_days):
+    latest_instant = max(pd.Timestamp(item.valuation_at) for item in eligible)
+    if target - latest_instant > timedelta(days=max_age_days):
         return []
-    return [item for item in eligible if pd.Timestamp(item.valuation_at) == latest_date]
+    # All quotes of the latest valuation date stay: the authority ranks before the instant (see _select_fx_edge).
+    latest_day = latest_instant.normalize()
+    return [item for item in eligible if pd.Timestamp(item.valuation_at).normalize() == latest_day]
 
 
 def _select_fx_edge(candidates: Sequence[FXObservation], *, tolerance: float) -> tuple[float | None, tuple[FXObservation, ...], tuple[str, ...], str | None]:
     if not candidates:
         return None, (), ("missing_or_stale_fx",), None
     best_rank = min(_authority_rank(item.authority) for item in candidates)
-    ranked = tuple(sorted((item for item in candidates if _authority_rank(item.authority) == best_rank), key=lambda item: (item.source_id, item.observation_id)))
+    best = [item for item in candidates if _authority_rank(item.authority) == best_rank]
+    latest_instant = max(pd.Timestamp(item.valuation_at) for item in best)
+    ranked = tuple(sorted((item for item in best if pd.Timestamp(item.valuation_at) == latest_instant), key=lambda item: (item.source_id, item.observation_id)))
     try:
         rates = [_fx_rate_float(item.rate) for item in ranked]
     except MarketAdjustmentError:

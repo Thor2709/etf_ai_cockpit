@@ -274,10 +274,9 @@ def rollback_latest_price_import(
     restored_snapshot_path = candidates[-1]
     restored = pd.read_parquet(restored_snapshot_path)
     with publication_scope(publish_guard):
-        # Read the current store under the guard, so no write comes between this read and the rollback write.
-        current = _read_stored_prices(clean_path)
         now = datetime.now(timezone.utc)
-        frame = stamp_price_availability(current, restored, retrieved_at=now)
+        # The restored bars keep their own stamps: a rollback is not a new observation of them.
+        frame = restored
         checksum = sha256_dataframe(frame)
         timestamp = now.strftime("%Y%m%dT%H%M%S%fZ")
         clean_path.parent.mkdir(parents=True, exist_ok=True)
