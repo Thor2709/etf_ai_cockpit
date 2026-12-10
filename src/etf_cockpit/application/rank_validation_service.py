@@ -37,6 +37,7 @@ from etf_cockpit.analysis.decision.rank_validation import (
     PriceMultiplier,
     RankerSpec,
     ReplayInputs,
+    active_members,
     attach_fundamental_evidence,
     forward_comparator_frame,
     load_rank_validation_policy,
@@ -454,7 +455,12 @@ def build_rank_validation_report(
             step_sessions=base_policy.holding_period_sessions,
             holding_period_sessions=base_policy.holding_period_sessions,
         )
-        evidence, skipped = price_momentum_risk_evidence(prices, times)
+        # every cross-sectional score ranks the point-in-time members of its cut-off only (REAUDIT-037)
+        population = {
+            text: frozenset(active["instrument_id"]) for text in times
+            if not isinstance(active := active_members(inputs, pd.Timestamp(text), base_policy.minimum_universe_support), str)
+        }
+        evidence, skipped = price_momentum_risk_evidence(prices, times, population=population)
         benchmark = (
             forward_comparator_frame(
                 prices, benchmark_id, times, base_policy.holding_period_sessions, price_multiplier=price_multiplier,
@@ -549,6 +555,11 @@ def build_rank_validation_report(
     report["parallelism"] = {
         "unit": "requested_year_windows_including_replay", "executor": "thread_pool",
         "max_workers": max_workers, "output_order": "requested",
+    }
+    report["score_population"] = {
+        "momentum_score": "point_in_time_members", "risk_score": "point_in_time_members",
+        "quality_v2": "point_in_time_members", "quality_score": "stock_universe_cohorts",
+        "value_score": "stock_universe_cohorts", "v3_score": "stock_universe_cohorts",
     }
     report["status"] = "reported"
     return report

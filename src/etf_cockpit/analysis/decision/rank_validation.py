@@ -375,6 +375,37 @@ class ReplayInputs:
                     for instrument, text, _, target in queries}
 
 
+def active_members(shared: ReplayInputs, cutoff: pd.Timestamp, minimum_support: int) -> pd.DataFrame | str:
+    """The point-in-time members at ``cutoff``: the membership rows of its complete snapshot, else the reason text."""
+
+    if not _has_columns(shared.memberships, _MEMBERSHIP_COLUMNS):
+        return "dated complete universe membership is unavailable"
+    membership_frame, snapshot_rows = shared.membership_snapshots()
+    decision_day = cutoff.date()
+    snapshot = membership_frame.iloc[snapshot_rows.get(decision_day, [])].copy()
+    intervals = shared.licensed_intervals and "membership_basis" in snapshot and snapshot["membership_basis"].eq(LICENSED_INTERVALS).all()
+    if snapshot.empty or not (intervals or snapshot["snapshot_complete"].map(_true_flag).all()):
+        return "dated_membership_snapshot_missing_or_incomplete"
+    if snapshot["_known_at"].isna().any() or snapshot["_known_at"].gt(cutoff).any():
+        return "membership_not_known_at_decision_time"
+    if snapshot["_valid_from"].isna().any():
+        return "membership_effective_dates_incomplete"
+    if snapshot["_valid_to_invalid"].any() or any(
+        end is not None and end <= start for start, end in zip(snapshot["_valid_from"], snapshot["_valid_to"])
+    ):
+        return "membership_effective_dates_invalid"
+    if snapshot["instrument_id"].astype(str).duplicated().any():
+        return "membership_snapshot_has_duplicate_instruments"
+    active = snapshot.loc[
+        snapshot["_valid_from"].map(lambda value: value <= decision_day)
+        & snapshot["_valid_to"].map(lambda value: value is None or value > decision_day)
+    ].copy()
+    active["instrument_id"] = active["instrument_id"].astype(str)
+    if len(active) < minimum_support:
+        return "point_in_time_universe_below_minimum_support"
+    return active
+
+
 def replay_rank_panel(
     evidence: pd.DataFrame,
     memberships: pd.DataFrame,
@@ -424,7 +455,6 @@ def replay_rank_panel(
         evidence_frame[f"_{column}"] = _map_repeated(evidence_frame[column], _aware_timestamp)
     evidence_frame["_effective_date"] = _map_repeated(evidence_frame["effective_at"], _date_value)
     shared = inputs or ReplayInputs(memberships, prices, costs)
-    membership_frame, snapshot_rows = shared.membership_snapshots()
     if evidence_frame["instrument_id"].isna().any() or not shared.identifiers_complete():
         return _empty_replay(config_hashes, config_versions, "instrument identifiers are incomplete")
 
@@ -438,32 +468,9 @@ def replay_rank_panel(
     for position, cutoff in enumerate(parsed_times):
         cutoff_text = cutoff.isoformat().replace("+00:00", "Z")
         decision_day = cutoff.date()
-        snapshot = membership_frame.iloc[snapshot_rows.get(decision_day, [])].copy()
-        intervals = shared.licensed_intervals and "membership_basis" in snapshot and snapshot["membership_basis"].eq(LICENSED_INTERVALS).all()
-        if snapshot.empty or not (intervals or snapshot["snapshot_complete"].map(_true_flag).all()):
-            insufficient[cutoff_text] = "dated_membership_snapshot_missing_or_incomplete"
-            continue
-        if snapshot["_known_at"].isna().any() or snapshot["_known_at"].gt(cutoff).any():
-            insufficient[cutoff_text] = "membership_not_known_at_decision_time"
-            continue
-        if snapshot["_valid_from"].isna().any():
-            insufficient[cutoff_text] = "membership_effective_dates_incomplete"
-            continue
-        if snapshot["_valid_to_invalid"].any() or any(
-            end is not None and end <= start for start, end in zip(snapshot["_valid_from"], snapshot["_valid_to"])
-        ):
-            insufficient[cutoff_text] = "membership_effective_dates_invalid"
-            continue
-        if snapshot["instrument_id"].astype(str).duplicated().any():
-            insufficient[cutoff_text] = "membership_snapshot_has_duplicate_instruments"
-            continue
-        active = snapshot.loc[
-            snapshot["_valid_from"].map(lambda value: value <= decision_day)
-            & snapshot["_valid_to"].map(lambda value: value is None or value > decision_day)
-        ].copy()
-        active["instrument_id"] = active["instrument_id"].astype(str)
-        if len(active) < active_policy.minimum_universe_support:
-            insufficient[cutoff_text] = "point_in_time_universe_below_minimum_support"
+        active = active_members(shared, cutoff, active_policy.minimum_universe_support)
+        if isinstance(active, str):
+            insufficient[cutoff_text] = active
             continue
 
         latest = _latest_evidence(evidence_frame, picks, active["instrument_id"], position)
@@ -2154,6 +2161,8 @@ def _unsorted_series_evidence(
 def price_momentum_risk_evidence(
     prices: pd.DataFrame,
     decision_times: Sequence[datetime | date | str],
+    *,
+    population: Mapping[str, frozenset[str]] | None = None,
 ) -> tuple[pd.DataFrame, dict[str, dict[str, str]]]:
     """Point-in-time momentum and risk scores from stored adjusted closes.
 
@@ -2162,6 +2171,8 @@ def price_momentum_risk_evidence(
     cross-sectional percentile ranks at each cutoff (risk inverted so a higher
     score means lower risk).  Instruments without the full lookback or with a
     stale last close are omitted and listed per cutoff; nothing is filled.
+    With ``population`` (cut-off text -> member ids) the percentile ranks run over the members of that cut-off only,
+    and a cut-off without an entry gets no rows.
 
     Both indicators are causal, so each is computed once over all rows of an
     instrument and read at its last row known at the cut-off.  The compiled
@@ -2254,6 +2265,11 @@ def price_momentum_risk_evidence(
             )
         if reasons:
             skipped[text] = reasons
+        if population is not None:
+            members = population.get(text)
+            if members is None:
+                continue
+            cross = [row for row in cross if row["instrument_id"] in members]
         if not cross:
             continue
         block = pd.DataFrame(cross)
@@ -2581,6 +2597,7 @@ __all__ = [
     "decision_doc_entry",
     "fixed_terminal_holdout",
     "forward_comparator_frame",
+    "active_members",
     "lookback_sessions_required",
     "membership_flag_true",
     "price_knowledge_gap",
