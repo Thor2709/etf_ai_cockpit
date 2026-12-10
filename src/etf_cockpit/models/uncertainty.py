@@ -31,7 +31,12 @@ def decompose_forecast_uncertainty(
     *,
     base_confidence: object = None,
 ) -> dict[str, object]:
-    """Return uncertainty components and model breadth, failing closed on gaps."""
+    """Return uncertainty components and model breadth, failing closed on gaps.
+
+    ``effective_model_count`` counts distinct forecasts, not independent errors: models with
+    different forecasts can still share their errors. Two different forecasts for one model id
+    are a conflict and make the decomposition unavailable.
+    """
 
     if settings is None:
         return unavailable_decomposition("forecast_uncertainty configuration is missing.")
@@ -59,6 +64,10 @@ def decompose_forecast_uncertainty(
     maximum_age = _positive(values.get("maximum_forecast_age_days"))
     if None in (tolerance, threshold, haircut, minimum_confidence, maximum_age):
         return unavailable_decomposition("forecast_uncertainty configuration has invalid values.")
+
+    conflicts = _conflicting_model_ids(models, float(tolerance))
+    if conflicts:
+        return unavailable_decomposition(_conflict_reason(conflicts))
 
     independent = _independent_models(models, float(tolerance))
     model_returns = [model["q50_return"] for model in independent]
@@ -125,6 +134,7 @@ def decompose_forecast_uncertainty(
         "raw_model_count": len(models),
         "effective_model_count": len(independent),
         "breadth_discount": len(independent) / len(models),
+        "model_count_basis": "distinct_forecasts_not_independent_errors",
         "forecast_age_days": freshness,
         "coverage_ratio": coverage,
         "base_confidence": raw_confidence,
@@ -190,6 +200,9 @@ def generate_scenarios(
     tolerance = _finite(values.get("clone_return_tolerance"))
     if not models or tolerance is None:
         return {"status": "unavailable", "reason": "Per-model scenario inputs are unavailable."}
+    conflicts = _conflicting_model_ids(models, tolerance)
+    if conflicts:
+        return {"status": "unavailable", "reason": _conflict_reason(conflicts)}
     independent = _independent_models(models, tolerance)
     inputs = {
         "method": "piecewise_linear_q10_q50_q90_v2",
@@ -287,6 +300,23 @@ def _model_records(raw: object) -> list[dict[str, Any]]:
             "forecast_date": item.get("forecast_date"),
         })
     return sorted(records, key=lambda row: (row["model_name"], row["model_id"] or ""))
+
+
+def _conflicting_model_ids(models: list[dict[str, Any]], tolerance: float) -> list[str]:
+    first: dict[str, dict[str, Any]] = {}
+    conflicts: set[str] = set()
+    for model in models:
+        key = model["model_id"]
+        if key is None:
+            continue
+        seen = first.setdefault(key, model)
+        if any(abs(model[field] - seen[field]) > tolerance for field in ("q10_return", "q50_return", "q90_return")):
+            conflicts.add(key)
+    return sorted(conflicts)
+
+
+def _conflict_reason(conflicts: list[str]) -> str:
+    return f"Conflicting forecasts for model id: {', '.join(conflicts)}."
 
 
 def _independent_models(models: list[dict[str, Any]], tolerance: float) -> list[dict[str, Any]]:
