@@ -300,7 +300,7 @@ def test_backtest_report_makes_data_and_execution_assumptions_explicit() -> None
         "execution_allowed",
         "loss_cluster_max_days",
         "overfitting_warning",
-        "parameter_sensitivity_status",
+        "subperiod_cost_stability_status",
     }
     assert required_result_fields <= set(report.results.columns)
     assert report.results["overfitting_warning"].notna().all()

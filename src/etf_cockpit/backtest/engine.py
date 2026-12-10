@@ -2699,7 +2699,7 @@ def run_backtest(
         else None
     )
     pbo_probability = _pbo_probability_proxy(equity_curves, strategies)
-    parameter_sensitivity = _parameter_sensitivity_status(equity_curves, trade_rows, strategies)
+    subperiod_stability = _subperiod_cost_stability_status(equity_curves, trade_rows, strategies)
     result_rows = []
     years = max((len(equity_curves) - 1) / TRADING_DAYS_PER_YEAR, 1e-9)
     # Only rebalances the execution loop can act on count: the next session must exist.
@@ -2742,18 +2742,18 @@ def run_backtest(
         )
         strategy_returns = _log_equity_returns(equity_curves[name])
         metrics["probabilistic_sharpe"] = _probabilistic_sharpe(strategy_returns)
-        metrics["deflated_sharpe"] = _deflated_sharpe(metrics["sharpe"], len(strategies), len(strategy_returns))
+        metrics["sharpe_noise_margin"] = _sharpe_noise_margin(metrics["sharpe"], len(strategies), len(strategy_returns))
         metrics["pbo_probability_backtest_overfitting"] = pbo_probability
-        metrics["parameter_sensitivity_status"] = parameter_sensitivity.get(name, "not_available")
+        metrics["subperiod_cost_stability_status"] = subperiod_stability.get(name, "not_available")
         metrics["overfitting_warning"] = _overfitting_warning(
             pbo_probability,
-            parameter_sensitivity.get(name, "not_available"),
+            subperiod_stability.get(name, "not_available"),
         )
         metrics["data_quality_status"] = metadata["data_status"]
         metrics["benchmark_strategy"] = metadata["benchmark_strategy"]
         metrics["backtest_quality"] = _backtest_quality_label(
             pbo_probability,
-            parameter_sensitivity.get(name, "not_available"),
+            subperiod_stability.get(name, "not_available"),
             rebalance_count,
         )
         metrics["strategy_name"] = name
@@ -2918,10 +2918,12 @@ def _log_equity_returns(equity: pd.Series) -> pd.Series:
     return np.log(observed / observed.shift(1)).replace([np.inf, -np.inf], np.nan).dropna()
 
 
-def _probabilistic_sharpe(returns: pd.Series, *, benchmark_sharpe: float = 0.0) -> float:
+def _probabilistic_sharpe(returns: pd.Series, *, benchmark_sharpe: float = 0.0) -> float | None:
+    """Probabilistic Sharpe ratio that treats the daily returns as independent (sqrt(n - 1)); None for fewer than 4 returns or no deviation."""
+
     returns = returns.dropna()
     if len(returns) < 4 or float(returns.std()) <= 0:
-        return 0.5
+        return None
     sharpe_daily = float(returns.mean() / returns.std())
     benchmark_daily = benchmark_sharpe / np.sqrt(TRADING_DAYS_PER_YEAR)
     skew = float(returns.skew()) if len(returns) > 2 else 0.0
@@ -2931,11 +2933,16 @@ def _probabilistic_sharpe(returns: pd.Series, *, benchmark_sharpe: float = 0.0) 
     return float(np.clip(NormalDist().cdf(z_score), 0.0, 1.0))
 
 
-def _deflated_sharpe(annualised_sharpe: float | None, n_trials: int, n_observations: int) -> float | None:
+def _sharpe_noise_margin(annualised_sharpe: float | None, n_trials: int, n_observations: int) -> float | None:
+    """The annual Sharpe ratio less the expected best noise Sharpe of the tested strategies, in annual Sharpe units.
+
+    Not a probability and not a deflated Sharpe ratio. None for fewer than 4 observations.
+    """
+
     if annualised_sharpe is None or isinstance(annualised_sharpe, bool) or not math.isfinite(float(annualised_sharpe)):
         return None
     if n_observations < 4:
-        return 0.0
+        return None
     trials = max(int(n_trials), 1)
     # Conservative expected best noise Sharpe across tested strategies.
     trial_probability = 1.0 - 1.0 / max(trials + 1, 2)
@@ -2968,7 +2975,9 @@ def _pbo_probability_proxy(equity_curves: pd.DataFrame, strategies: list[str], *
     return float(failures / total) if total else 1.0
 
 
-def _parameter_sensitivity_status(equity_curves: pd.DataFrame, trade_rows: list[dict[str, object]], strategies: list[str]) -> dict[str, str]:
+def _subperiod_cost_stability_status(equity_curves: pd.DataFrame, trade_rows: list[dict[str, object]], strategies: list[str]) -> dict[str, str]:
+    """Four-fold and doubled-cost stability of absolute returns; no parameter is changed and no benchmark is read."""
+
     returns = np.log(equity_curves[strategies] / equity_curves[strategies].shift(1)).replace([np.inf, -np.inf], np.nan).dropna()
     if len(returns) < 40:
         return {strategy: "insufficient_history" for strategy in strategies}
@@ -3021,10 +3030,10 @@ def _doubled_cost_final_value(equity: pd.Series, trades: list[dict[str, object]]
     return max(stressed, 0.0)
 
 
-def _overfitting_warning(pbo_probability: float, parameter_sensitivity_status: str) -> str:
+def _overfitting_warning(pbo_probability: float, subperiod_cost_stability_status: str) -> str:
     if pbo_probability >= 0.66:
         return "high_overfitting_risk: selected results often fail out-of-sample rank checks"
-    if pbo_probability >= 0.33 or parameter_sensitivity_status in {"fragile", "mixed"}:
+    if pbo_probability >= 0.33 or subperiod_cost_stability_status in {"fragile", "mixed"}:
         return "review_required: performance is sensitive to folds or transaction-cost stress"
     return "no_material_warning_in_local_proxy: out-of-sample evidence remains limited"
 
@@ -3044,12 +3053,12 @@ def _single_series_sharpe(returns: pd.Series) -> float:
     return float((clean.mean() / std) * np.sqrt(TRADING_DAYS_PER_YEAR))
 
 
-def _backtest_quality_label(pbo_probability: float, parameter_sensitivity_status: str, rebalance_count: int) -> str:
+def _backtest_quality_label(pbo_probability: float, subperiod_cost_stability_status: str, rebalance_count: int) -> str:
     if rebalance_count < 3:
         return "low"
-    if parameter_sensitivity_status == "stable" and pbo_probability <= 0.33:
+    if subperiod_cost_stability_status == "stable" and pbo_probability <= 0.33:
         return "medium"
-    if parameter_sensitivity_status in {"stable", "mixed"} and pbo_probability <= 0.66:
+    if subperiod_cost_stability_status in {"stable", "mixed"} and pbo_probability <= 0.66:
         return "medium"
     return "low"
 

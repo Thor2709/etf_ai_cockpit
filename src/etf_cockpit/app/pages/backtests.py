@@ -260,10 +260,10 @@ def _legacy_backtests_page(_page: ft.Page, state: AppState) -> ft.Control:
             "payoff_profile_disclaimer",
             "Descriptive payoff profile only; no trade recommendation is derived from payoff profile; execution_allowed=false.",
         )),
-        f"Probabilistic Sharpe: {_format_number(signal['probabilistic_sharpe'])}",
-        f"Deflated Sharpe: {_format_number(signal['deflated_sharpe'])}",
+        f"Probabilistic Sharpe (assumes independent daily returns): {_format_number(signal['probabilistic_sharpe'])}",
+        f"Sharpe noise margin (annual, not a probability): {_format_number(signal['sharpe_noise_margin'])}",
         f"PBO probability: {_format_number(signal['pbo_probability_backtest_overfitting'])}",
-        f"Parameter sensitivity: {signal['parameter_sensitivity_status']}",
+        f"Subperiod and cost stability (absolute returns, no benchmark): {signal['subperiod_cost_stability_status']}",
         f"Overfitting warning: {signal.get('overfitting_warning', 'n/a')}",
         f"Data quality: {signal.get('data_quality_status', report.metadata.get('data_status', 'n/a'))}",
         f"Strategy: {report.metadata.get('strategy', 'n/a')}",
@@ -406,7 +406,7 @@ def _legacy_backtests_page(_page: ft.Page, state: AppState) -> ft.Control:
                     metric_card("Max drawdown", f"{signal['max_drawdown']:.1%}"),
                     metric_card("Turnover", f"{signal['turnover']:.2f}"),
                     metric_card("Model-added value", "Yes" if report.ai_added_value else "No", "diagnostic only"),
-            metric_card("Backtest quality", str(report.quality_label).title(), str(signal["parameter_sensitivity_status"])),
+            metric_card("Backtest quality", str(report.quality_label).title(), str(signal["subperiod_cost_stability_status"])),
                 ],
                 spacing=12,
             ),
@@ -1284,10 +1284,10 @@ def backtests_page(page: ft.Page, state: AppState, *, _deferred: bool = False) -
         ("Payoff profile", "payoff_profile"),
         ("Loss dominance warning", "loss_dominance_warning"),
         ("Overfitting warning", "overfitting_warning"),
-        ("Probabilistic Sharpe", "probabilistic_sharpe"),
-        ("Deflated Sharpe", "deflated_sharpe"),
+        ("Probabilistic Sharpe (assumes independent daily returns)", "probabilistic_sharpe"),
+        ("Sharpe noise margin (annual, not a probability)", "sharpe_noise_margin"),
         ("PBO probability", "pbo_probability_backtest_overfitting"),
-        ("Parameter sensitivity", "parameter_sensitivity_status"),
+        ("Subperiod and cost stability (absolute returns, no benchmark)", "subperiod_cost_stability_status"),
         ("Largest negative contribution period", "largest_negative_period_return"),
         ("Largest negative contribution periods", "largest_negative_contribution_periods"),
         ("Negative return concentration status", "negative_return_concentration_status"),
@@ -1295,7 +1295,10 @@ def backtests_page(page: ft.Page, state: AppState, *, _deferred: bool = False) -
         ("Losses during high volatility", "losses_during_high_volatility"),
         ("Losses during regime stress", "losses_during_regime_stress"),
     )
-    diagnostic_text = "\n".join(f"{label}: {signal.get(key, '—')}" for label, key in diagnostic_fields)
+    shown_as_number = {"probabilistic_sharpe", "sharpe_noise_margin"}  # None shows "n/a"
+    diagnostic_text = "\n".join(
+        f"{label}: {_format_number(signal.get(key)) if key in shown_as_number else signal.get(key, '—')}" for label, key in diagnostic_fields
+    )
     diagnostic_text += "\nquality-momentum evidence: " + str(getattr(report, "quality_momentum_evidence", "Unavailable"))
     diagnostic_text += "\nExecution delay and next-open evidence remain descriptive; no same-bar execution is implied."
     diagnostic_text += "\nDescriptive payoff profile only; no trade recommendation is derived from payoff profile. execution_allowed=false."
