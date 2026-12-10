@@ -680,3 +680,42 @@ def test_x04_5_a_skipped_instrument_outside_the_population_gets_no_row() -> None
         _x_prices({"X": 8}, base={**_MEMBERS, "X": _OUTSIDERS["X"]}), _TIMES, population=population)
     assert "X" not in set(evidence["instrument_id"])
     assert skipped[_TIMES[-1]] == {"X": "stale_last_close"}
+
+
+# ---------------------------------------------------------------- T-F06b (REAUDIT-025)
+
+def test_f06_2_factor_attribution_passes_the_issuer_capitalisation_without_a_constant() -> None:
+    from dataclasses import replace
+
+    from etf_cockpit.portfolio import factor_risk as fr
+    from tests.test_factor_attribution_kernel import _prices, _rows
+
+    prices = _prices(names=4)
+    rows = _rows(prices, names=4).astype({"size_value": object})
+    first, second = sorted(rows["decision_time"].unique())[1:3]
+    rows.loc[rows["decision_time"].eq(first), "size_value"] = None
+    rows.loc[rows["decision_time"].eq(second), "size_value"] = [2.5, None, float("nan"), float("inf")]
+    frames: list[pd.DataFrame] = []
+
+    def capture(_prices: object, allocation: pd.DataFrame, **_kwargs: object) -> dict[str, object]:
+        frames.append(allocation.copy())
+        raise ValueError("captured")
+
+    policy = replace(rv.load_rank_validation_policy(), top_n=4)
+    inputs = rv.ReplayInputs(pd.DataFrame(), prices, pd.DataFrame())
+    original = rv.build_factor_risk_report
+    rv.build_factor_risk_report = capture
+    try:
+        rv._factor_attribution(rows, "r", inputs, policy)
+    finally:
+        rv.build_factor_risk_report = original
+    assert all("market_value_eur" not in frame for frame in frames)  # a position value is never a size
+    column = [frame["issuer_market_cap_eur"] for frame in frames]
+    assert any(item.isna().all() for item in column)  # all missing: missing, not 1.0
+    partial = next(item for item in column if item.notna().any() and item.isna().any())
+    assert sorted(partial.dropna().tolist()) == [2.5] and partial.isna().sum() == 3
+    # a row without a capitalisation has no size value and a size coverage of 0
+    exposures = fr.build_factor_exposures(next(frame for frame in frames if frame["issuer_market_cap_eur"].isna().all()))
+    size = exposures.loc[exposures["factor"].eq("size")]
+    assert size["raw_value"].isna().all() and (size["coverage"] == 0.0).all()
+    assert (size["source"] == "unavailable").all()

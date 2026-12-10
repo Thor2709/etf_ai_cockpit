@@ -1367,11 +1367,10 @@ def _factor_attribution(
             {
                 "etf_id": valid["instrument_id"].astype(str),
                 "current_weight": valid["instrument_id"].isin(selected["instrument_id"]).astype(float) / len(selected),
-                "market_value_eur": valid["size_value"].map(_float_or_none).astype(float).fillna(1.0)
-                if "size_value" in valid
-                else 1.0,
             }
         )
+        if "size_value" in valid:  # the issuer capitalisation only; a missing one stays missing, never a constant (REAUDIT-025)
+            allocation["issuer_market_cap_eur"] = valid["size_value"].map(_float_or_none).astype(float)
         features = pd.DataFrame(
             {
                 "etf_id": valid["instrument_id"].astype(str),
