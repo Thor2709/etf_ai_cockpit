@@ -109,7 +109,7 @@ def test_sup13_us_reaction_uses_the_nyse_session() -> None:
     def frame(name: str) -> pd.DataFrame:
         return pd.DataFrame([[name, d, d + "T15:30:00Z", 100.0 + i, True, "EUR"] for i, d in enumerate(days)], columns=columns)
 
-    result = _reaction("ZZA", datetime(2025, 7, 7, 17, 0, tzinfo=UTC), True, frame("ZZA"), frame("VWCE"))
+    result = _reaction("ZZA", datetime(2025, 7, 7, 17, 0, tzinfo=UTC), True, frame("ZZA"), frame("VWCE"), benchmark_calendar="XNYS")
     assert result["status"] == "available", result
     assert result["inputs"]["t"] == "2025-07-07"
 

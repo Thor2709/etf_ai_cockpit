@@ -7,7 +7,7 @@ and is visible from the later of the receipt gate and the filing that holds the 
 with drift (Foster, Olshen and Shevlin 1984): the year-over-year change minus the mean of the earlier changes, over their
 sample standard deviation. It replaces ``sue_revenue``, which counted expected growth as surprise; old rows stay in the
 ledger and are not read.
-``filing_reaction_3s`` is the VWCE-relative return from the close before the first session
+``filing_reaction_3s`` is the return relative to a benchmark priced on the NYSE sessions (``benchmark_calendar="XNYS"``) from the close before the first session
 closing after the receipt (``t``) to the close of ``t+1``, visible at the open after ``t+1``.
 Anything unprovable is ``unavailable`` with a reason; nothing is zero-filled.
 """
@@ -168,11 +168,19 @@ def _sue(quarters: list[dict], index: int, receipt: datetime) -> dict:
             "inputs": {"seasonal_difference": current, "drift": drift, "std": dispersion, "n_differences": len(history)}}
 
 
-def _reaction(instrument_id: str, receipt: datetime, exact_acceptance: bool, prices: pd.DataFrame, benchmark: pd.DataFrame) -> dict:
+def _reaction(instrument_id: str, receipt: datetime, exact_acceptance: bool, prices: pd.DataFrame, benchmark: pd.DataFrame,
+              benchmark_calendar: str = "XETR") -> dict:
+    """The stock return minus the benchmark return over the same two NYSE sessions: an excess return, not a causal abnormal return.
+
+    The benchmark must be priced on the issuer's calendar. VWCE closes on Xetra 3.5 to 4.5 hours before the NYSE close,
+    so the default ``benchmark_calendar`` ("XETR") is not synchronous and gives no reaction.
+    """
     if not exact_acceptance:
         return {"status": "unavailable", "reason": "sec_acceptance_time_unknown"}
     if prices.empty:
         return {"status": "unavailable", "reason": f"{instrument_id}:entry_close_missing"}
+    if benchmark_calendar != _ISSUER_CALENDAR:
+        return {"status": "unavailable", "reason": "benchmark_session_not_synchronous"}
     day = receipt.date()
     schedule = xcals.get_calendar(_ISSUER_CALENDAR, start=str(day - timedelta(days=10)), end=str(day + timedelta(days=20))).schedule
     after = (schedule["close"] > pd.Timestamp(receipt)).to_numpy().nonzero()[0]
@@ -203,8 +211,11 @@ def _reaction(instrument_id: str, receipt: datetime, exact_acceptance: bool, pri
 def compute_earnings_events(
     instrument_id: str, companyfacts: dict, submissions: dict, prices: pd.DataFrame, benchmark_prices: pd.DataFrame,
     *, country: str | None, historical_pages: list[dict] = (), eight_ks: Sequence[EightKFiling] = (),
+    benchmark_calendar: str = "XETR",
 ) -> dict:
     """One event per quarter with both features; ``prices`` and ``benchmark_prices`` are adjusted EUR.
+
+    ``benchmark_calendar`` is the exchange calendar of the ``benchmark_prices`` sessions; the reaction needs "XNYS".
 
     ``public_announcement_time`` is taken from the parsed 8-K with the receipt's accession and acceptance time.
     """
@@ -227,7 +238,7 @@ def compute_earnings_events(
             "quarter_end": quarter["end"], "sec_receipt_time": receipt.isoformat(), "receipt_source": source,
             "exact_acceptance": exact, "public_announcement_time": announced,
             "receipt_candidates": candidates, "receipt_ambiguity": "multiple_item_2_02_releases" if candidates > 1 else None,
-            "features": {"sue_revenue_v2": sue, "filing_reaction_3s": _reaction(instrument_id, receipt, exact, prices, benchmark_prices)},
+            "features": {"sue_revenue_v2": sue, "filing_reaction_3s": _reaction(instrument_id, receipt, exact, prices, benchmark_prices, benchmark_calendar)},
         })
     return {"status": "available" if events else "unavailable", "reason": None if events else "no_quarterly_revenue",
             "events": events, "ambiguous_quarters": ambiguous}

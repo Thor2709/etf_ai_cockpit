@@ -77,7 +77,7 @@ def _events(facts, submissions, eight_ks):
     from tests.test_earnings_surprise import _prices
 
     prices, benchmark = _prices()
-    return compute_earnings_events("ZZA", facts, submissions, prices, benchmark, country="US", eight_ks=eight_ks)
+    return compute_earnings_events("ZZA", facts, submissions, prices, benchmark, country="US", eight_ks=eight_ks, benchmark_calendar="XNYS")
 
 
 def test_b01_3_the_event_reports_the_number_of_proving_releases() -> None:
@@ -462,3 +462,119 @@ def test_c07_3_the_refresh_records_the_v2_feature_and_the_reader_ignores_the_old
 
     value, _detail, reason = ser.sue_revenue_feature(tmp_path, "ZZA", NOW)
     assert reason is None and value == pytest.approx(drift(13)) and value != 999.0
+
+
+# ----- T-D03b: the filing reaction needs a benchmark priced on the issuer's session ---------------------------
+
+def _reaction_frames():
+    days = [d.date().isoformat() for d in pd.bdate_range("2025-06-25", "2025-07-15")]
+    columns = ["instrument_id", "date", "known_at", "adjusted_close", "is_adjusted", "currency"]
+
+    def frame(name):
+        return pd.DataFrame([[name, d, d + "T15:30:00Z", 100.0 + i, True, "EUR"] for i, d in enumerate(days)], columns=columns)
+
+    return frame("ZZA"), frame, datetime(2025, 7, 7, 17, 0, tzinfo=UTC)
+
+
+def test_d03_8_a_benchmark_on_another_exchange_calendar_gives_no_reaction() -> None:
+    from etf_cockpit.data.earnings_surprise import _reaction, compute_earnings_events
+    from tests.test_earnings_surprise import _case, _prices, _release_q1
+
+    prices, frame, receipt = _reaction_frames()
+    assert _reaction("ZZA", receipt, True, prices, frame("VWCE")) == {
+        "status": "unavailable", "reason": "benchmark_session_not_synchronous"}
+    assert _reaction("ZZA", receipt, True, prices, frame("VWCE"), benchmark_calendar="XNYS")["status"] == "available"
+    facts, submissions = _case()
+    stock, bench = _prices()
+
+    def reaction(**kw):
+        events = compute_earnings_events("ZZA", facts, submissions, stock, bench, country="US", eight_ks=[_release_q1()], **kw)["events"]
+        return {e["quarter_end"]: e["features"]["filing_reaction_3s"] for e in events}["2022-03-31"]
+
+    assert reaction()["reason"] == "benchmark_session_not_synchronous"
+    assert reaction(benchmark_calendar="XNYS")["status"] == "available"
+
+
+# ----- T-K03a: pin of the supersession guard; a benchmark frame of several instruments is not VWCE ------------
+
+def test_k03_1_a_supersession_of_a_revision_that_has_a_successor_is_refused(tmp_path: Path) -> None:
+    from etf_cockpit.data.bitemporal import BitemporalError, BitemporalStore
+
+    def record(store, revision):
+        stamp = f"2026-01-0{revision}T10:00:00Z"
+        return store.record_observation(
+            dataset_id="fundamentals", entity_id="E", stable_id="m", run_id=f"r{revision}", value={"v": revision},
+            valid_from="2025-12-31T00:00:00Z", published_at=stamp, available_at=stamp, observed_at=stamp,
+            revised_at=stamp if revision > 1 else None, revision=revision, source_id="s", source_checksum="a" * 64,
+            timezone_confidence="exact", availability_confidence="exact")
+
+    with BitemporalStore(tmp_path) as store:
+        first = record(store, 1)
+        record(store, 2)
+        before = len(store.observations("fundamentals", entity_id="E"))
+        with pytest.raises(BitemporalError):
+            store.record_supersession(first.observation_id, available_at="2026-01-05T10:00:00Z", run_id="s",
+                                      replacement_observation_id="x", reason="r")
+        assert len(store.observations("fundamentals", entity_id="E")) == before
+
+
+def test_k03_2_a_benchmark_frame_of_two_instruments_is_not_read_as_vwce() -> None:
+    from etf_cockpit.data.earnings_surprise import _reaction
+
+    prices, frame, receipt = _reaction_frames()
+    mixed = pd.concat([frame("VWCE"), frame("SPY")], ignore_index=True)
+    assert _reaction("ZZA", receipt, True, prices, mixed, benchmark_calendar="XNYS") == {
+        "status": "unavailable", "reason": "benchmark_frame_not_single_instrument"}
+    assert _reaction("ZZA", receipt, True, prices, frame("SPY"), benchmark_calendar="XNYS")["status"] == "available"
+
+
+# ----- T-K03b: a row of another unit is rejected alone; the Q4 derivation skips a year it cannot derive ---------
+
+_USD_SPEC = {"us-gaap:Revenues": {"unit": "USD", "kind": "duration", "q4_additive": True},
+             "dei:EntityCommonStockSharesOutstanding": {"unit": "shares", "kind": "instant"}}
+
+
+def _unit_payload():
+    usd = [{"start": "2024-01-01", "end": "2024-03-31", "val": 100, "accn": "a1", "filed": "2024-05-01", "fp": "Q1"}]
+    other = [{"start": "2024-01-01", "end": "2024-03-31", "val": 7, "accn": "a2", "filed": "2024-05-02", "fp": "Q1"}]  # filed later: the winner of its fact
+    return {"facts": {"us-gaap": {"Revenues": {"units": {"USD": usd, "shares": other}}}}}
+
+
+def test_k03_3_a_row_of_another_unit_is_rejected_alone_and_the_strict_mode_raises() -> None:
+    from etf_cockpit.data.sec_pit_facts import select_facts
+
+    skipped: dict = {}
+    rows = select_facts(_unit_payload(), "2024-06-01", specs=_USD_SPEC, skipped=skipped, derive_q4=False)
+    assert [(r["unit"], r["val"]) for r in rows] == [("USD", 100)]
+    assert skipped == {"unit_not_configured": 1}
+    with pytest.raises(ValueError, match="unit mismatch"):
+        select_facts(_unit_payload(), "2024-06-01", specs=_USD_SPEC, derive_q4=False)
+
+
+def _q4_rows(*, annual_start="2024-01-01", annual_end="2024-12-31", nines=(("2024-01-01", "2024-09-30"),)):
+    rows = [{"start": s, "end": e, "fp": "Q3", "val": 90, "accn": f"n{i}", "filed": "2024-11-05"} for i, (s, e) in enumerate(nines)]
+    rows.append({"start": annual_start, "end": annual_end, "fp": "FY", "val": 120, "accn": "f1", "filed": "2025-02-20"})
+    return {"facts": {"us-gaap": {"Revenues": {"units": {"USD": rows}}}}}
+
+
+def _q4_of(payload, **kw):
+    from etf_cockpit.data.sec_pit_facts import select_facts
+
+    return [r for r in select_facts(payload, "2025-03-01", specs=_USD_SPEC, **kw) if r["fp"] == "Q4"]
+
+
+def test_k03_4_a_year_whose_q4_cannot_be_derived_is_skipped_and_counted() -> None:
+    def skipped_of(payload):
+        skipped: dict = {}
+        return _q4_of(payload, skipped=skipped), skipped
+
+    assert len(skipped_of(_q4_rows())[0]) == 1 and skipped_of(_q4_rows())[1] == {}  # the derivable year is unchanged
+    short = _q4_rows(annual_end="2024-07-18")  # a 200-day annual leg
+    two = _q4_rows(nines=(("2024-01-01", "2024-09-30"), ("2024-01-01", "2024-09-15")))
+    gap = _q4_rows(nines=(("2024-01-01", "2024-08-31"),))  # 122 days before the year end
+    assert skipped_of(short) == ([], {"q4_annual_leg_duration": 1})
+    assert skipped_of(two) == ([], {"q4_ambiguous_9m_leg": 1})
+    assert skipped_of(gap) == ([], {"q4_gap_duration": 1})
+    for payload, match in ((short, "annual leg"), (two, "ambiguous 9M leg"), (gap, "Q4 unit/duration mismatch")):
+        with pytest.raises(ValueError, match=match):
+            _q4_of(payload)

@@ -87,7 +87,7 @@ def _prices():
 def test_panel_sees_sec_receipt_features_only_when_available_and_never_a_late_quarter(tmp_path):
     facts, submissions = _case()
     prices, benchmark = _prices()
-    result = compute_earnings_events("ZZA", facts, submissions, prices, benchmark, country="US", eight_ks=[_release_q1()])
+    result = compute_earnings_events("ZZA", facts, submissions, prices, benchmark, country="US", eight_ks=[_release_q1()], benchmark_calendar="XNYS")
     assert result["status"] == "available"
     with BitemporalStore(tmp_path / "bitemporal") as store:
         record_earnings_events(store, "ZZA", result["events"], run_id="run-1")
@@ -141,7 +141,7 @@ def test_an_entry_close_known_after_its_session_close_is_missing_not_replaced_by
     facts, submissions = _case()
     prices, benchmark = _prices()
     prices = damage(prices)
-    events = compute_earnings_events("ZZA", facts, submissions, prices, benchmark, country="US", eight_ks=[_release_q1()])["events"]
+    events = compute_earnings_events("ZZA", facts, submissions, prices, benchmark, country="US", eight_ks=[_release_q1()], benchmark_calendar="XNYS")["events"]
 
     reaction = {e["quarter_end"]: e["features"]["filing_reaction_3s"] for e in events}["2022-03-31"]
     assert reaction == {"status": "unavailable", "reason": "ZZA:entry_close_missing"}
@@ -178,7 +178,7 @@ def test_announcement_time_comes_only_from_the_matching_8k_release_and_stays_una
                             announced, "explicit_in_release", "ab" * 32, period_ends=("2022-03-31",))
 
     def announcements(eight_ks):
-        events = compute_earnings_events("ZZA", facts, submissions, prices, benchmark, country="US", eight_ks=eight_ks)["events"]
+        events = compute_earnings_events("ZZA", facts, submissions, prices, benchmark, country="US", eight_ks=eight_ks, benchmark_calendar="XNYS")["events"]
         return {e["quarter_end"]: e["public_announcement_time"] for e in events}
 
     assert announcements([release(printed)])["2022-03-31"] == printed
@@ -188,7 +188,7 @@ def test_announcement_time_comes_only_from_the_matching_8k_release_and_stays_una
     assert set(announcements([release(printed, accession="8-K-OTHER")]).values()) == {"unavailable"}  # same second, other filing
     assert set(announcements([release("unavailable")]).values()) == {"unavailable"}
 
-    events = compute_earnings_events("ZZA", facts, submissions, prices, benchmark, country="US", eight_ks=[release(printed)])["events"]
+    events = compute_earnings_events("ZZA", facts, submissions, prices, benchmark, country="US", eight_ks=[release(printed)], benchmark_calendar="XNYS")["events"]
     with BitemporalStore(tmp_path / "bitemporal") as store:
         record_earnings_events(store, "ZZA", events, run_id="run-1")
         values = [o.value for o in store.observations("earnings_information", entity_id="ZZA")]
