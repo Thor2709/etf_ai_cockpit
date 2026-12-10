@@ -44,7 +44,8 @@ def test_d109_n001_fx_shock_skips_base_currency_and_hedged_exposure() -> None:
 
     assert base.total_pnl == pytest.approx(-10_000.0)
     assert hedged.total_pnl == pytest.approx(-10_000.0)
-    assert partly.total_pnl == pytest.approx(-20_000.0)
+    # T-L08a (AUD-034.c): equity -0.10 and half-hedged fx -0.10 compound: (0.9 * 0.9 - 1) * 100,000.
+    assert partly.total_pnl == pytest.approx(-19_000.0)
 
 
 # --- D109-N002 ---------------------------------------------------------------------------------

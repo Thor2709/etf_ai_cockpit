@@ -60,8 +60,10 @@ def test_liquidity_reverse_stress_probes_positive_shocks() -> None:
         upper_bound=0.1,
     )
 
-    assert result["status"] == "available"
-    assert result["threshold"] == pytest.approx(0.01, abs=1e-8)
+    # T-L08a (AUD-034.a): liquidity is a cost, not coverage; a liquidity-only stress fails closed.
+    assert result["status"] == "unavailable"
+    assert result["reason"].startswith("stress_unavailable")
+    assert result["threshold"] is None
 
 
 def test_partially_excluded_cost_rows_are_reported_as_excluded() -> None:
