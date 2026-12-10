@@ -835,7 +835,9 @@ def apply_total_return_adjustments(
     """Derive adjusted and total-return series without modifying raw prices.
 
     Price return (split/quantity adjusted, cash excluded) and total return (cash
-    included) are separate columns. ``adjusted_close`` stays total-return based;
+    included) are separate columns: the price-only series is the column
+    ``price_adjusted_close``, whatever the convention (``split_adjusted`` is accepted
+    and gives the same total-return basis). ``adjusted_close`` stays total-return based;
     ``applied_ratio`` is split-only for share-count reconciliation. A conflict
     or unusable action makes only the affected basis NaN; ``raw_close`` remains.
     When candles have no ``known_at``, action visibility uses the UTC start of
@@ -1282,17 +1284,21 @@ def _dated_candidates(observations: Sequence[FXObservation], valuation_at: str |
     eligible = [item for item in observations if item.status == "active" and pd.Timestamp(item.valuation_at) <= target and pd.Timestamp(item.available_at or item.known_at) <= decision]
     if not eligible:
         return []
-    latest_date = max(pd.Timestamp(item.valuation_at) for item in eligible)
-    if target - latest_date > timedelta(days=max_age_days):
+    latest_instant = max(pd.Timestamp(item.valuation_at) for item in eligible)
+    if target - latest_instant > timedelta(days=max_age_days):
         return []
-    return [item for item in eligible if pd.Timestamp(item.valuation_at) == latest_date]
+    # All quotes of the latest valuation date stay: the authority ranks before the instant (see _select_fx_edge).
+    latest_day = latest_instant.normalize()
+    return [item for item in eligible if pd.Timestamp(item.valuation_at).normalize() == latest_day]
 
 
 def _select_fx_edge(candidates: Sequence[FXObservation], *, tolerance: float) -> tuple[float | None, tuple[FXObservation, ...], tuple[str, ...], str | None]:
     if not candidates:
         return None, (), ("missing_or_stale_fx",), None
     best_rank = min(_authority_rank(item.authority) for item in candidates)
-    ranked = tuple(sorted((item for item in candidates if _authority_rank(item.authority) == best_rank), key=lambda item: (item.source_id, item.observation_id)))
+    best = [item for item in candidates if _authority_rank(item.authority) == best_rank]
+    latest_instant = max(pd.Timestamp(item.valuation_at) for item in best)
+    ranked = tuple(sorted((item for item in best if pd.Timestamp(item.valuation_at) == latest_instant), key=lambda item: (item.source_id, item.observation_id)))
     try:
         rates = [_fx_rate_float(item.rate) for item in ranked]
     except MarketAdjustmentError:
