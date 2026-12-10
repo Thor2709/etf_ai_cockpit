@@ -407,3 +407,168 @@ def test_f13_2_admission_status_is_unchanged_and_declares_row_weighting() -> Non
     result = probability_admission(_admission_frame())
     assert result["status"] == PROBABILITY_CALIBRATED, result
     assert result["weighting"] == "rows"
+
+
+# ----- T-F14b, T-F15, T-F16 ----------------------------------------------------------------------------
+
+
+def _unc_distribution(models: list[dict[str, object]], **overrides: object) -> dict[str, object]:
+    from tests.test_forecast_uncertainty import _distribution as uncertainty_distribution
+
+    return {**uncertainty_distribution(models), **overrides}
+
+
+def test_f14_3_replay_extends_the_log_return_tails_and_stays_above_minus_one_as_a_simple_return() -> None:
+    from etf_cockpit.models.calibration import log_to_simple_return
+    from etf_cockpit.models.uncertainty import replay_scenarios
+
+    record = {
+        "scenario_seed": 1,
+        "scenario_inputs": {
+            "method": "piecewise_linear_q10_q50_q90_v2",
+            "scenario_count": 20000,
+            "independent_models": [{
+                "model_name": "m", "model_id": "m", "q10_return": -0.9, "q50_return": 0.0, "q90_return": 0.3,
+                "forecast_date": "2026-06-01T00:00:00+00:00",
+            }],
+        },
+    }
+    minimum = min(replay_scenarios(record))
+    assert minimum >= -1.125  # F14-3 (CONSOL-045): the tail slope extends in log-return units
+    assert log_to_simple_return(minimum) > -1
+    from etf_cockpit.models import uncertainty
+
+    for function in (uncertainty.generate_scenarios, uncertainty.replay_scenarios):
+        assert "log return" in " ".join((function.__doc__ or "").split())
+
+
+def test_f14_4_a_median_outside_the_band_is_unavailable() -> None:
+    from etf_cockpit.models.uncertainty import decompose_forecast_uncertainty, uncertainty_gate_reasons
+    from tests.test_forecast_uncertainty import SETTINGS, _model
+
+    models = [_model("first", 0.0)]
+    crossed = decompose_forecast_uncertainty(
+        _unc_distribution(models, q10_return=-0.1, q50_return=0.3, q90_return=0.1), SETTINGS, base_confidence=0.8
+    )
+    assert crossed["status"] == "unavailable"
+    assert crossed["reason"] == "Distribution quantiles are not ordered."
+    assert crossed["aleatoric_uncertainty"] is None
+    assert uncertainty_gate_reasons(crossed, SETTINGS, effective_confidence=0.8) == ["forecast_uncertainty_unavailable"]
+    ordered = decompose_forecast_uncertainty(
+        _unc_distribution(models, q10_return=-0.1, q50_return=0.0, q90_return=0.1), SETTINGS, base_confidence=0.8
+    )
+    assert ordered["status"] == "available"
+    assert ordered["aleatoric_uncertainty"] == pytest.approx(0.0780304, abs=1e-7)
+
+
+def test_f15_1_two_forecasts_for_one_model_id_fail_closed() -> None:
+    from etf_cockpit.models.uncertainty import decompose_forecast_uncertainty, generate_scenarios, uncertainty_gate_reasons
+    from tests.test_forecast_uncertainty import SETTINGS, _model
+
+    distribution = _unc_distribution([_model("a", 0.05, model_id="shared"), _model("b", -0.20, model_id="shared")])
+    result = decompose_forecast_uncertainty(distribution, SETTINGS, base_confidence=0.8)
+    assert result["status"] == "unavailable"
+    assert result["reason"] == "Conflicting forecasts for model id: shared."
+    assert uncertainty_gate_reasons(result, SETTINGS, effective_confidence=0.8) == ["forecast_uncertainty_unavailable"]
+    scenarios = generate_scenarios(distribution, SETTINGS)
+    assert scenarios["status"] == "unavailable"
+    assert scenarios["reason"] == "Conflicting forecasts for model id: shared."
+
+
+def test_f15_2_equal_forecasts_of_one_model_id_stay_a_clone() -> None:
+    from etf_cockpit.models.uncertainty import decompose_forecast_uncertainty
+    from tests.test_forecast_uncertainty import SETTINGS, _model
+
+    result = decompose_forecast_uncertainty(
+        _unc_distribution([_model("a", 0.0, model_id="shared"), _model("b", 0.0, model_id="shared")]),
+        SETTINGS,
+        base_confidence=0.8,
+    )
+    assert (result["raw_model_count"], result["effective_model_count"], result["status"]) == (2, 1, "available")
+
+
+def test_f15_3_the_model_count_is_labelled_as_distinct_forecasts() -> None:
+    from etf_cockpit.models import uncertainty
+    from tests.test_forecast_uncertainty import SETTINGS, _model
+
+    models = [_model(f"m{index}", 0.05 * index) for index in range(5)]
+    result = uncertainty.decompose_forecast_uncertainty(_unc_distribution(models), SETTINGS, base_confidence=0.8)
+    assert result["effective_model_count"] == 5
+    assert result["model_count_basis"] == "distinct_forecasts_not_independent_errors"
+    assert "distinct forecasts" in " ".join((uncertainty.decompose_forecast_uncertainty.__doc__ or "").split())
+
+
+def _degenerate_models() -> list[dict[str, object]]:
+    return [
+        {
+            "model_name": name, "model_id": name, "q10_return": 0.05, "q50_return": 0.05, "q90_return": 0.05,
+            "forecast_date": "2026-06-01T00:00:00+00:00",
+        }
+        for name in ("a", "b")
+    ]
+
+
+def test_f16_1_a_zero_interval_width_is_unavailable() -> None:
+    from etf_cockpit.models.uncertainty import decompose_forecast_uncertainty, uncertainty_gate_reasons
+    from tests.test_forecast_uncertainty import SETTINGS
+
+    distribution = _unc_distribution(
+        _degenerate_models(), q10_return=0.05, q50_return=0.05, q90_return=0.05, coverage_ratio=0.1,
+        decision_time="2026-06-06T00:00:00+00:00",
+    )
+    result = decompose_forecast_uncertainty(distribution, SETTINGS, base_confidence=0.8)
+    assert result["status"] == "unavailable"
+    assert result["reason"] == "Distribution q10/q90 width is zero or unavailable."
+    assert uncertainty_gate_reasons(result, SETTINGS, effective_confidence=0.8) == ["forecast_uncertainty_unavailable"]
+
+
+def test_f16_2_the_smallest_positive_width_is_available() -> None:
+    from etf_cockpit.models.uncertainty import decompose_forecast_uncertainty
+    from tests.test_forecast_uncertainty import SETTINGS
+
+    distribution = _unc_distribution(
+        _degenerate_models(), q10_return=0.05, q50_return=0.05, q90_return=0.05 + 1e-9, coverage_ratio=0.1,
+        decision_time="2026-06-06T00:00:00+00:00",
+    )
+    assert decompose_forecast_uncertainty(distribution, SETTINGS, base_confidence=0.8)["status"] == "available"
+
+
+# ----- T-F14c ------------------------------------------------------------------------------------------
+
+
+def _quantile_frame(**levels: float) -> pd.DataFrame:
+    return pd.DataFrame({
+        "forecast_date": pd.bdate_range("2026-03-02", periods=6, tz="UTC"),
+        "horizon_days": 1,
+        "actual": levels.pop("actual", 0.0),
+        **{field: value for field, value in levels.items()},
+    })
+
+
+def test_f14_5_rows_with_crossing_quantile_levels_are_not_scored() -> None:
+    from etf_cockpit.models.calibration import horizon_calibration_scores
+
+    frame = _quantile_frame(q05_return=0.2, q10_return=-0.1, q50_return=0.0, q90_return=0.1, q95_return=0.15)
+    row = horizon_calibration_scores(frame).iloc[0]
+    assert row["forecasts"] == 0
+    assert row["invalid_quantile_rows"] == 6
+    assert row["pinball"] is None
+    assert row["status"] == "insufficient_effective_dates"
+
+
+def test_f14_6_ordered_rows_keep_their_scores_and_the_crps_matches_the_closed_form() -> None:
+    from etf_cockpit.models.calibration import horizon_calibration_scores
+
+    ordered = horizon_calibration_scores(
+        _quantile_frame(q05_return=-0.15, q10_return=-0.1, q50_return=0.0, q90_return=0.1, q95_return=0.15)
+    ).iloc[0]
+    assert ordered["invalid_quantile_rows"] == 0 and ordered["forecasts"] == 6
+    assert ordered["pinball"] == pytest.approx(0.007, abs=1e-6)
+    assert ordered["crps"] == pytest.approx(0.0213333, abs=1e-6)
+    uniform = horizon_calibration_scores(
+        _quantile_frame(
+            actual=0.3,
+            **{f"q{level:02d}_return": level / 100.0 for level in (5, 10, 25, 50, 75, 90, 95)},
+        )
+    ).iloc[0]
+    assert uniform["crps"] == pytest.approx(0.1233333, abs=1e-6)  # y^2 - y + 1/3 at y = 0.3

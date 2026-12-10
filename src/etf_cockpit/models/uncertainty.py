@@ -71,7 +71,12 @@ def decompose_forecast_uncertainty(
     q90 = _finite(distribution.get("q90_return"))
     if q10 is None or q90 is None:
         q10, q90 = _finite(band.get("q10_return")), _finite(band.get("q90_return"))
-    aleatoric = (q90 - q10) / (2.0 * _Z90) if q10 is not None and q90 is not None and q90 >= q10 else None
+    q50 = _finite(distribution.get("q50_return"))
+    if q50 is None:
+        q50 = _finite(band.get("q50_return"))
+    has_width = q10 is not None and q90 is not None
+    ordered = has_width and q10 <= q90 and (q50 is None or q10 <= q50 <= q90)
+    aleatoric = (q90 - q10) / (2.0 * _Z90) if ordered else None
 
     coverage = _probability(distribution.get("coverage_ratio"))
     freshness = _freshness_age_days(distribution, models)
@@ -96,7 +101,9 @@ def decompose_forecast_uncertainty(
         raw_confidence * (1.0 - float(haircut)) if raw_confidence is not None and flagged else raw_confidence
     )
     reasons: list[str] = []
-    if aleatoric is None:
+    if has_width and not ordered:
+        reasons.append("Distribution quantiles are not ordered.")
+    elif aleatoric is None:
         reasons.append("Distribution q10/q90 width is unavailable.")
     if coverage is None:
         reasons.append("Coverage ratio is unavailable.")
@@ -164,7 +171,11 @@ def generate_scenarios(
     distribution: Mapping[str, object] | None,
     settings: object | None,
 ) -> dict[str, object]:
-    """Create a replayable, seeded scenario set from stored q10/q50/q90 returns."""
+    """Create a replayable, seeded scenario set from stored q10/q50/q90 log returns.
+
+    The scenario values are log returns (the unit of the stored quantiles); the tails extend the
+    outer slopes, so a value below -1 is a legal log return (a simple return above -100 %).
+    """
 
     if settings is None:
         return {"status": "unavailable", "reason": "forecast_uncertainty configuration is missing."}
@@ -194,7 +205,7 @@ def generate_scenarios(
 
 
 def replay_scenarios(record: Mapping[str, object]) -> list[float]:
-    """Replay the recorded scenario inputs exactly using the stored seed."""
+    """Replay the recorded scenario inputs exactly using the stored seed; the values are log returns."""
 
     seed = _integer(record.get("scenario_seed"))
     inputs = record.get("scenario_inputs")
