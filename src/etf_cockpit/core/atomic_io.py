@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
-from contextlib import ExitStack
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import hashlib
@@ -2362,20 +2362,111 @@ def verify_backup_manifest(manifest: BackupManifest) -> bool:
 
 
 def restore_backup_manifest(manifest: BackupManifest) -> None:
+    """Restore every entry. Each file swap is atomic; the group is not. A second call completes a stopped restore."""
     if not verify_backup_manifest(manifest):
         raise OSError(f"cannot restore an invalid backup manifest: {manifest.manifest_path}")
-    for entry in manifest.entries:
-        payload = entry.backup_path.read_bytes()
+    pending = [
+        entry
+        for entry in manifest.entries
+        if not entry.source_path.is_file() or sha256_file(entry.source_path) != entry.sha256
+    ]
+    staged: list[tuple[BackupEntry, Path]] = []
+    try:
+        for entry in pending:  # prepare: no destination changes
 
-        def validate_restore(path: Path, expected: str = entry.sha256) -> None:
-            if sha256_file(path) != expected:
-                raise OSError(f"restore checksum mismatch: {path}")
+            def validate_restore(path: Path, expected: str = entry.sha256) -> None:
+                if sha256_file(path) != expected:
+                    raise OSError(f"restore checksum mismatch: {path}")
 
-        for attempt in range(3):
-            try:
-                atomic_write_bytes(entry.source_path, payload, validate_restore)
-                break
-            except PermissionError:
-                if attempt == 2:
-                    raise
-                time.sleep(0.05 * (attempt + 1))
+            request = AtomicWriteRequest(entry.source_path, entry.backup_path.read_bytes(), validate_restore)
+            staged.append((entry, _stage_request(request)))
+        for entry, path in staged:  # swap: one atomic replace for each file
+            for attempt in range(3):
+                try:
+                    _replace_single_destination_with_retry(path, entry.source_path)
+                    break
+                except PermissionError:
+                    if attempt == 2:
+                        raise
+                    time.sleep(0.05 * (attempt + 1))
+        for parent in {entry.source_path.parent for entry, _ in staged}:
+            _fsync_directory(parent)
+    finally:
+        for _, path in staged:
+            path.unlink(missing_ok=True)  # a swapped stage file does not exist any more
+
+
+_MIGRATION_LOCK_TYPE = "migration"
+
+
+def _is_migration_marker(marker: Path, journal_path: Path) -> bool:
+    payload = _read_object(marker)
+    return (
+        payload is not None
+        and payload.get("lock_type") == _MIGRATION_LOCK_TYPE
+        and payload.get("journal_path") == str(journal_path)
+    )
+
+
+class MigrationLease:
+    """Group guards of the guarded folders, held by `exclusive_group_lease`, and the markers of one migration run."""
+
+    def __init__(self, guards: _GroupGuardLease, parents: tuple[Path, ...], journal_path: Path) -> None:
+        self._guards = guards
+        self._parents = parents
+        self._journal_path = journal_path
+        self.tokens: dict[str, str] = {
+            str((parent / ".atomic-write-group.lock").resolve()): uuid.uuid4().hex for parent in parents
+        }
+
+    def publish_markers(self) -> None:
+        """Write one marker of type `migration` in each guarded folder; it blocks every group writer and reader."""
+        self._guards.require(self._parents)
+        for marker, token in self.tokens.items():
+            payload = {
+                "schema_version": _GROUP_LOCK_SCHEMA_VERSION,
+                "owner_pid": os.getpid(),
+                "lock_type": _MIGRATION_LOCK_TYPE,
+                "token": token,
+                "journal_path": str(self._journal_path),
+            }
+            atomic_write_bytes(Path(marker), json_payload(payload), lambda _path: None)
+
+    def remove_markers(self) -> None:
+        """Remove the markers of this journal, also those that a crashed run left; a foreign marker stays."""
+        for marker in self.tokens:
+            path = Path(marker)
+            if path.is_file() and _is_migration_marker(path, self._journal_path):
+                _retry_unlink(path)
+            if path.parent.is_dir():
+                _fsync_directory(path.parent)
+
+
+@contextmanager
+def exclusive_group_lease(
+    parents: Iterable[Path],
+    *,
+    journal_path: Path,
+    timeout_seconds: float = 30.0,
+) -> Iterator[MigrationLease]:
+    """Hold the group guards of `parents` until exit; markers and journal of a crashed run stay on disk.
+
+    Group writers and group readers of these folders wait on the guards and then on a published marker and get
+    `TimeoutError`. Not excluded: a process that writes or reads a guarded path without the group protocol.
+    """
+    folders = _canonical_paths(parents)
+    journal = Path(journal_path).resolve()
+    lease_markers = [(folder / ".atomic-write-group.lock").resolve() for folder in folders]
+    own = [marker for marker in lease_markers if marker.is_file() and _is_migration_marker(marker, journal)]
+    guards = _preflight_group_guards(
+        folders,
+        deadline=time.monotonic() + timeout_seconds,
+        ignored_markers=own,
+    )
+    try:
+        yield MigrationLease(guards, folders, journal)
+    except BaseException as error:
+        guards.close(primary_error=error)
+        raise
+    else:
+        guards.close()

@@ -4,13 +4,21 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 
 from etf_cockpit.core.atomic_io import (
+    BackupEntry,
     BackupManifest,
+    MigrationLease,
+    _fsync_directory,
+    _retry_unlink,
+    _stage_prefix,
     atomic_write_json,
     backup_paths,
+    exclusive_group_lease,
     restore_backup_manifest,
+    sha256_file,
 )
 from etf_cockpit.core.paths import ROOT
 
@@ -28,6 +36,10 @@ class MigrationContext:
     @property
     def metadata_root(self) -> Path:
         return self.root / "data" / ".schema_versions"
+
+    @property
+    def journal_path(self) -> Path:
+        return self.root / "data" / ".migration_journal.json"
 
 
 @dataclass(frozen=True)
@@ -134,7 +146,98 @@ def _validated_state(context: MigrationContext) -> tuple[dict[str, object], int]
     return state, current_version
 
 
+_JOURNAL_SCHEMA_VERSION = 1
+
+
+def _read_journal(context: MigrationContext) -> dict[str, object] | None:
+    if not context.journal_path.is_file():
+        return None
+    payload = _read_json_object(context.journal_path)
+    if payload is None or payload.get("schema_version") != _JOURNAL_SCHEMA_VERSION:
+        raise ValueError(f"migration journal is malformed: {context.journal_path}")
+    return payload
+
+
+def _protected_paths(context: MigrationContext, migrations: tuple[Migration, ...]) -> tuple[Path, ...]:
+    migration_paths = tuple(context.metadata_root / f"{migration.name}.json" for migration in migrations)
+    return tuple(dict.fromkeys((*context.managed_paths, context.state_path, *migration_paths)))
+
+
+def _guarded_folders(context: MigrationContext) -> tuple[Path, ...]:
+    """The parents of every path a run can change: the same set for every run and for its recovery."""
+    return tuple(dict.fromkeys(path.parent for path in _protected_paths(context, MIGRATIONS)))
+
+
+def _finish_journal(context: MigrationContext, lease: MigrationLease) -> None:
+    """Step 9b: remove the markers and the journal, then flush the folder."""
+    lease.remove_markers()
+    _retry_unlink(context.journal_path)
+    _fsync_directory(context.journal_path.parent)
+
+
+def _rollback(
+    context: MigrationContext,
+    lease: MigrationLease,
+    journal: dict[str, object],
+    backup: BackupManifest,
+    absent_paths: tuple[Path, ...],
+) -> None:
+    """Step 10: put the managed files back to the backup, verify, then finish the journal."""
+    for entry in backup.entries:
+        folder = entry.source_path.parent
+        if folder.is_dir():
+            for stage in folder.glob(_stage_prefix(entry.source_path) + "*.group.tmp"):
+                _retry_unlink(stage)
+    restore_backup_manifest(backup)
+    for path in absent_paths:
+        if path.exists():
+            _retry_unlink(path)
+    for entry in backup.entries:
+        if not entry.source_path.is_file() or sha256_file(entry.source_path) != entry.sha256:
+            raise OSError(f"rollback verification failed: {entry.source_path}")
+    for path in absent_paths:
+        if path.exists():
+            raise OSError(f"rollback verification failed, path should be absent: {path}")
+    atomic_write_json(context.journal_path, {**journal, "state": "rolled_back"})
+    _finish_journal(context, lease)
+
+
+def _manifest_from_journal(journal: dict[str, object]) -> tuple[BackupManifest, tuple[Path, ...]]:
+    entries = tuple(
+        BackupEntry(
+            source_path=Path(item["source_path"]),
+            backup_path=Path(item["backup_path"]),
+            sha256=item["sha256"],
+            bytes_copied=item["bytes_copied"],
+        )
+        for item in journal["entries"]  # type: ignore[union-attr]
+    )
+    manifest_path = Path(str(journal["manifest_path"]))
+    backup = BackupManifest(
+        datetime.fromisoformat(str(journal["created_at"])), manifest_path.parent, entries, manifest_path
+    )
+    return backup, tuple(Path(item) for item in journal["absent_paths"])  # type: ignore[union-attr]
+
+
+def _recover_journal(context: MigrationContext, lease: MigrationLease, journal: dict[str, object]) -> None:
+    """Step 4: the journal belongs to a run that ended. A committed or rolled back run only needs step 9b."""
+    if journal.get("state") in {"committed", "rolled_back"}:
+        _finish_journal(context, lease)
+        return
+    try:
+        backup, absent_paths = _manifest_from_journal(journal)
+        _rollback(context, lease, journal, backup, absent_paths)
+    except Exception as recovery_error:
+        raise OSError(f"migration recovery of an interrupted run failed: {recovery_error}") from recovery_error
+
+
 def run_migrations(context: MigrationContext) -> MigrationReport:
+    """Apply the pending migrations in one exclusive, journaled and restartable run.
+
+    Group writers and readers of the guarded folders wait on the lease and get TimeoutError; a process that
+    reads or writes a protected path without the group protocol is not excluded. A crashed run leaves its journal
+    and markers; the next call completes the recovery before it migrates.
+    """
     from etf_cockpit.operations.recovery import recover_incomplete_transactions
 
     recovery_results = recover_incomplete_transactions(
@@ -147,19 +250,55 @@ def run_migrations(context: MigrationContext) -> MigrationReport:
     if blocked:
         reasons = "; ".join(result.reason for result in blocked)
         raise OSError(f"migration blocked by incomplete atomic transaction: {reasons}")
-    state, current_version = _validated_state(context)
-    pending = tuple(migration for migration in MIGRATIONS if migration.version > current_version)
-    if not pending:
-        return MigrationReport((), current_version, None, context.state_path)
+    if not context.journal_path.is_file():
+        state, current_version = _validated_state(context)
+        if not tuple(migration for migration in MIGRATIONS if migration.version > current_version):
+            return MigrationReport((), current_version, None, context.state_path)
+    with exclusive_group_lease(_guarded_folders(context), journal_path=context.journal_path) as lease:
+        journal = _read_journal(context)
+        if journal is not None:
+            _recover_journal(context, lease, journal)
+        state, current_version = _validated_state(context)
+        pending = tuple(migration for migration in MIGRATIONS if migration.version > current_version)
+        if not pending:
+            return MigrationReport((), current_version, None, context.state_path)
+        return _run_pending(context, lease, state, pending)
 
-    migration_paths = tuple(context.metadata_root / f"{migration.name}.json" for migration in pending)
-    protected_paths = tuple(dict.fromkeys((*context.managed_paths, context.state_path, *migration_paths)))
+
+def _run_pending(
+    context: MigrationContext,
+    lease: MigrationLease,
+    state: dict[str, object],
+    pending: tuple[Migration, ...],
+) -> MigrationReport:
+    protected_paths = _protected_paths(context, pending)
     existing_paths = tuple(path for path in protected_paths if path.is_file())
     absent_paths = tuple(path for path in protected_paths if not path.exists())
     backup = backup_paths(existing_paths, context.backup_root)
-    applied = list(state["applied"])
+    journal: dict[str, object] = {
+        "schema_version": _JOURNAL_SCHEMA_VERSION,
+        "state": "applying",
+        "owner_pid": os.getpid(),
+        "started_at": datetime.now(timezone.utc).isoformat(),
+        "created_at": backup.created_at.isoformat(),
+        "manifest_path": str(backup.manifest_path),
+        "entries": [
+            {
+                "source_path": str(entry.source_path),
+                "backup_path": str(entry.backup_path),
+                "sha256": entry.sha256,
+                "bytes_copied": entry.bytes_copied,
+            }
+            for entry in backup.entries
+        ],
+        "absent_paths": [str(path) for path in absent_paths],
+        "markers": dict(lease.tokens),
+    }
+    applied = list(state["applied"])  # type: ignore[call-overload]
     applied_versions: list[int] = []
     try:
+        atomic_write_json(context.journal_path, journal)
+        lease.publish_markers()
         for migration in pending:
             migration.apply(context)
             applied.append(
@@ -178,22 +317,16 @@ def run_migrations(context: MigrationContext) -> MigrationReport:
                 "backup_manifest": str(backup.manifest_path),
             },
         )
+        atomic_write_json(context.journal_path, {**journal, "state": "committed"})
     except Exception as original_error:
-        recovery_errors: list[str] = []
         try:
-            restore_backup_manifest(backup)
+            _rollback(context, lease, journal, backup, absent_paths)
         except Exception as recovery_error:
-            recovery_errors.append(f"backup restore: {recovery_error}")
-        for path in absent_paths:
-            try:
-                path.unlink(missing_ok=True)
-            except OSError as recovery_error:
-                recovery_errors.append(f"partial file cleanup {path}: {recovery_error}")
-        if recovery_errors:
             raise OSError(
-                f"migration failed ({original_error}); recovery also failed: {'; '.join(recovery_errors)}"
+                f"migration failed ({original_error}); recovery also failed: {recovery_error}"
             ) from original_error
         raise
+    _finish_journal(context, lease)
     return MigrationReport(
         tuple(applied_versions),
         applied_versions[-1],
