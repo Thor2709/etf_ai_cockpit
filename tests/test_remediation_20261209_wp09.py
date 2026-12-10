@@ -327,3 +327,348 @@ def test_d15_1_summary_and_relative_performance_pass_the_calendar() -> None:
     assert result.strategy_mwr == pytest.approx(0.10, rel=1e-9, abs=1e-9)
     assert not any("mwr_unavailable" in reason for reason in result.reasons)
     assert summarise_portfolio_valuation_history(snapshots, calendar="XPAR")["status"] == "available"
+
+
+# --- T-D10: attribution (D10-1, D10-2, D11-1, D11-2, D17-1..3) -----------------------------------------------
+
+from etf_cockpit.portfolio.attribution import ATTRIBUTION_MODEL_VERSION, build_performance_attribution  # noqa: E402
+
+_ATT_DATES = pd.bdate_range("2026-01-05", periods=4)
+
+
+def _att_prices(**series: list[float | None]) -> pd.DataFrame:
+    rows = []
+    for name, values in series.items():
+        for stamp, value in zip(_ATT_DATES, values):
+            rows.append({"date": stamp, "etf_id": name, "adjusted_close": np.nan if value is None else value})
+    return pd.DataFrame(rows)
+
+
+def _att_allocation(**weights: float) -> pd.DataFrame:
+    return pd.DataFrame({"etf_id": list(weights), "current_weight": list(weights.values())})
+
+
+def test_d10_1_attribution_model_version_is_v2() -> None:
+    assert ATTRIBUTION_MODEL_VERSION == "portfolio-attribution.v2"
+
+
+def test_d10_1_a_missing_return_of_a_held_instrument_withholds_the_return_and_keeps_the_observed_figure() -> None:
+    gapped = build_performance_attribution(_att_prices(A=[100.0, 110.0], B=[100.0, None]), _att_allocation(A=0.5, B=0.5))
+    unpriced = build_performance_attribution(_att_prices(A=[100.0, 110.0]), _att_allocation(A=0.5, B=0.5))
+    for report in (gapped, unpriced):
+        assert report["time_weighted_return"] is None
+        assert report["net_return_after_explicit_costs"] is None
+        assert report["identity_residual"] is None
+        assert report["money_weighted_return"] is None
+        assert report["money_weighted_status"] == "unavailable_held_instrument_return_missing"
+        assert report["diagnostics"]["gross_return_observed_cells_only"] == pytest.approx(0.05, rel=1e-12, abs=1e-12)
+        assert "held_instrument_return_missing" in report["warnings"]
+        assert report["coverage"]["missing_return_instruments"] == ["B"]
+        assert not report["daily"].empty and not report["asset_contributions"].empty
+    assert unpriced["coverage"]["first_complete_date"] is None
+
+
+def test_d10_1_first_complete_date_follows_the_last_missing_cell() -> None:
+    report = build_performance_attribution(
+        _att_prices(A=[100.0, 110.0, 121.0, 133.1], B=[100.0, None, 100.0, 101.0]), _att_allocation(A=0.5, B=0.5)
+    )
+    assert report["time_weighted_return"] is None
+    assert report["coverage"]["missing_return_instruments"] == ["B"]
+    assert report["coverage"]["first_complete_date"] == "2026-01-08"
+
+
+def test_d10_2_complete_data_keeps_the_present_result() -> None:
+    report = build_performance_attribution(
+        _att_prices(A=[100.0, 110.0, 121.0], B=[100.0, 100.0, 100.0]), _att_allocation(A=0.5, B=0.5)
+    )
+    assert report["time_weighted_return"] == pytest.approx(1.05 * 1.05 - 1.0, rel=1e-12, abs=1e-12)
+    assert report["identity_residual"] == pytest.approx(0.0, abs=1e-12)
+    assert report["coverage"]["missing_return_instruments"] == []
+    assert "held_instrument_return_missing" not in report["warnings"]
+    assert report["money_weighted_status"] == "unavailable_without_external_cashflows"
+
+
+def test_d11_1_the_report_says_that_it_holds_the_snapshot_weights_constant() -> None:
+    report = build_performance_attribution(
+        _att_prices(A=[100.0, 150.0, 225.0], B=[100.0, 100.0, 100.0]), _att_allocation(A=0.5, B=0.5)
+    )
+    assert report["time_weighted_return"] == pytest.approx(0.5625, rel=1e-12, abs=1e-12)
+    assert report["coverage"]["weights_basis"] == "snapshot_weights_constant"
+    assert report["diagnostics"]["return_basis"] == (
+        "hypothetical: the snapshot weights held constant at each observation; not the realised account return"
+    )
+
+
+def test_d11_2_an_allocation_with_several_dates_is_refused() -> None:
+    prices = _att_prices(A=[100.0, 110.0, 121.0])
+    history = pd.DataFrame({"etf_id": ["A", "A"], "current_weight": [0.5, 0.5], "date": ["2026-01-05", "2026-01-06"]})
+    report = build_performance_attribution(prices, history)
+    assert report["status"] == "unavailable"
+    assert report["message"] == "Allocation history is not supported; pass one snapshot."
+    one_date = pd.DataFrame({"etf_id": ["A", "A"], "current_weight": [0.3, 0.3], "date": ["2026-01-05", "2026-01-05"]})
+    summed = build_performance_attribution(prices, one_date)
+    assert summed["status"] != "unavailable"
+    assert summed["time_weighted_return"] == pytest.approx(1.06 * 1.06 - 1.0, rel=1e-12, abs=1e-12)
+    assert summed["cash_weight"] == pytest.approx(0.4, abs=1e-12)
+
+
+def _cost_prices() -> pd.DataFrame:
+    return pd.DataFrame({"date": list(_ATT_DATES[:2]), "etf_id": ["A", "A"], "adjusted_close": [100.0, 200.0]})
+
+
+def _net_return(costs: pd.DataFrame) -> dict[str, object]:
+    return build_performance_attribution(_cost_prices(), _att_allocation(A=1.0), costs=costs, nav_eur=100.0)
+
+
+def test_d17_1_a_cost_on_the_opening_date_misses_the_later_growth() -> None:
+    costs = pd.DataFrame({"category": ["commission"], "amount": [10.0], "date": ["2026-01-05"]})
+    report = _net_return(costs)
+    assert report["time_weighted_return"] == pytest.approx(1.0, rel=1e-12, abs=1e-12)
+    assert report["net_return_after_explicit_costs"] == pytest.approx(0.80, rel=1e-12, abs=1e-12)
+    assert report["diagnostics"]["explicit_cost_return"] == pytest.approx(0.20, rel=1e-12, abs=1e-12)
+    assert report["diagnostics"]["cost_timing_basis"] == "deducted_at_effective_date"
+
+
+def test_d17_2_a_cost_on_the_last_return_date_and_a_rebate() -> None:
+    last = pd.DataFrame({"category": ["commission"], "amount": [10.0], "date": ["2026-01-06"]})
+    assert _net_return(last)["net_return_after_explicit_costs"] == pytest.approx(0.90, rel=1e-12, abs=1e-12)
+    rebate = pd.DataFrame({"category": ["rebate"], "amount": [-10.0], "date": ["2026-01-05"]})
+    assert _net_return(rebate)["net_return_after_explicit_costs"] == pytest.approx(1.20, rel=1e-12, abs=1e-12)
+
+
+def test_d17_3_an_undated_cost_is_deducted_at_the_end_with_a_warning() -> None:
+    report = _net_return(pd.DataFrame({"category": ["commission"], "amount": [10.0]}))
+    assert report["net_return_after_explicit_costs"] == pytest.approx(0.90, rel=1e-12, abs=1e-12)
+    assert "explicit_cost_timing_unknown_deducted_at_end" in report["warnings"]
+    dated = _net_return(pd.DataFrame({"category": ["commission"], "amount": [10.0], "date": ["2026-01-06"]}))
+    assert "explicit_cost_timing_unknown_deducted_at_end" not in dated["warnings"]
+
+
+# --- T-D13 / T-F03a: robust risk (D10-3, D13-1, D13-2, D16-1, D16-2, F03-1..3) -------------------------------
+
+from etf_cockpit.portfolio import robust_risk  # noqa: E402
+from etf_cockpit.portfolio.robust_risk import build_robust_risk_report  # noqa: E402
+
+
+def _risk_prices(ids: tuple[str, ...] = ("A", "B"), periods: int = 100) -> pd.DataFrame:
+    rng = np.random.default_rng(11)
+    dates = pd.bdate_range("2025-01-01", periods=periods)
+    common = rng.normal(0.0002, 0.007, periods)
+    rows = []
+    for index, name in enumerate(ids):
+        values = 100 * np.exp(np.cumsum(0.8 * common + rng.normal(0.0, 0.003 + 0.0005 * index, periods)))
+        rows.extend(
+            {"date": stamp.date(), "etf_id": name, "adjusted_close": float(value), "close": float(value), "volume": 100_000, "currency": "EUR"}
+            for stamp, value in zip(dates, values)
+        )
+    return pd.DataFrame(rows)
+
+
+def test_d10_3_an_unpriced_holding_labels_the_priced_subset_scope() -> None:
+    prices = _risk_prices()
+    allocation = pd.DataFrame({"etf_id": ["A", "B", "C"], "current_weight": [0.25, 0.25, 0.5]})
+    report = build_robust_risk_report(prices, allocation, bootstrap_reps=40, block_size=5)
+    assert report["portfolio"]["unpriced_instruments"] == ["C"]
+    assert report["bootstrap"]["scope"] == "priced_subset" and report["bootstrap"]["status"] == "partial"
+    assert report["tail_risk"]["scope"] == "priced_subset" and report["tail_risk"]["status"] == "partial"
+    assert set(report["regimes"]["scope"]) == {"priced_subset"}
+    assert "bootstrap_uncertainty_unavailable" not in report["warnings"]
+    full = build_robust_risk_report(prices, _att_allocation(A=0.5, B=0.5), bootstrap_reps=40, block_size=5)
+    assert full["bootstrap"]["scope"] == "portfolio" and full["bootstrap"]["status"] == "available"
+    assert full["tail_risk"]["scope"] == "portfolio" and full["tail_risk"]["status"] == "available"
+    assert set(full["regimes"]["scope"]) == {"portfolio"}
+    assert full["model_version"] == "robust_risk.v2" == robust_risk.ROBUST_RISK_MODEL_VERSION
+    assert full["diagnostics"]["covariance_basis"] == "weights applied to the log-return covariance (linear approximation)"
+
+
+def test_d13_1_the_portfolio_log_return_is_the_log_of_the_mix_of_simple_returns() -> None:
+    clean = pd.DataFrame({"A": [np.log(1.2)], "B": [np.log(0.8)]})
+    result = robust_risk._portfolio_log_returns(clean, np.array([0.5, 0.5]))
+    assert float(result.iloc[0]) == pytest.approx(0.0, abs=1e-12)
+    tail = robust_risk._tail_risk_report(
+        pd.DataFrame({"A": [np.log(1.2)] * 20, "B": [np.log(0.8)] * 20}), pd.Series({"A": 0.5, "B": 0.5}), pd.DataFrame(), None
+    )["portfolio"]
+    assert tail["return_quantile_05"] == pytest.approx(0.0, abs=1e-12)
+
+
+def test_d13_2_a_one_asset_portfolio_keeps_its_regime_and_forecast_values() -> None:
+    returns = _return_frame(np.random.default_rng(5).normal(0.0003, 0.01, 90))
+    weights = pd.Series({"A": 1.0})
+    series = returns["A"]
+    market_abs = series.abs()
+    stress = market_abs >= float(market_abs.median())
+    regimes = robust_risk._regime_report(returns, weights).set_index("regime")
+    assert regimes.loc["stress", "portfolio_vol_ann"] == pytest.approx(float(series[stress].std(ddof=1) * np.sqrt(252.0)), rel=1e-12)
+    assert regimes.loc["calm", "portfolio_vol_ann"] == pytest.approx(float(series[~stress].std(ddof=1) * np.sqrt(252.0)), rel=1e-12)
+    from etf_cockpit.models.volatility_models import gjr_garch_variance_forecast
+
+    forecast = gjr_garch_variance_forecast(series, robust_risk.VOLATILITY_FORECAST_HORIZON)
+    expected = float(np.sqrt(forecast.variance * 252.0 / robust_risk.VOLATILITY_FORECAST_HORIZON))
+    result = robust_risk._volatility_forecast(returns, weights, {})
+    assert result["annualised_volatility"] == pytest.approx(expected, rel=1e-12)
+
+
+def _return_frame(values) -> pd.DataFrame:
+    return pd.DataFrame({"A": np.asarray(values, dtype=float)}, index=pd.bdate_range("2025-01-01", periods=len(values)))
+
+
+def _liquidity_inputs(currencies: dict[str, str]) -> tuple[pd.DataFrame, pd.DataFrame]:
+    dates = pd.bdate_range("2025-01-01", periods=5)
+    rows = [
+        {"date": stamp, "etf_id": name, "adjusted_close": 50.0, "close": 50.0, "volume": 1_000_000.0, "currency": currency}
+        for name, currency in currencies.items()
+        for stamp in dates
+    ]
+    returns = pd.DataFrame(0.001, index=dates, columns=list(currencies))
+    return pd.DataFrame(rows), returns
+
+
+def test_d16_1_a_holding_not_quoted_in_eur_makes_the_liquidity_proxy_unavailable() -> None:
+    prices, returns = _liquidity_inputs({"A": "EUR", "B": "GBp"})
+    result = robust_risk._liquidity_adjusted_risk(prices, None, returns, np.array([0.5, 0.5]))
+    assert result["status"] == "unavailable"
+    assert result["message"] == "The liquidity proxy needs traded value in EUR; other quote currencies: B."
+    no_currency = robust_risk._liquidity_adjusted_risk(prices.drop(columns=["currency"]), None, returns, np.array([0.5, 0.5]))
+    assert no_currency["status"] == "unavailable"
+    assert "other quote currencies: A, B." in no_currency["message"]
+
+
+def test_d16_2_eur_holdings_keep_the_present_multiplier() -> None:
+    prices, returns = _liquidity_inputs({"A": "EUR", "B": "EUR"})
+    result = robust_risk._liquidity_adjusted_risk(prices, None, returns, np.array([0.5, 0.5]))
+    pressure = 0.5 / (50.0 * 1_000_000.0)
+    assert result["status"] == "available"
+    assert result["multiplier"] == pytest.approx(float(np.sqrt(1.0 + pressure * 10_000.0)), rel=1e-12)
+    assert result["method"] == "sqrt(1 + mean(participation of a EUR 10,000 portfolio in average traded value))"
+
+
+def test_f03_1_tail_report_uses_the_exact_tail_mass_on_simple_returns() -> None:
+    logs = [np.log(0.5)] + [np.log(0.9)] * 19 + [np.log(1.01)] * 80
+    tail = robust_risk._tail_risk_report(_return_frame(logs), pd.Series({"A": 1.0}), pd.DataFrame(), None)["portfolio"]
+    assert robust_risk.ROBUST_RISK_MODEL_VERSION == "robust_risk.v2"
+    assert tail["expected_shortfall_95"] == pytest.approx(0.18, abs=1e-9)
+    assert tail["var_95"] == pytest.approx(0.10, abs=1e-9)
+    assert tail["tail_return_basis"] == "simple_daily_return"
+    assert tail["expected_shortfall_method"] == "exact_discrete_tail_mass"
+
+
+def test_f03_2_one_tenth_loss_ties_do_not_add_mass() -> None:
+    logs = [np.log(0.5)] + [np.log(0.9)] * 9 + [0.0] * 90
+    tail = robust_risk._tail_risk_report(_return_frame(logs), pd.Series({"A": 1.0}), pd.DataFrame(), None)["portfolio"]
+    assert tail["expected_shortfall_95"] == pytest.approx(0.18, abs=1e-9)
+
+
+def test_f03_3_expected_shortfall_gives_the_remaining_fractional_mass_to_the_crossing_observation() -> None:
+    five_losses = [-0.2] * 5 + [0.0] * 96
+    assert robust_risk.expected_shortfall(five_losses) == pytest.approx(-0.1980198, abs=1e-7)
+    assert robust_risk.expected_shortfall(five_losses * 2) == pytest.approx(-0.1980198, abs=1e-7)
+    assert robust_risk.expected_shortfall([-0.1] * 5 + [0.0] * 96) == pytest.approx(-0.0990099, abs=1e-7)
+
+
+# --- T-D18: cost estimates (D16-3, D16-4, D18-1, D18-2, D19-1, D20-1, D20-2, D21-1) --------------------------
+
+from dataclasses import asdict  # noqa: E402
+
+from etf_cockpit.core.config import load_config  # noqa: E402
+from etf_cockpit.portfolio.costs import EVIDENCE_BROKER_FILL, estimate_execution_cost, estimate_rebalance_cost  # noqa: E402
+
+
+def _cost_config():
+    config = load_config()
+    config.costs.cost_model.fx_conversion_bps = 25.0
+    return config
+
+
+def _without_labels(estimate) -> dict[str, object]:
+    values = asdict(estimate)
+    values.pop("assumptions")
+    return values
+
+
+def test_d16_3_composition_capacity_is_the_binding_order() -> None:
+    config = load_config()
+    limit = config.costs.cost_model.max_participation_rate
+    advs = {"AAA": 10_000.0 / limit, "BBB": 200_000.0 / limit}
+    estimate = estimate_rebalance_cost(config, 100_000.0, {"AAA": 0.5, "BBB": 0.5}, adv_eur_by_instrument=advs)
+    assert estimate.capacity_eur == pytest.approx(210_000.0, rel=1e-9)
+    assert estimate.composition_capacity_eur == pytest.approx(20_000.0, rel=1e-9)
+    assert estimate.capacity_exceeded_instruments == ("AAA",)
+    assert estimate.capacity_unknown_instruments == ()
+
+
+def test_d16_4_an_order_without_adv_has_no_composition_capacity() -> None:
+    config = load_config()
+    estimate = estimate_rebalance_cost(config, 100_000.0, {"AAA": 0.5})
+    assert estimate.composition_capacity_eur is None
+    assert estimate.capacity_unknown_instruments == ("AAA",)
+
+
+@pytest.mark.parametrize("bad", [float("nan"), -5.0, True])
+def test_d18_1_an_invalid_fx_override_is_ignored_and_labelled(bad: object) -> None:
+    config = _cost_config()
+    baseline = estimate_execution_cost(config, "AAA", 10_000.0, fx_bps=None)
+    estimate = estimate_execution_cost(config, "AAA", 10_000.0, fx_bps=bad)  # type: ignore[arg-type]
+    assert _without_labels(estimate) == _without_labels(baseline)
+    assert "invalid_fx_ignored" in estimate.assumptions
+    assert "invalid_fx_ignored" not in baseline.assumptions
+    gap = estimate_execution_cost(config, "AAA", 10_000.0, gap_bps=bad)  # type: ignore[arg-type]
+    assert _without_labels(gap) == _without_labels(baseline)
+    assert "invalid_gap_ignored" in gap.assumptions
+
+
+def test_d18_2_a_zero_fx_override_is_a_real_override() -> None:
+    config = _cost_config()
+    zero = estimate_execution_cost(config, "AAA", 10_000.0, fx_bps=0.0)
+    assert zero.fx_bps == 0.0
+    assert "invalid_fx_ignored" not in zero.assumptions
+    assert zero.total_cost_eur < estimate_execution_cost(config, "AAA", 10_000.0).total_cost_eur
+
+
+def test_d19_1_a_negative_weight_change_is_a_sell() -> None:
+    config = load_config()
+    sell = estimate_rebalance_cost(config, 100_000.0, {"AAA": -0.10}).estimates[0]
+    buy = estimate_rebalance_cost(config, 100_000.0, {"AAA": 0.10}).estimates[0]
+    assert sell.side == "sell" and buy.side == "buy"
+    assert sell.order_value_eur == pytest.approx(10_000.0)
+    assert "side=sell" in sell.assumptions
+    assert sell.total_cost_eur == pytest.approx(buy.total_cost_eur)
+
+
+@pytest.mark.parametrize("bad", [-1.0, float("nan"), True])
+def test_d20_1_an_invalid_stress_multiplier_is_ignored_and_labelled(bad: object) -> None:
+    config = load_config()
+    baseline = estimate_execution_cost(config, "AAA", 10_000.0, stress_multiplier=1.0)
+    estimate = estimate_execution_cost(config, "AAA", 10_000.0, stress_multiplier=bad)  # type: ignore[arg-type]
+    assert _without_labels(estimate) == _without_labels(baseline)
+    assert "invalid_stress_multiplier_ignored" in estimate.assumptions
+
+
+def test_d20_2_a_cost_relief_scenario_is_labelled_and_blocks_alpha_claims() -> None:
+    config = load_config()
+    calibration = {
+        "evidence_class": EVIDENCE_BROKER_FILL, "spread_bps": 3.0, "slippage_bps": 2.0,
+        "sample_count": 25, "source_authority": "imported_broker_fills",
+    }
+    normal = estimate_execution_cost(config, "AAA", 10_000.0, adv_eur=1e6, daily_volatility=0.01, calibration=calibration)
+    relief = estimate_execution_cost(config, "AAA", 10_000.0, adv_eur=1e6, daily_volatility=0.01, calibration=calibration, stress_multiplier=0.75)
+    assert normal.precise_alpha_claims_blocked is False
+    assert relief.precise_alpha_claims_blocked is True
+    assert "cost_relief_scenario_not_net_alpha_evidence" in relief.assumptions
+    assert "cost_relief_scenario_not_net_alpha_evidence" not in normal.assumptions
+    assert relief.total_cost_eur < normal.total_cost_eur
+    assert "invalid_stress_multiplier_ignored" not in relief.assumptions
+
+
+def test_d21_1_the_estimate_id_separates_side_evidence_and_data_quality() -> None:
+    config = load_config()
+    calibration = {
+        "evidence_class": EVIDENCE_BROKER_FILL, "spread_bps": 8.0, "slippage_bps": 5.0,
+        "sample_count": 25, "source_authority": "imported_broker_fills",
+    }
+    plain = estimate_execution_cost(config, "AAA", 10_000.0, adv_eur=1e6, daily_volatility=0.01)
+    calibrated = estimate_execution_cost(config, "AAA", 10_000.0, adv_eur=1e6, daily_volatility=0.01, calibration=calibration)
+    assert plain.total_cost_eur == pytest.approx(calibrated.total_cost_eur)
+    assert plain.estimate_id != calibrated.estimate_id
+    sell = estimate_execution_cost(config, "AAA", -10_000.0, adv_eur=1e6, daily_volatility=0.01)
+    assert sell.estimate_id != plain.estimate_id
+    assert estimate_execution_cost(config, "AAA", 10_000.0, adv_eur=1e6, daily_volatility=0.01).estimate_id == plain.estimate_id
