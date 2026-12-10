@@ -154,6 +154,14 @@ def build_walk_forward_splits(
     (opt-in; used by inference in ``_evaluate_trials`` and the training-centre
     pre-check) purges ``horizon`` rows before validation, keeps a ``horizon``
     gap before the final test and requires two training rows per fold.
+
+    Purge and embargo in a walk-forward split. A fold trains on the rows before its validation block only:
+    ``train_indices`` end at ``validation_start - purge_width``, so the label of the last training row (rows
+    ``t+1..t+horizon``) ends at or before the first validation row, and no training row is in ``purged``,
+    ``embargoed`` or the validation block. The embargo rows follow the validation block. No training row of the
+    same fold is there, so the embargo excludes nothing from that fold. A later fold may train on them, because
+    their labels are complete before its validation starts. The strict mode keeps ``horizon`` rows between the
+    last validation block and the final test.
     """
 
     definition = spec or ValidationSpec()
