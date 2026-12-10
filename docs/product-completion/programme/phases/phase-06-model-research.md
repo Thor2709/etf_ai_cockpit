@@ -1,6 +1,6 @@
 # Training, validation and model governance
 
-Phase `phase-06-model-research` covers `ISSUE-0117–ISSUE-0124, ISSUE-0182, ISSUE-0190, ISSUE-0209`. The issue registry remains the canonical source for titles, priorities, state and acceptance criteria; this document records phase-specific implementation guidance.
+Phase `phase-06-model-research` covers `ISSUE-0117–ISSUE-0124, ISSUE-0182, ISSUE-0190, ISSUE-0209, ISSUE-0221, ISSUE-0223, ISSUE-0226, ISSUE-0239, ISSUE-0244`. The issue registry remains the canonical source for titles, priorities, state and acceptance criteria; this document records phase-specific implementation guidance.
 
 ## Objective
 
@@ -58,3 +58,8 @@ Follow [`DELIVERY_WORKFLOW.md`](../../DELIVERY_WORKFLOW.md) for current E/O/H/C 
 | `ISSUE-0182` | `P0` | `integrated` | `model-governance` | - | - | `ISSUE-0186`, `ISSUE-0188`, `ISSUE-0190`, `ISSUE-0198` | `ISSUE-0119`, `ISSUE-0120`, `ISSUE-0126` |
 | `ISSUE-0190` | `P1` | `integrated` | `model-governance` | `ISSUE-0182`, `ISSUE-0185` | - | `ISSUE-0197` | `ISSUE-0117`, `ISSUE-0119`, `ISSUE-0120`, `ISSUE-0121`, `ISSUE-0122` |
 | `ISSUE-0209` | `P3` | `integrated` | `model-governance` | `ISSUE-0184`, `ISSUE-0185` | `external:approved-chronos-2-weights`, `external:chronos-forecasting-extra-approval` | - | `ISSUE-0108`, `ISSUE-0121`, `ISSUE-0123`, `ISSUE-0124` |
+| `ISSUE-0221` | `P1` | `planned` | `model-governance` | `ISSUE-0215`, `ISSUE-0216`, `ISSUE-0223`, `ISSUE-0224` | - | `ISSUE-0222`, `ISSUE-0229`, `ISSUE-0234`, `ISSUE-0244` | - |
+| `ISSUE-0223` | `P0` | `planned` | `model-governance` | `ISSUE-0215` | - | `ISSUE-0221`, `ISSUE-0224`, `ISSUE-0225`, `ISSUE-0229`, `ISSUE-0243`, `ISSUE-0244` | - |
+| `ISSUE-0226` | `P1` | `planned` | `model-governance` | `ISSUE-0215` | - | `ISSUE-0229` | - |
+| `ISSUE-0239` | `P2` | `planned` | `model-governance` | `ISSUE-0215` | - | `ISSUE-0229` | - |
+| `ISSUE-0244` | `P1` | `planned` | `model-governance` | `ISSUE-0215`, `ISSUE-0221`, `ISSUE-0223` | - | `ISSUE-0229` | - |
