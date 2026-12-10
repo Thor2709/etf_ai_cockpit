@@ -28,7 +28,8 @@ def test_backtest_advanced_diagnostics_are_estimated() -> None:
     prices = generate_sample_prices(config, periods=420, end_date=pd.Timestamp("2026-06-26").date())
     report = run_backtest(config, prices, rebalance_frequency_days=42)
 
-    assert report.results["probabilistic_sharpe"].notna().all()
+    # T-E03b (IT-050): a strategy without deviation has probabilistic_sharpe None (was 0.5); every other strategy still has one.
+    assert (report.results["probabilistic_sharpe"].isna() == report.results["sharpe"].isna()).all()
     # T-D04 (G-07), T-E03b (E-03): a strategy without volatility has sharpe None, so its sharpe_noise_margin is None (NaN);
     # every strategy with a Sharpe still has one.
     assert (report.results["sharpe_noise_margin"].isna() == report.results["sharpe"].isna()).all()
