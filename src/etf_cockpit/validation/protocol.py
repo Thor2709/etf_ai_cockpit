@@ -260,6 +260,8 @@ def _evaluate_trials(
     definition = spec or ValidationSpec()
     if not scores:
         raise ValueError("at least one trial score series is required")
+    if any(not isinstance(key, str) for key in scores):
+        raise ValueError("trial ids must be strings")
     if isinstance(external_trial_count, bool) or int(external_trial_count) < 0:
         raise ValueError("external_trial_count must be a non-negative integer")
     raw_arrays = {str(key): np.asarray(value, dtype=float) for key, value in scores.items()}
@@ -477,6 +479,9 @@ def _evaluate_trials(
         "observations": len(selected_validation[::stride]), "stride": stride, "trials": total_trial_count,
         "trial_count_basis": "registered_trials_no_dependence_discount",
         "assumption": "non_overlapping_labels_are_serially_independent",
+        # The stride starts at row 0, a rule fixed before the data are read (sampling noise, not a bias); the ratio
+        # is per label: periods_per_year only gates the value.
+        "stride_phase": 0, "annualisation": "none_ratio_per_label",
     }
     uncertainty["false_discovery_rate_method"] = "Benjamini-Yekutieli minimum adjusted q-value" if false_discovery is not None else None
     # The global minimum is no candidate's own evidence: each trial carries its step-up adjusted q-value.
