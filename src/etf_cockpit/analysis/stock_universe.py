@@ -123,13 +123,11 @@ def _blank(value: object) -> bool:
 def stock_records(universe_rows: Iterable[Mapping[str, Any]], config: Mapping[str, Any]) -> list[StockRecord]:
     """Analysis membership retains historical stocks; only the refresh path applies current flags."""
 
-    excluded = (config.get("scope", {}) or {}).get("excluded_sectors", [])
-    blocked = {str(item).casefold() for item in excluded}
     records = []
     for row in universe_rows:
         kind = str(row.get("instrument_type") or row.get("asset_type") or "").casefold()
-        if kind != "stock" or str(row.get("sector") or "").casefold() in blocked:
-            continue
+        if kind != "stock":
+            continue  # the sector scope is decided at the decision time in ``build_universe_evidence``
         instrument_id = str(row.get("id") or "")
         if not instrument_id:
             continue
@@ -625,6 +623,21 @@ def build_universe_evidence(
         profile = result.profiles[iid] = _profile(record, snapshot, fx, cfg, decision_time)
         first[iid] = build_stock_evidence(iid, periods, decision_time, market, analyst_inputs(analyst), cfg, no_data_reason=reason,
                                           sector=getattr(profile, "sector", None), industry=getattr(profile, "industry", None), blocks=blocks)
+    # one sector rule at the decision time: the snapshot known then, else the universe entry (no earlier dated source exists)
+    blocked = {str(item).casefold() for item in (cfg.get("scope", {}) or {}).get("excluded_sectors", [])}
+    out_of_scope: set[str] = set()
+    for record in records:
+        iid = record.instrument_id
+        label = sector_label(result.profiles[iid].sector)
+        if label.casefold() in blocked:
+            basis = "snapshot_known_at_decision" if sector_label((result.snapshots[iid] or {}).get("sector")) else "universe_current"
+            result.excluded[iid] = f"out_of_scope_sector: {label} ({basis})"
+            out_of_scope.add(iid)
+    if out_of_scope:
+        records = [record for record in records if record.instrument_id not in out_of_scope]
+        for iid in out_of_scope:
+            for table in (result.profiles, result.snapshots, result.periods, result.prices, result.names, first):
+                table.pop(iid, None)
     stale_days = int((cfg.get("reporting", {}) or {}).get("max_balance_staleness_days", 400))
     peer_values = {
         key: {

@@ -570,3 +570,55 @@ def test_a15_6_every_ok_metric_has_a_finite_value(v: list[float], altman: list[f
             assert metric.value is not None and math.isfinite(metric.value), (metric.key, metric.value)
 
 
+# ----- B-09: sector exclusion at the decision time -------------------------------------------------------------------------
+
+def _sector_universe(monkeypatch: pytest.MonkeyPatch, rows: list[dict], snapshots: list[dict], decision: datetime) -> su.UniverseEvidence:
+    records = su.stock_records(rows, CONFIG)
+    frame = pd.DataFrame([{"status": "ok", "source": "yfinance", "quote_currency": "EUR", **row} for row in snapshots], columns=store.SNAPSHOT_COLUMNS)
+    monkeypatch.setattr(store, "read_fundamentals", lambda _root: pd.DataFrame(columns=store.PERIOD_COLUMNS))
+    monkeypatch.setattr(store, "read_snapshots", lambda _root: frame)
+    monkeypatch.setattr(store, "read_fx", lambda _root: pd.DataFrame(columns=store.FX_COLUMNS))
+    monkeypatch.setattr(store, "periods_for", lambda _iid, _frame, _chain: [_period(y) for y in (2022, 2023, 2024, 2025)])
+    monkeypatch.setattr(su, "load_user_peers", lambda _root: {})
+    ids = [record.instrument_id for record in records]
+    prices = pd.DataFrame({
+        "etf_id": ids * 2, "date": pd.to_datetime(["2019-12-31"] * len(ids) + [(decision - timedelta(days=2)).strftime("%Y-%m-%d")] * len(ids)),
+        "close": [50.0] * (2 * len(ids)), "currency": ["EUR"] * (2 * len(ids)), "dividends": [0.0] * (2 * len(ids)),
+        "stock_splits": [0.0] * (2 * len(ids)), "actions_evidenced": [True] * (2 * len(ids)),
+    })
+    return su.build_universe_evidence(records, prices, decision, config=CONFIG)
+
+
+def _stock(iid: str, sector: str) -> dict:
+    return {"id": iid, "instrument_type": "stock", "ticker": iid, "sector": sector}
+
+
+def _sector_snapshot(iid: str, known: str, sector: str) -> dict:
+    return {"instrument_id": iid, "known_at": f"{known}T00:00:00+00:00", "sector": sector}
+
+
+def test_b09_1_a_sector_change_applies_from_the_snapshot_that_reports_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    rows, snapshots = [_stock("B", "Industrials")], [_sector_snapshot("B", "2025-01-01", "Banks")]
+    after = _sector_universe(monkeypatch, rows, snapshots, datetime(2025, 6, 1, tzinfo=UTC))
+    assert "B" not in after.evidence and "B" not in after.profiles
+    assert after.excluded["B"] == "out_of_scope_sector: Banks (snapshot_known_at_decision)"
+    before = _sector_universe(monkeypatch, rows, snapshots, datetime(2024, 6, 1, tzinfo=UTC))
+    assert "B" in before.evidence and "B" not in before.excluded
+
+
+def test_b09_2_a_universe_bank_with_an_earlier_industrial_snapshot_is_included(monkeypatch: pytest.MonkeyPatch) -> None:
+    evidence = _sector_universe(monkeypatch, [_stock("B", "Banks")], [_sector_snapshot("B", "2020-01-01", "Industrials")], datetime(2020, 6, 1, tzinfo=UTC))
+    assert "B" in evidence.evidence and "B" not in evidence.excluded
+
+
+def test_b09_3_a_universe_bank_without_a_snapshot_is_excluded_on_the_universe_entry(monkeypatch: pytest.MonkeyPatch) -> None:
+    evidence = _sector_universe(monkeypatch, [_stock("B", "Banks")], [], datetime(2025, 6, 1, tzinfo=UTC))
+    assert "B" not in evidence.evidence and evidence.excluded["B"].endswith("(universe_current)")
+    assert evidence.excluded["B"].startswith("out_of_scope_sector: Banks")
+
+
+def test_b09_4_the_evidenced_ids_of_a_universe_without_banks_are_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
+    rows = [_stock("A", "Industrials"), _stock("B", "Technology"), _stock("C", "Health Care")]
+    assert [record.instrument_id for record in su.stock_records(rows + [_stock("D", "Banks")], CONFIG)] == ["A", "B", "C", "D"]  # the sector test moved
+    evidence = _sector_universe(monkeypatch, rows, [], datetime(2026, 3, 1, tzinfo=UTC))
+    assert set(evidence.evidence) == {"A", "B", "C"} and not evidence.excluded
