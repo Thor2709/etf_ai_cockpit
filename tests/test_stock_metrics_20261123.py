@@ -76,6 +76,8 @@ SETS = {
     "real_estate": {"sectors": ["Real Estate"], "value": {"ffo_yield": 0.5, "dividend_yield": 0.2}},
     "cyclical": {"sectors": ["Energy"], "industries": ["Copper"], "value": {"ebit_ev_yield_5y": 0.4, "fcf_yield_3y": 0.3}},
 }
+# T-C02c (IT-037): a set states its own minimum input count; 2 is the group minimum that these fixture sets were scored with.
+SETS = {name: {**spec, **{f"{group}_min_inputs": 2 for group in ("value", "quality") if group in spec}} for name, spec in SETS.items()}
 SET_CONFIG = {**CONFIG, "scoring": {**CONFIG["scoring"], "metric_sets": SETS}}
 
 
@@ -194,6 +196,9 @@ def test_multi_year_averages_use_consecutive_fiscal_years() -> None:
 def test_new_metrics_use_only_facts_filed_by_the_decision_date() -> None:
     periods = [_period(y, **F6_FIELDS) for y in (2021, 2022, 2023, 2024)]
     periods.append(_period(2025, known="2026-11-01", **{**F6_FIELDS, "real_estate_impairment": 500.0, "ebit": 9000.0}))
+    # T-A16d (X-07): a share count older than 400 days gives no market cap, so the company has a current share publication
+    periods.append(sm.Period(date(2026, 6, 30), "SHARES", datetime(2026, 7, 15, tzinfo=UTC), "EUR", "sec_edgar", {"shares_outstanding": 10.0},
+                             field_sources={"shares_outstanding": "sec_dei"}))
     metrics = _build(periods=periods).metrics
     assert metrics["ffo"].value == pytest.approx(155.0) and metrics["ffo"].as_of == "2024-12-31"
     assert metrics["ebit_ev_yield_5y"].as_of == "2024-12-31" and metrics["ebit_ev_yield_5y"].value == pytest.approx(200.0 / 700.0)

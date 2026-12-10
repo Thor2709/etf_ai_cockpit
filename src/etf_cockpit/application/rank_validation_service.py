@@ -21,6 +21,7 @@ from __future__ import annotations
 import functools
 import hashlib
 import json
+import math
 import os
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -37,9 +38,12 @@ from etf_cockpit.analysis.decision.rank_validation import (
     PriceMultiplier,
     RankerSpec,
     ReplayInputs,
+    active_members,
     attach_fundamental_evidence,
+    composite_percentile,
     forward_comparator_frame,
     load_rank_validation_policy,
+    membership_flag_true,
     price_knowledge_gap,
     price_momentum_risk_evidence,
     rank_validation_report_dict,
@@ -60,6 +64,7 @@ from etf_cockpit.portfolio.benchmark_reference import (
 )
 
 
+_MEMBERSHIP_COLUMNS = {"instrument_id", "valid_from", "valid_to", "known_at", "snapshot_date", "snapshot_complete"}
 _PRICE_RELATIVE = Path("data") / "validated" / "prices" / "prices_daily.parquet"
 _FX_RELATIVE = Path("data") / "clean" / "fx.parquet"
 _DEFAULT_SCOPE = "listing:euronext_oslo:all"
@@ -87,6 +92,7 @@ _SHADOW_COLUMNS = ["instrument_id", "effective_at", "known_at", *_SHADOW_COMPONE
 _PRICE_COLUMNS = frozenset({
     "instrument_id", "etf_id", "date", "known_at", "adjusted_close", "delisted", "delisting_return",
     "close", "currency", "dividends", "stock_splits", "actions_evidenced", "as_traded_split_factor", "available_at",
+    "source",
 })
 # the columns the window replays read; the shadow and splice inputs are not kept through the replays
 _WINDOW_COLUMNS = ("instrument_id", "date", "known_at", "adjusted_close", "currency", "delisted", "delisting_return")
@@ -128,7 +134,7 @@ def _interval_membership(
                       captures=tuple(row for row in history.captures if row["scope"] == scope))
     if not any(row["source_kind"] == "licensed" for row in history.revisions):  # no licensed intervals: frame as loaded
         return memberships, []
-    complete =memberships["snapshot_complete"].map(bool).groupby(memberships["snapshot_date"].astype(str)).all()
+    complete = memberships["snapshot_complete"].map(membership_flag_true).groupby(memberships["snapshot_date"].astype(str)).all()
     rows: list[dict[str, object]] = []
     used: list[str] = []
     for text in sorted(set(cutoffs)):
@@ -360,6 +366,9 @@ def build_rank_validation_report(
         "price_known_at_basis": "stored_known_at_column_required",
         "forward_return_currency": "EUR",
         "forward_return_basis": "close_to_close_research",
+        "execution_delay_sessions": base_policy.execution_delay_sessions,
+        "execution_convention": "close_of_first_session_after_cutoff",
+        "calendar_basis": "union_of_price_panel_sessions",
         "inputs": {
             "prices_rows": int(len(prices)), "costs_rows": int(len(costs)),
             "cash_rows": int(len(cash)), "fundamental_rows": int(len(fundamentals)),
@@ -403,6 +412,7 @@ def build_rank_validation_report(
             for text in window_decision_times(
                 prices, window_years, step_sessions=base_policy.holding_period_sessions,
                 holding_period_sessions=base_policy.holding_period_sessions,
+                execution_delay_sessions=base_policy.execution_delay_sessions,
             )[0]
         ]
         memberships, interval_days = _interval_membership(memberships, store, scope, cutoffs)
@@ -418,11 +428,15 @@ def build_rank_validation_report(
     shadow_rows = _shadow_rows(resolved_root, prices, reconstructed=reconstructed_pit, cache=shadow_cache)
     shadow_components = [name for name in _SHADOW_COMPONENTS if shadow_rows[name].notna().any()]
     spliced = None
-    if benchmark_id == _VWCE_ID:
+    if benchmark_id == _VWCE_ID and reconstructed_pit:  # the proxy rows carry reconstructed stamps only
         spliced, proxy_reason = _vwce_comparator_prices(resolved_root, prices)
         report["benchmark_proxy"] = {
             "status": "unavailable" if spliced is None else "used", "reason": proxy_reason,
-            "proxy_source_id": VWCE_PROXY_SYMBOL,
+            "proxy_source_id": VWCE_PROXY_SYMBOL, "pit_basis": "reconstructed",
+        }
+    elif benchmark_id == _VWCE_ID:
+        report["benchmark_proxy"] = {
+            "status": "unavailable", "reason": "proxy_requires_reconstructed_pit", "proxy_source_id": VWCE_PROXY_SYMBOL,
         }
     prices = prices[[name for name in prices.columns if name in _WINDOW_COLUMNS]]
     fx_path = resolved_root / _FX_RELATIVE
@@ -448,11 +462,18 @@ def build_rank_validation_report(
             prices, window_years,
             step_sessions=base_policy.holding_period_sessions,
             holding_period_sessions=base_policy.holding_period_sessions,
+            execution_delay_sessions=base_policy.execution_delay_sessions,
         )
-        evidence, skipped = price_momentum_risk_evidence(prices, times)
+        # every cross-sectional score ranks the point-in-time members of its cut-off only (REAUDIT-037)
+        population = {
+            text: frozenset(active["instrument_id"]) for text in times
+            if not isinstance(active := active_members(inputs, pd.Timestamp(text), base_policy.minimum_universe_support), str)
+        } if _MEMBERSHIP_COLUMNS <= set(memberships.columns) else None  # no dated membership: the replay is insufficient anyway
+        evidence, skipped = price_momentum_risk_evidence(prices, times, population=population)
         benchmark = (
             forward_comparator_frame(
-                prices, benchmark_id, times, base_policy.holding_period_sessions, price_multiplier=price_multiplier,
+                prices, benchmark_id, times, base_policy.holding_period_sessions,
+                execution_delay_sessions=base_policy.execution_delay_sessions, price_multiplier=price_multiplier,
             )
             if benchmark_id else pd.DataFrame()
         )
@@ -466,11 +487,13 @@ def build_rank_validation_report(
             splice = VWCE_SPLICE_DATE.isoformat()
             proxied = forward_comparator_frame(
                 spliced, benchmark_id, [text for text in times if text[:10] < splice], base_policy.holding_period_sessions,
-                price_multiplier=price_multiplier,
+                execution_delay_sessions=base_policy.execution_delay_sessions, price_multiplier=price_multiplier,
             )
             parts = [frame for frame in (proxied, benchmark.loc[benchmark["decision_date"].ge(splice)]) if not frame.empty]
             benchmark = pd.concat(parts, ignore_index=True) if parts else proxied
-            window["benchmark_proxy"] = {"proxy_source_id": VWCE_PROXY_SYMBOL, "proxy_decision_dates": len(proxied)}
+            window["benchmark_proxy"] = {
+                "proxy_source_id": VWCE_PROXY_SYMBOL, "proxy_decision_dates": len(proxied), "pit_basis": "reconstructed",
+            }
         sections: dict[str, object] = {}
 
         def replay_section(label: str, policy, run_evidence: pd.DataFrame) -> dict[str, object]:
@@ -509,8 +532,15 @@ def build_rank_validation_report(
             for name in shadow_components:
                 if name not in shadow_evidence:
                     shadow_evidence[name] = float("nan")
-            # quality_v2: mean of the cross-sectional percentile ranks of the components available for that row
-            shadow_evidence["quality_v2"] = shadow_evidence.groupby("known_at")[shadow_components].rank(pct=True).mean(axis=1)
+            # quality_v2: mean cross-sectional percentile of the components; a missing one is neutral (0.5) and a
+            # row with fewer than two thirds of them is withheld (RET-03)
+            shadow_evidence["quality_v2"] = composite_percentile(shadow_evidence, shadow_components, "known_at")
+            scored = int(shadow_evidence["quality_v2"].notna().sum())
+            quality_v2_policy = {
+                "missing": "neutral_0.5", "components": len(shadow_components),
+                "minimum_components": math.ceil(len(shadow_components) * 2 / 3),
+                "rows_scored": scored, "rows_withheld": len(shadow_evidence) - scored,
+            }
             # one replay per challenger: a challenger available only late must not discard the cut-offs of the others
             per_challenger = {
                 name: replay_section(
@@ -529,6 +559,7 @@ def build_rank_validation_report(
                 "holdout_decision_times": first["holdout_decision_times"],
                 "unavailable_challengers": [name for name in _SHADOW_COMPONENTS if name not in shadow_components],
                 "valuation_basis": dict(_SHADOW_VALUATION_BASIS),
+                "quality_v2_policy": quality_v2_policy,
                 "promotion_applied": False, "rank_authority": False, "execution_allowed": False,
             }
         for label, policy, run_evidence in runs:
@@ -542,6 +573,11 @@ def build_rank_validation_report(
     report["parallelism"] = {
         "unit": "requested_year_windows_including_replay", "executor": "thread_pool",
         "max_workers": max_workers, "output_order": "requested",
+    }
+    report["score_population"] = {
+        "momentum_score": "point_in_time_members", "risk_score": "point_in_time_members",
+        "quality_v2": "point_in_time_members", "quality_score": "stock_universe_cohorts",
+        "value_score": "stock_universe_cohorts", "v3_score": "stock_universe_cohorts",
     }
     report["status"] = "reported"
     return report

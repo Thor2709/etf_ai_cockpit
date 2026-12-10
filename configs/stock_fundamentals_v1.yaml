@@ -198,6 +198,8 @@ valuation:
   history_min_points: 12
   # a filing share count that differs from the provider count by more than this is treated as a share-class or split mismatch
   share_count_tolerance: 0.25
+  # a provider market cap older than this many days before the price date is no cross-check (price-rolled only; share changes not evidenced)
+  provider_cap_max_age_days: 400
   # Reverse valuation inputs. Left empty on purpose: the app must not invent a cost of equity.
   # With cost_of_equity unset every reverse-valuation figure is reported unavailable with that reason.
   cost_of_equity: null
@@ -261,6 +263,9 @@ scoring:
   # replace the default lists per sector or Yahoo industry; an industry match wins; a default input a set leaves out is
   # "not applicable" (dropped, never scored 0). None is shipped: 2-input sets cut value coverage 53 -> 21 of 300 on
   # fork A (supervisor ruling 2026-11-23, Round 3); wider sets follow once share counts heal.
+  # A set states its own minimum input count per group: `<group>_min_inputs` (e.g. `value_min_inputs: 3`, an integer
+  # from 1 to the number of inputs of that group in the set). The group `min_inputs` below does not apply to a set;
+  # a set without a valid minimum leaves the component unscored (T-C02c, IT-037).
   # Pre-revenue firms (no positive revenue known at the decision time) of these industries: value and quality are
   # "not scorable" (never ranked at loss_subscore). With revenue they score as any other stock.
   not_scorable:

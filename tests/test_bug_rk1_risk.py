@@ -22,6 +22,7 @@ def _prices(series: dict[str, np.ndarray], *, start: str = "2025-01-01", volume:
             row: dict[str, object] = {"date": dt.date(), "etf_id": etf_id, "adjusted_close": float(value)}
             if volume is not None:
                 row["volume"] = volume
+                row["currency"] = "EUR"
             rows.append(row)
     return pd.DataFrame(rows)
 

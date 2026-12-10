@@ -469,12 +469,17 @@ class _Builder:
         provider_ok = bool(market.shares_fallback and snapshot_known)
         balance = sm.latest_reported_shares(self.all_periods, self.decision_time)
         if balance is not None:
+            if sm.share_count_is_stale(balance, self.decision_time, self.stale_days):
+                self.share_count_reason = f"the filed share count of {balance.period_end.isoformat()} was published more than {self.stale_days} days before the decision time"
+                self.notes.append(self.share_count_reason + "; market capitalization is unavailable.")
+                return None, None, None
             if snapshot_known and not market.shares_fallback and market.market_cap_provider is None:
                 # fail closed: an unchecked count (split, share class, ADR) can inflate every yield built on market cap
                 self.share_count_reason = "no provider share count or market cap is known, so the filed shares cannot be cross-checked"
                 self.notes.append(self.share_count_reason + "; market capitalization is unavailable.")
                 return None, None, None
             filed = balance.values["shares_outstanding"]
+            provider = market.shares_fallback
             if market.splits_evidenced_from is not None and market.price_date is not None:
                 # the filed count is dated by its filing; the price is as traded on the price date: put both on one share basis
                 if balance.period_end < market.splits_evidenced_from:
@@ -482,10 +487,13 @@ class _Builder:
                     self.notes.append(self.share_count_reason + "; market capitalization is unavailable.")
                     return None, None, None
                 filed *= sm.split_factor(market.splits, balance.period_end, market.price_date)
+                if provider and market.shares_fallback_known_at is not None:
+                    # the provider count is dated by its snapshot: put it on the same price-date basis
+                    provider *= sm.split_factor(market.splits, market.shares_fallback_known_at.date(), market.price_date)
             tolerance = float(self.valuation.get("share_count_tolerance", 0.25))
-            if provider_ok and market.shares_fallback and not (1 / (1 + tolerance) <= filed / market.shares_fallback <= 1 + tolerance):
+            if provider_ok and provider and not (1 / (1 + tolerance) <= filed / provider <= 1 + tolerance):
                 self.share_count_reason = (
-                    f"filed shares ({filed:,.0f}) and the provider snapshot ({market.shares_fallback:,.0f}) "
+                    f"filed shares ({filed:,.0f}) and the provider snapshot ({provider:,.0f}) "
                     f"differ by more than {tolerance:.0%}; explicit share-class, ADR or split reconciliation is unavailable"
                 )
                 self.notes.append(self.share_count_reason + "; market capitalization is unavailable.")
@@ -649,10 +657,8 @@ class _Builder:
 
         close = roic_balance(window.end, 45)
         opening = roic_balance(window.end - timedelta(days=365), 40)
-        if close is not None and opening is not None and (
-            self._period_currency_mismatch(close, names + ["lease_liabilities"], window.currency)
-            or self._period_currency_mismatch(opening, names + ["lease_liabilities"], window.currency)
-        ):
+        if any(balance is not None and self._period_currency_mismatch(balance, names + ["lease_liabilities"], window.currency)
+               for balance in (close, opening)):
             self.metrics["roic"] = _missing("roic", "currency_mismatch between NOPAT and invested capital")
             return
         if any((period.values.get("minority_interest") or 0.0) != 0.0
@@ -697,13 +703,18 @@ class _Builder:
                 "as_of": None if close is None else close.period_end.isoformat(),
             },
         )
-        if cash_only and self.metrics["roic"].available:
-            self.metrics["roic"] = replace(self.metrics["roic"], reason="short-term investments are unknown; invested capital uses reported cash only")
+        reasons = []
+        if close is not None and not close.has("lease_liabilities"):
+            reasons.append("lease liabilities are not reported; invested capital excludes leases")
+        if cash_only:
+            reasons.append("short-term investments are unknown; invested capital uses reported cash only")
+        if reasons and self.metrics["roic"].available:
+            self.metrics["roic"] = replace(self.metrics["roic"], reason="; ".join(reasons))
 
     def _balance_block(self, period: Period | None) -> str | None:
         """Why a balance sheet cannot feed leverage or capital ratios: a failed accounting identity or anomaly guard.
 
-        Cash above total assets, the balance identity (assets = liabilities + parent equity + NCI) and
+        Cash above total assets, the balance identity (assets = liabilities + parent equity + NCI + reported temporary equity) and
         the cash roll-forward block the matched ratios; an identity whose legs are not reported is
         unverifiable and does not by itself block (the metric then carries no identity evidence).
         Negative equity is enforced by the ratio functions themselves (not_meaningful, never clamped).
@@ -718,7 +729,8 @@ class _Builder:
         cash_sti, cash = leg("cash_sti"), leg("cash")
         checks = [
             *sm.anomaly_guards(total_assets=leg("total_assets"), cash=cash_sti if cash_sti is not None else cash),
-            sm.balance_identity_check(leg("total_assets"), leg("total_liabilities"), leg("equity_parent"), leg("minority_interest")),
+            sm.balance_identity_check(leg("total_assets"), leg("total_liabilities"), leg("equity_parent"), leg("minority_interest"),
+                                      temporary_equity=leg("temporary_equity")),
             sm.cash_rollforward_check(
                 self._opening_cash(period), leg("cfo"), leg("cfi"), leg("cff"), leg("fx_effect"), cash,
                 relative_tolerance=ROLLFORWARD_TOLERANCE,
@@ -1215,17 +1227,23 @@ class _Builder:
     def _tangible_metrics(self, mcap: float | None, mcap_reason: str | None) -> None:
         names = ("equity_parent", "goodwill", "intangibles_ex_goodwill")
         latest = sm.latest_balance(self.known, names)
-        formula = "market cap / (parent equity - goodwill - other intangibles)"
+        formula = "market cap / (parent equity - preferred stock - goodwill - other intangibles)"
         if mcap is None:
             self.metrics["ptbv"] = _missing("ptbv", str(mcap_reason), formula)
         elif latest is None or latest.currency != self.reporting_currency:
             self.metrics["ptbv"] = _missing("ptbv", "needs parent equity, goodwill and other intangibles of the latest balance sheet in the reporting currency", formula)
-        elif (guard := self._balance_guard([latest], "tangible equity", self._tangible(latest), latest)) is not None:
-            self.metrics["ptbv"] = _missing("ptbv", guard, formula)
+        elif (preferred := _preferred(latest)) is None:
+            self.metrics["ptbv"] = _missing(
+                "ptbv", f"missing_preferred_equity: no valid preferred stock value on the {latest.period_end.isoformat()} balance, so ordinary equity is unknown", formula)
         else:
-            base = sm.multiple("ptbv", "P/TBV", mcap, self._tangible(latest), formula=formula, denominator_name="tangible equity")
-            self.metrics["ptbv"] = _from("ptbv", base, basis="latest balance", as_of=latest.period_end.isoformat(), currency=latest.currency, source=latest.source)
-        window = self.window("net_income_parent")
+            tangible = self._tangible(latest)
+            ordinary = None if tangible is None else tangible - preferred
+            if (guard := self._balance_guard([latest], "tangible equity", ordinary, latest)) is not None:
+                self.metrics["ptbv"] = _missing("ptbv", guard, formula)
+            else:
+                base = sm.multiple("ptbv", "P/TBV", mcap, ordinary, formula=formula, denominator_name="tangible equity")
+                self.metrics["ptbv"] = _from("ptbv", base, basis="latest balance", as_of=latest.period_end.isoformat(), currency=latest.currency, source=latest.source)
+        window = self.window("net_income_parent", parent=True)
         close = None if window is None else sm.balance_near(self.known, window.end, names, tolerance_days=45)
         opening = None if window is None else sm.opening_balance(self.known, window.end, names)
         formula = "net income to parent / average tangible equity"
@@ -1368,7 +1386,7 @@ class _Builder:
         balance = sm.latest_reported_shares(self.all_periods, moment)
         if window is None or balance is None:
             return None
-        if (when - window.end).days > self.stale_days or (when - balance.period_end).days > self.stale_days:
+        if (when - window.end).days > self.stale_days or sm.share_count_is_stale(balance, moment, self.stale_days):
             return None
         if any(self._period_currency_mismatch(period, ("net_income_parent",), window.currency) for period in window.periods):
             return None
@@ -1619,23 +1637,33 @@ class _Builder:
         label, fmt, lower_is_better, floor = SET_INPUTS.get(key, (METRIC_LABELS.get(key, (key, ""))[0], tx.pct, False, False))
         return self._cohort_sub(self._metric_sub(group, key, key, label, fmt), key, group, lower_is_better=lower_is_better, yield_floor=floor)
 
-    def _apply_set(self, group: str, subs: list[SubScore]) -> tuple[list[SubScore], Mapping[str, float] | None, str]:
-        """The set's inputs and weights for ``group``; the default inputs it leaves out are "not applicable" (never 0)."""
+    def _apply_set(self, group: str, subs: list[SubScore]) -> tuple[list[SubScore], Mapping[str, float] | None, str, int | None]:
+        """The set's inputs, weights and minimum input count for ``group``; the default inputs it leaves out are "not applicable" (never 0).
+
+        The minimum is the set's ``<group>_min_inputs`` (an integer from 1 to the number of set inputs); None when it is
+        missing or invalid, and then the component is not scored (IT-037).
+        """
 
         name, spec = self._metric_set()
         chosen = spec.get(group) if spec else None
         if not isinstance(chosen, Mapping) or not chosen:
-            return subs, None, ""
+            return subs, None, "", None
         by_key = {item.key: item for item in subs}
         selected = [by_key.get(str(key)) or self._extra_sub(group, str(key)) for key in chosen]
         left_out = [item.label for item in subs if item.key not in chosen]
         note = f" Not applicable for the {name} metric set: {', '.join(left_out)}." if left_out else ""
-        return selected, {str(key): float(weight) for key, weight in chosen.items()}, note
+        minimum = spec.get(f"{group}_min_inputs")
+        if isinstance(minimum, bool) or not isinstance(minimum, int) or not 1 <= minimum <= len(chosen):
+            minimum = None
+            note += f" Not scored: metric set {name} has no valid {group}_min_inputs."
+        return selected, {str(key): float(weight) for key, weight in chosen.items()}, note, minimum
 
     def _assemble(self, key: str, label: str, subs: list[SubScore], group: str, source_id: str, as_of: str | None, freshness: str) -> Component:
         cfg = self.scoring.get(group, {}) or {}
         min_inputs = int(cfg.get("min_inputs", 2)) if isinstance(cfg, Mapping) else 2
-        subs, set_weights, note = self._apply_set(group, subs) if key in {"stock_value", "stock_quality"} else (subs, None, "")
+        subs, set_weights, note, set_minimum = self._apply_set(group, subs) if key in {"stock_value", "stock_quality"} else (subs, None, "", None)
+        if set_minimum is not None:
+            min_inputs = set_minimum  # a set states its own minimum; the group minimum does not apply to it
         if freshness == "stale":
             subs = [
                 SubScore(
@@ -1654,7 +1682,7 @@ class _Builder:
             weights = dict(set_weights)
         total_weight = sum(weights.get(s.key, 1.0) for s in used)
         score = None
-        if len(used) >= min_inputs and total_weight > 0:
+        if len(used) >= min_inputs and total_weight > 0 and (set_weights is None or set_minimum is not None):
             score = round(sum(float(s.score) * weights.get(s.key, 1.0) for s in used) / total_weight, 2)  # type: ignore[arg-type]
         why = self._why(label, score, subs, min_inputs) + note
         band_low = band_high = None
@@ -1666,7 +1694,8 @@ class _Builder:
             band_low, band_high = round(min(lows, score), 2), round(max(highs, score), 2)
             stable = band_is_label_stable(band_low, band_high, self.label_boundaries())
             banded = sum(1 for s in used if s.band_low is not None)
-            basis = f"bootstrap p10/p90 of cohort percentiles for {banded} of {len(used)} inputs; the others are held at their point score"
+            basis = (f"peer-rank sensitivity: bootstrap p10/p90 of cohort percentiles for {banded} of {len(used)} inputs, added as if the inputs move together; "
+                     "the others are held at their point score; not accounting, forecast or return uncertainty; no coverage guarantee")
         if freshness == "stale":
             why = f"Stale: the newest reporting evidence is older than {self.stale_days} days, so it is shown but not scored. {why}"
         return Component(key, label, score, tuple(subs), source_id, as_of, freshness, why, band_low, band_high, stable, basis)

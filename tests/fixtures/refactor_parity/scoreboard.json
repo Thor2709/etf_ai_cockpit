@@ -7437,7 +7437,7 @@
      {
       "gate_id": "owner_claim",
       "status": "INSUFFICIENT_EVIDENCE",
-      "missing": ["eierbrok", "equity_certificates"],
+      "missing": ["shares_outstanding", "market_cap", "owner_claim"],
       "reason_code": "CRITICAL_EVIDENCE_MISSING",
       "group": "attractiveness"
      }

@@ -116,10 +116,14 @@ def test_sub_year_mwr_deannualisation_and_dietz_fallback() -> None:
     )
     dietz_result = calculate_money_weighted_return(fallback)
 
-    assert dietz_result["method"] == "modified_dietz_fallback"
+    # T-K13 (AUD-023.a): these flows have three sign changes; the solver now decides and finds one root, so the
+    # result is the de-annualised XIRR period return. The Modified Dietz fallback is pinned by test K13-2 in
+    # tests/test_remediation_20261209_wp09.py (three roots).
+    assert dietz_result["method"] == "xirr_deannualized_period_return"
     assert dietz_result["status"] == "available"
     assert dietz_result["value"] is not None
-    assert "not annualised" in str(dietz_result["label"])
+    assert dietz_result["annualized_xirr"] is not None
+    assert "de-annualised" in str(dietz_result["label"])
 
 
 def test_reproduction_from_saved_daily_snapshots(tmp_path) -> None:

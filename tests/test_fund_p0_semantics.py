@@ -324,8 +324,9 @@ def test_parent_income_from_net_income_loss_survives_nci_but_consolidated_ratios
         assert "non-controlling interests" in str(evidence.metrics[metric].reason)
 
 
-MIXED_SCOPE_METRICS = ("net_margin", "accruals", "piotroski_f", "beneish_m", "ffo", "ffo_yield", "rote", "fcf_conversion")
-PARENT_SCOPE_METRICS = ("net_income", "pe", "earnings_yield", "roe", "net_income_cagr")
+MIXED_SCOPE_METRICS = ("net_margin", "accruals", "piotroski_f", "beneish_m", "ffo", "ffo_yield", "fcf_conversion")
+# T-J07 (AUD-007.c): rote uses parent income and parent equity
+PARENT_SCOPE_METRICS = ("net_income", "pe", "earnings_yield", "roe", "rote", "net_income_cagr")
 
 
 def test_under_nci_parent_income_feeds_only_parent_scope_metrics() -> None:

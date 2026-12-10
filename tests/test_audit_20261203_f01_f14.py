@@ -387,5 +387,7 @@ def test_f14_python_rank_validation_rejects_inf_close_consistently_with_rust() -
     rows[100]["adjusted_close"] = float("inf")
     cutoff = f"{dates[-1].isoformat()}T23:59:59Z"
     evidence, skipped = price_momentum_risk_evidence(pd.DataFrame(rows), [cutoff])
-    assert evidence.empty
+    # T-X04 (X-04): a skipped instrument keeps one row at its cut-off with no score, so no earlier row is reused
+    assert list(evidence["instrument_id"]) == ["INF_TEST"]
+    assert evidence[["momentum_raw", "volatility_raw", "momentum_score", "risk_score"]].isna().all().all()
     assert skipped[cutoff]["INF_TEST"] == "invalid_price_rows"

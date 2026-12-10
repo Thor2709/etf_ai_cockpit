@@ -1073,6 +1073,10 @@ class PaperLedger:
         Fills are restated only for splits effective between the fill and maturity. Recorded cash dividends
         in that interval are included at their evidenced FX; the exit is converted with ``exit_fx_rate``.
         Fills with a non-unit FX rate require ``exit_fx_rate``; without it maturation is blocked.
+
+        ``adjusted_close`` is the close of the maturity session on its own day (no later adjustment): the splits
+        and dividends of the interval are counted from the ledger, so a back-adjusted price of a later vintage
+        would count them twice.
         """
 
         exit_price = _positive(adjusted_close, "adjusted_close")
@@ -1730,6 +1734,9 @@ class PaperLedger:
         Costs and lot policy come from ``cost_policy``, which must equal the policy the
         account was opened with. The price series must have passed the VWCE series contract; otherwise nothing
         is recorded. A re-submitted ``flow_id`` with identical terms returns the recorded flow.
+
+        A contribution invests the account cash plus the new amount (whole lots), so the remainder of an earlier
+        contribution is not left idle; a withdrawal and a missed flow behave as before.
         """
 
         flow = _clean_id(flow_id, "flow_id")
@@ -1829,7 +1836,8 @@ class PaperLedger:
                     raise PaperLedgerError(f"Benchmark session open observation is unavailable for {executed.date().isoformat()}.")
             elif kind == "contribution":
                 price = open_price * (Decimal(1) + adverse)
-                budget = amount_decimal - policy.commission
+                # The whole-lot remainder of earlier contributions stays in cash and is invested with this one.
+                budget = cash + amount_decimal - policy.commission
                 if budget > 0:
                     lots = (budget / (price * fx) / policy.lot_size).to_integral_value(rounding=ROUND_FLOOR)
                     quantity = lots * policy.lot_size

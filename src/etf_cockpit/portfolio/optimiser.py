@@ -19,7 +19,7 @@ import pandas as pd
 from etf_cockpit.portfolio.optimiser_skfolio import SKFOLIO_METHODS, SkfolioUnavailable, solve_skfolio
 from etf_cockpit.portfolio.robust_risk import _covariance_estimators, _out_of_sample_selection, _psd_repair, _return_matrix, ledoit_wolf_covariance
 
-OPTIMISER_MODEL_VERSION = "portfolio-optimiser.v2"
+OPTIMISER_MODEL_VERSION = "portfolio-optimiser.v3"
 METHODS = (
     "equal_weight",
     "inverse_volatility",
@@ -38,6 +38,7 @@ ANNUALISATION = 252.0
 MIN_COVARIANCE_OBSERVATIONS = 20  # fewer shared rows: covariance status is insufficient_sample
 RETURN_SHRINKAGE_PRIOR_OBSERVATIONS = 252  # mean shrunk toward zero by n / (n + prior)
 CVAR_ALPHA = 0.05
+OPTIMALITY_GAP_TOLERANCE = 1e-5  # Frank-Wolfe gap on an objective scaled to O(1)
 MIN_CVAR_TAIL_OBSERVATIONS = 5
 ROBUST_ESTIMATION_ERROR_Z = 0.5  # penalty = z x standard error of the annual mean (the mean is already shrunk toward zero)
 COVARIANCE_SHRINKAGE_MODES = ("ledoit_wolf", "none", "oos_selected")
@@ -172,6 +173,10 @@ class PortfolioOptimiser:
             diagnostics.update(self._method_context(requested))
             objective, objective_name = _objective(requested, weights, self.returns, self.covariance, expected, self.expected_returns)
             diagnostics["objective_name"] = objective_name
+            if requested == "robust_mean_risk":
+                terms = _robust_terms(weights, self.returns, self.covariance, expected, self.expected_returns)
+                if terms is not None:
+                    diagnostics.update({key: terms[key] for key in ("expected_return", "estimation_penalty", "mean_variance_utility")})
             return OptimiserSolution(
                 requested,
                 weights,
@@ -219,7 +224,7 @@ class PortfolioOptimiser:
                     {"feasible": False, "warnings": [f"solver_failure:{exc}", f"fallback_unavailable:{fallback_exc}"]},
                     (f"solver_failure:{exc}", f"fallback_unavailable:{fallback_exc}"),
                 )
-            diagnostics = _diagnostics(fallback, self.covariance, constraints, None)
+            diagnostics = _diagnostics(fallback, self.covariance, constraints, current_for_fallback)
             warning = f"solver_failure:{type(exc).__name__}:{exc}"
             warnings = tuple([warning, "visible_equal_weight_fallback", *diagnostics["warnings"]])
             return OptimiserSolution(
@@ -248,7 +253,9 @@ class PortfolioOptimiser:
 
         Every row uses the same training head, validation tail and cost
         assumption (``cost_bps`` per unit of turnover versus ``current_weights``,
-        charged once per year).  ``core_id`` adds the core-only and core + sleeve
+        charged once, at the trade).  The validation path is one trade at the
+        start of the validation tail and no later rebalance (buy and hold of
+        the simple returns); figures are log returns per year.  ``core_id`` adds the core-only and core + sleeve
         reference portfolios (e.g. VWCE).  ``weight_stability_*`` reports how far
         the weights move under date-block resampling of the training head.
         """
@@ -263,10 +270,12 @@ class PortfolioOptimiser:
         current = _normalise_series(current_weights, self.ids, default=0.0)
         candidates: list[tuple[str, OptimiserSolution]] = [(name, training.solve(name, constraints=constraints, current_weights=current_weights)) for name in names]
         if core_id is not None:
-            candidates.extend(_reference_solutions(self.ids, str(core_id), float(core_weight), effective, training.covariance))
+            candidates.extend(_reference_solutions(self.ids, str(core_id), float(core_weight), effective, training.covariance, current))
         rows: list[dict[str, object]] = []
         for name, solution in candidates:
-            usable = solution.status in {"success", "fallback"} and not solution.weights.empty
+            available = solution.status in {"success", "fallback"} and not solution.weights.empty
+            # A candidate that breaks a constraint has no validation figure; a reference portfolio is a comparator and keeps its figures.
+            usable = available and bool(solution.feasible or solution.diagnostics.get("reference_portfolio"))
             row: dict[str, object] = {
                 "method": name,
                 "status": solution.status,
@@ -280,7 +289,7 @@ class PortfolioOptimiser:
                 "validation_return_net_ann": None,
                 "max_weight": float(solution.weights.max()) if usable else None,
                 "binding_constraints": ",".join(solution.diagnostics.get("binding_constraints", ())),
-                "reason_code": solution.diagnostics.get("reason_code"),
+                "reason_code": "constraints_violated" if available and not usable else solution.diagnostics.get("reason_code"),
                 "warnings": ";".join(solution.warnings),
                 "fingerprint": optimiser_fingerprint(solution),
                 "weight_stability_status": "unavailable",
@@ -289,15 +298,21 @@ class PortfolioOptimiser:
             }
             if usable:
                 # An unavailable solver has no weights: its validation figures stay None, never 0.
-                portfolio = validation.reindex(columns=self.ids).fillna(0.0) @ solution.weights.reindex(self.ids).fillna(0.0)
-                row["validation_observations"] = int(len(portfolio))
-                gross = float(portfolio.mean() * ANNUALISATION) if len(portfolio) else None
-                row["validation_return_ann"] = gross
-                row["validation_vol_ann"] = float(portfolio.std(ddof=1) * math.sqrt(ANNUALISATION)) if len(portfolio) > 1 else None
-                turnover = float(np.abs(solution.weights.reindex(self.ids).fillna(0.0).to_numpy(float) - current.to_numpy(float)).sum())
+                held = solution.weights.reindex(self.ids).fillna(0.0)
+                active = [identifier for identifier in self.ids if held[identifier] != 0]
+                window = validation.reindex(columns=self.ids)[active]
+                row["validation_observations"] = int(len(window))
+                turnover = float(np.abs(held.to_numpy(float) - current.to_numpy(float)).sum())
                 row["turnover"] = turnover
-                if gross is not None:
-                    row["validation_return_net_ann"] = gross - turnover * float(cost_bps) / 10_000.0
+                if window.isna().any().any():
+                    row["reason_code"] = "validation_returns_incomplete"
+                elif len(window):
+                    path = ((1.0 + window).cumprod() * held[active]).sum(axis=1) + (1.0 - float(held.sum()))  # cash at 0
+                    steps_count, cost = len(path), turnover * float(cost_bps) / 10_000.0
+                    steps = np.log(path / path.shift(1).fillna(1.0))
+                    row["validation_return_ann"] = math.log(path.iloc[-1]) * ANNUALISATION / steps_count
+                    row["validation_vol_ann"] = float(steps.std(ddof=1) * math.sqrt(ANNUALISATION)) if steps_count > 1 else None
+                    row["validation_return_net_ann"] = math.log((1.0 - cost) * path.iloc[-1]) * ANNUALISATION / steps_count
                 if name in METHODS or name == "equal_weight":
                     stability = training.weight_stability(
                         name,
@@ -331,6 +346,8 @@ class PortfolioOptimiser:
         base = self.solve(method, constraints=constraints, current_weights=current_weights)
         if base.status != "success":
             return {"status": "unavailable", "reason_code": base.diagnostics.get("reason_code", "base_solution_unavailable"), "method": base.method}
+        if not base.feasible:
+            return {"status": "unavailable", "reason_code": "base_solution_infeasible", "method": base.method}
         count = int(repetitions)
         observations = len(self.returns)
         block = max(1, min(int(block_size), observations))
@@ -346,18 +363,19 @@ class PortfolioOptimiser:
             index = np.concatenate([np.arange(start, start + block) for start in starts])[:observations]
             resampled = PortfolioOptimiser(self.returns.iloc[index].reset_index(drop=True), seed=self.seed, covariance_shrinkage=self.covariance_shrinkage)
             solution = resampled.solve(method, constraints=constraints, current_weights=current_weights)
-            if solution.status != "success":
+            if solution.status != "success" or not solution.feasible:
                 continue
             vector = solution.weights.reindex(self.ids).to_numpy(float)
             samples.append(vector)
             shifts.append(0.5 * float(np.abs(vector - base_vector).sum()))
         if len(shifts) < max(2, count // 2):
-            return {"status": "unavailable", "reason_code": "insufficient_successful_resamples", "method": base.method, "successful_resamples": len(shifts), "repetitions": count}
+            return {"status": "unavailable", "reason_code": "insufficient_successful_resamples", "method": base.method, "successful_resamples": len(shifts), "rejected_resamples": count - len(shifts), "repetitions": count}
         return {
             "status": "available",
             "method": base.method,
             "repetitions": count,
             "successful_resamples": len(shifts),
+            "rejected_resamples": count - len(shifts),
             "block_size": block,
             "mean_weight_shift": float(np.mean(shifts)),
             "max_weight_shift": float(np.max(shifts)),
@@ -408,18 +426,18 @@ class PortfolioOptimiser:
             volatility = self.returns.std(ddof=1).replace(0.0, np.nan).fillna(np.inf)
             return _normalise_positive(1.0 / volatility, self.ids, constraints)
         if method == "minimum_variance":
-            return _project_weights(_minimum_variance(self.covariance, constraints, self.ids, current), constraints, self.ids, current)
+            return _minimum_variance(self.covariance, constraints, self.ids, current)
         if method == "equal_risk_contribution":
             return _equal_risk_contribution(self.covariance, constraints, self.ids)
         if method == "hrp_like":
             return _hrp_like(self.covariance, constraints, self.ids)
         if method == "maximum_diversification":
-            return _maximum_diversification(self.covariance, constraints, self.ids)
+            return _maximum_diversification(self.covariance, constraints, self.ids, current)
         if method == "cvar":
-            return _cvar(self.returns, constraints, self.ids)
+            return _cvar(self.returns, constraints, self.ids, current)
         if method == "robust_mean_risk":
             means = expected if not expected.empty else self.expected_returns
-            return _robust_mean_risk(means, self.covariance, len(self.returns), constraints, self.ids)
+            return _robust_mean_risk(means, self.covariance, len(self.returns), constraints, self.ids, current)
         raise ValueError(f"unsupported optimiser method: {method}")
 
     def _solve_skfolio(self, method: str, constraints: OptimiserConstraints, current_weights: Mapping[str, float] | pd.Series | None) -> OptimiserSolution:
@@ -443,7 +461,7 @@ class PortfolioOptimiser:
             )
         except SkfolioUnavailable as exc:
             raise _MethodUnavailable(exc.reason_code, str(exc)) from exc
-        violations = _skfolio_violations(weights, constraints, self.ids, current)
+        violations = _constraint_violations(weights, constraints, self.ids, current)
         if violations:
             raise _MethodUnavailable("skfolio_solution_infeasible", f"skfolio weights break the constraints: {', '.join(violations)}", {"violations": violations})
         diagnostics = _diagnostics(weights, self.covariance, constraints, current)
@@ -581,45 +599,127 @@ def _normalise_positive(values: pd.Series, ids: list[str], constraints: Optimise
     return _project_weights(values / float(values.sum()) * (1.0 - constraints.cash_weight), constraints, ids, None)
 
 
-def _minimum_variance(covariance: pd.DataFrame, constraints: OptimiserConstraints, ids: list[str], current: pd.Series | None = None) -> pd.Series:
-    """Minimum variance under the box, invested-total, group and turnover constraints (SLSQP, KKT optimum).
-
-    The L1 turnover limit is part of the problem, not a projection after it: x = (w, t) with
-    t_i >= |w_i - current_i| and sum(t) <= limit, so the optimum is over the turnover-feasible set.
-    """
-    from scipy.optimize import minimize  # lazy; scipy ships with scikit-learn, a base dependency
+def _feasible_rows(constraints: OptimiserConstraints, ids: list[str], held: np.ndarray | None):
+    """F as rows in x = (w, t): A x <= b, sum(w) = invested, bounds. t exists only with a turnover limit and holdings."""
 
     n = len(ids)
+    turnover = constraints.turnover_limit is not None and held is not None
+    width = 2 * n if turnover else n
+    rows: list[np.ndarray] = []
+    limits: list[float] = []
+    for members, cap in _group_masks(constraints, ids):
+        rows.append(np.r_[members.astype(float), np.zeros(width - n)])
+        limits.append(cap)
+    if turnover:
+        eye = np.eye(n)
+        rows += [*np.hstack([eye, -eye]), *np.hstack([-eye, -eye]), np.r_[np.zeros(n), np.ones(n)]]
+        limits += [*held, *(-held), float(constraints.turnover_limit)]
+    bounds = [(float(constraints.min_weight), float(constraints.max_weight))] * n + [(0.0, None)] * (width - n)
+    return (
+        np.array(rows, dtype=float).reshape(-1, width),
+        np.array(limits, dtype=float),
+        np.r_[np.ones(n), np.zeros(width - n)][None, :],
+        np.array([1.0 - float(constraints.cash_weight)]),
+        bounds,
+    )
+
+
+def _linear_minimum(cost: np.ndarray, rows):
+    from scipy.optimize import linprog  # lazy; scipy ships with scikit-learn, a base dependency
+
+    upper, limits, total, invested, bounds = rows
+    return linprog(
+        np.r_[cost, np.zeros(total.shape[1] - len(cost))],
+        A_ub=upper if len(limits) else None,
+        b_ub=limits if len(limits) else None,
+        A_eq=total,
+        b_eq=invested,
+        bounds=bounds,
+        method="highs",
+    )
+
+
+def _require_feasible(constraints: OptimiserConstraints, ids: list[str], held: np.ndarray | None):
+    """Rows of F and one point of it. An empty F is `_MethodUnavailable`, never a repaired or interpolated point."""
+
+    n = len(ids)
+    rows = _feasible_rows(constraints, ids, held)
+    point = _linear_minimum(np.zeros(n), rows)
+    if point.status == 0:
+        return rows, point.x
+    if _linear_minimum(np.zeros(n), _feasible_rows(constraints, ids, None)).status != 0:
+        raise _MethodUnavailable("constraints_infeasible", "the weight bounds, group caps and invested total have no common point")
+    loose = _feasible_rows(replace(constraints, turnover_limit=2.0 + float(np.abs(held).sum())), ids, held)
+    least = float(_linear_minimum(np.r_[np.zeros(n), np.ones(n)], loose).fun)
+    raise _MethodUnavailable(
+        "turnover_limit_infeasible",
+        f"the constraints need a turnover of {least:.6f}; the limit is {float(constraints.turnover_limit):.6f}",
+        {"minimum_turnover": least, "turnover_limit": float(constraints.turnover_limit)},
+    )
+
+
+def _certified_minimum(value, gradient, rows, start: np.ndarray, n: int) -> np.ndarray:
+    """Minimise a smooth function on F (SLSQP, at most three warm starts); accept only a certified point."""
+
+    from scipy.optimize import LinearConstraint, minimize
+
+    upper, limits, total, invested, bounds = rows
+    conditions = [LinearConstraint(total, invested, invested)] + ([LinearConstraint(upper, -np.inf, limits)] if len(limits) else [])
+    point, gap = np.asarray(start, dtype=float), math.inf
+    for _ in range(3):
+        result = minimize(
+            lambda x: value(x[:n]),
+            point,
+            jac=lambda x: np.r_[gradient(x[:n]), np.zeros(len(x) - n)],
+            method="SLSQP",
+            bounds=bounds,
+            constraints=conditions,
+            options={"ftol": 1e-15, "maxiter": 1000},
+        )
+        if not np.isfinite(result.x).all():
+            break
+        point = result.x
+        slope = gradient(point[:n])
+        gap = float(slope @ point[:n] - _linear_minimum(slope, rows).fun)
+        if gap <= OPTIMALITY_GAP_TOLERANCE * max(1.0, abs(value(point[:n]))):
+            return point[:n]
+    raise np.linalg.LinAlgError(f"optimality not certified: Frank-Wolfe gap {gap:.3e}")
+
+
+def _held(current: pd.Series | None, ids: list[str]) -> np.ndarray | None:
+    return None if current is None else current.reindex(ids).fillna(0.0).to_numpy(float)
+
+
+def _minimum_variance(covariance: pd.DataFrame, constraints: OptimiserConstraints, ids: list[str], current: pd.Series | None = None) -> pd.Series:
+    """Minimum variance on F (box, invested total, group caps and the L1 turnover limit), with a Frank-Wolfe certificate."""
+
     matrix = covariance.reindex(index=ids, columns=ids).to_numpy(float)
     scaled = matrix / max(float(np.mean(np.diag(matrix))), 1e-300)  # O(1) objective for the solver tolerance
-    invested = 1.0 - float(constraints.cash_weight)
-    one, zero = np.ones(n), np.zeros(n)
-    limits = [{"type": "eq", "fun": lambda x: float(x[:n].sum()) - invested, "jac": lambda x: np.r_[one, np.zeros(len(x) - n)]}]
-    for members, limit in _group_masks(constraints, ids):
-        mask = -members.astype(float)
-        limits.append({"type": "ineq", "fun": lambda x, m=members, cap=limit: cap - float(x[:n][m].sum()),
-                       "jac": lambda x, j=mask: np.r_[j, np.zeros(len(x) - n)]})
-    bounds = [(float(constraints.min_weight), float(constraints.max_weight))] * n
-    start = _project_feasible(np.full(n, invested / n), constraints, ids)
-    if constraints.turnover_limit is not None and current is not None:
-        held = current.reindex(ids).fillna(0.0).to_numpy(float)
-        eye = np.eye(n)
-        limits += [
-            {"type": "ineq", "fun": lambda x: x[n:] - (x[:n] - held), "jac": lambda x: np.hstack([-eye, eye])},
-            {"type": "ineq", "fun": lambda x: x[n:] + (x[:n] - held), "jac": lambda x: np.hstack([eye, eye])},
-            {"type": "ineq", "fun": lambda x: float(constraints.turnover_limit) - float(x[n:].sum()), "jac": lambda x: np.r_[zero, -one]},
-        ]
-        bounds += [(0.0, 2.0)] * n
-        try:
-            start = _project_array(start, constraints, current, ids)  # turnover-feasible start
-        except ValueError:
-            pass  # e.g. a current portfolio outside the caps: the solver itself finds the feasible intersection
-        start = np.r_[start, np.abs(start - held)]
-    result = minimize(lambda x: float(x[:n] @ scaled @ x[:n]), start, jac=lambda x: np.r_[2.0 * (scaled @ x[:n]), np.zeros(len(x) - n)],
-                      method="SLSQP", bounds=bounds, constraints=limits, options={"ftol": 1e-12, "maxiter": 1000})
-    if not result.success or not np.isfinite(result.x).all():
-        raise np.linalg.LinAlgError(f"minimum-variance solver did not converge: {result.message}")
-    return pd.Series(result.x[:n], index=ids)
+    rows, start = _require_feasible(constraints, ids, _held(current, ids))
+    return pd.Series(_certified_minimum(lambda w: float(w @ scaled @ w), lambda w: 2.0 * (scaled @ w), rows, start, len(ids)), index=ids)
+
+
+def _maximum_ratio(score: np.ndarray, covariance: pd.DataFrame, constraints: OptimiserConstraints, ids: list[str], current: pd.Series | None, reason: str) -> pd.Series:
+    """argmax (score.w) / sqrt(w'Sw) on F; `_MethodUnavailable(reason)` when no feasible portfolio has a positive score."""
+
+    matrix = covariance.reindex(index=ids, columns=ids).to_numpy(float)
+    scaled = matrix / max(float(np.mean(np.diag(matrix))), 1e-300)
+    unit = np.asarray(score, dtype=float) / max(float(np.max(np.abs(score))), 1e-300)
+    rows, _ = _require_feasible(constraints, ids, _held(current, ids))
+    best = _linear_minimum(-unit, rows)
+    if best.status != 0 or -float(best.fun) <= 0.0:
+        raise _MethodUnavailable(reason, "no feasible portfolio has a positive score")
+
+    def volatility(w: np.ndarray) -> float:
+        return math.sqrt(max(float(w @ scaled @ w), 1e-300))
+
+    def value(w: np.ndarray) -> float:
+        return -float(unit @ w) / volatility(w)
+
+    def gradient(w: np.ndarray) -> np.ndarray:
+        return -(unit / volatility(w) - float(unit @ w) * (scaled @ w) / volatility(w) ** 3)
+
+    return pd.Series(_certified_minimum(value, gradient, rows, best.x, len(ids)), index=ids)
 
 
 def _equal_risk_contribution(covariance: pd.DataFrame, constraints: OptimiserConstraints, ids: list[str]) -> pd.Series:
@@ -677,16 +777,9 @@ def _cluster_variance(matrix: np.ndarray, cluster: list[int]) -> float:
     return max(float(values @ subset @ values), 1e-12)
 
 
-def _maximum_diversification(covariance: pd.DataFrame, constraints: OptimiserConstraints, ids: list[str]) -> pd.Series:
-    volatility = pd.Series(np.sqrt(np.maximum(np.diag(covariance.reindex(index=ids, columns=ids).to_numpy(float)), 1e-12)), index=ids)
-    weights = _normalise_positive(volatility, ids, constraints)
-    matrix = covariance.reindex(index=ids, columns=ids).to_numpy(float)
-    vector = weights.to_numpy(float)
-    for _ in range(200):
-        portfolio_vol = max(float(np.sqrt(vector @ matrix @ vector)), 1e-12)
-        numerator = volatility.to_numpy(float) / portfolio_vol - (float(vector @ volatility.to_numpy(float)) / portfolio_vol**3) * (matrix @ vector)
-        vector = _project_array(vector + 0.02 * numerator, constraints, None, ids)
-    return pd.Series(vector, index=ids)
+def _maximum_diversification(covariance: pd.DataFrame, constraints: OptimiserConstraints, ids: list[str], current: pd.Series | None = None) -> pd.Series:
+    volatility = np.sqrt(np.maximum(np.diag(covariance.reindex(index=ids, columns=ids).to_numpy(float)), 1e-12))
+    return _maximum_ratio(volatility, covariance, constraints, ids, current, "diversification_unavailable")
 
 
 def _cvar_tail_size(observations: int, alpha: float = CVAR_ALPHA) -> int:
@@ -698,7 +791,9 @@ def _tail_mean(portfolio: np.ndarray, alpha: float = CVAR_ALPHA) -> float:
     return float(np.sort(portfolio)[:size].mean())
 
 
-def _cvar(returns: pd.DataFrame, constraints: OptimiserConstraints, ids: list[str]) -> pd.Series:
+def _cvar(returns: pd.DataFrame, constraints: OptimiserConstraints, ids: list[str], current: pd.Series | None = None) -> pd.Series:
+    held = _held(current, ids)
+    _require_feasible(constraints, ids, held)
     matrix = returns.reindex(columns=ids).to_numpy(float)
     tail_size = _cvar_tail_size(len(matrix))
     if tail_size < MIN_CVAR_TAIL_OBSERVATIONS:
@@ -718,21 +813,32 @@ def _cvar(returns: pd.DataFrame, constraints: OptimiserConstraints, ids: list[st
     from scipy.optimize import linprog  # lazy; scipy ships with scikit-learn, a base dependency
 
     # min z + sum(u) / tail_size subject to u_t >= -r_t.w - z, u >= 0: the mean of the tail_size worst losses.
+    # With a turnover limit the columns t (cost 0) and the rows t_i >= |w_i - held_i|, sum(t) <= limit join the problem.
     observations, count = matrix.shape
-    cost = np.concatenate([np.zeros(count), [1.0], np.full(observations, 1.0 / tail_size)])
-    tail_rows = sparse.hstack([sparse.csr_matrix(-matrix), sparse.csr_matrix(-np.ones((observations, 1))), -sparse.identity(observations)])
-    group_rows = [sparse.hstack([sparse.csr_matrix(members.astype(float)), sparse.csr_matrix((1, 1 + observations))]) for members, _ in _group_masks(constraints, ids)]
-    upper = sparse.vstack([tail_rows, *group_rows]).tocsr()
-    upper_bounds = np.concatenate([np.zeros(observations), [limit for _, limit in _group_masks(constraints, ids)]])
-    total = sparse.hstack([sparse.csr_matrix(np.ones((1, count))), sparse.csr_matrix((1, 1 + observations))]).tocsr()
-    bounds = [(float(constraints.min_weight), float(constraints.max_weight))] * count + [(None, None)] + [(0.0, None)] * observations
+    turnover = constraints.turnover_limit is not None and held is not None
+    extra = count if turnover else 0
+    cost = np.concatenate([np.zeros(count), [1.0], np.full(observations, 1.0 / tail_size), np.zeros(extra)])
+    tail_rows = sparse.hstack([sparse.csr_matrix(-matrix), sparse.csr_matrix(-np.ones((observations, 1))), -sparse.identity(observations), sparse.csr_matrix((observations, extra))])
+    masks = _group_masks(constraints, ids)
+    group_rows = [sparse.hstack([sparse.csr_matrix(members.astype(float)), sparse.csr_matrix((1, 1 + observations + extra))]) for members, _ in masks]
+    blocks = [tail_rows, *group_rows]
+    limits = [np.zeros(observations), np.array([limit for _, limit in masks])]
+    bounds = [(float(constraints.min_weight), float(constraints.max_weight))] * count + [(None, None)] + [(0.0, None)] * (observations + extra)
+    if turnover:
+        eye = sparse.identity(count)
+        empty = sparse.csr_matrix((count, 1 + observations))
+        blocks += [sparse.hstack([eye, empty, -eye]), sparse.hstack([-eye, empty, -eye]), sparse.hstack([sparse.csr_matrix((1, count + 1 + observations)), sparse.csr_matrix(np.ones((1, count)))])]
+        limits += [held, -held, np.array([float(constraints.turnover_limit)])]
+    upper = sparse.vstack(blocks).tocsr()
+    upper_bounds = np.concatenate(limits)
+    total = sparse.hstack([sparse.csr_matrix(np.ones((1, count))), sparse.csr_matrix((1, 1 + observations + extra))]).tocsr()
     result = linprog(cost, A_ub=upper, b_ub=upper_bounds, A_eq=total, b_eq=[1.0 - float(constraints.cash_weight)], bounds=bounds, method="highs")
     if result.status != 0 or result.x is None:
         raise np.linalg.LinAlgError(f"cvar linear programme did not solve: {result.message}")
     return pd.Series(result.x[:count], index=ids)
 
 
-def _robust_mean_risk(means: pd.Series, covariance: pd.DataFrame, observations: int, constraints: OptimiserConstraints, ids: list[str]) -> pd.Series:
+def _robust_mean_risk(means: pd.Series, covariance: pd.DataFrame, observations: int, constraints: OptimiserConstraints, ids: list[str], current: pd.Series | None = None) -> pd.Series:
     expected_series = pd.to_numeric(means.reindex(ids), errors="coerce")
     if expected_series.isna().any() or not np.isfinite(expected_series.to_numpy(float)).all():
         raise ValueError("expected_returns_unavailable: missing_expected_returns")
@@ -749,12 +855,7 @@ def _robust_mean_risk(means: pd.Series, covariance: pd.DataFrame, observations: 
             "no instrument has a positive mean after the estimation-error penalty; no equal-weight stand-in is produced",
             {"robust_scores": {identifier: float(value) for identifier, value in zip(ids, score)}},
         )
-    vector = np.linalg.pinv(matrix) @ score
-    vector = np.where(np.isfinite(vector), np.maximum(vector, 0.0), 0.0)
-    if float(vector.sum()) <= 0:
-        raise _MethodUnavailable("no_positive_robust_score", "mean-risk solution has no positive long-only weight")
-    vector = vector / float(vector.sum()) * (1.0 - constraints.cash_weight)
-    return _project_weights(pd.Series(vector, index=ids), constraints, ids, None)
+    return _maximum_ratio(score, covariance, constraints, ids, current, "no_positive_robust_score")
 
 
 def _project_weights(values: pd.Series, constraints: OptimiserConstraints, ids: list[str], current: pd.Series | None) -> pd.Series:
@@ -833,23 +934,11 @@ def _project_array(values: np.ndarray, constraints: OptimiserConstraints, curren
     weights = _project_feasible(values, constraints, ids)
     held = None if current is None else current.reindex(ids).fillna(0.0).to_numpy(float)
     # A point already within the turnover limit of the actual holdings is kept: moving it is not projection.
+    # Otherwise the result is the nearest point of F (least squares), never a relaxed or interpolated one.
     if constraints.turnover_limit is not None and held is not None and float(np.abs(weights - held).sum()) > float(constraints.turnover_limit) + 1e-9:
-        baseline = held
-        relaxed = OptimiserConstraints(
-            cash_weight=constraints.cash_weight,
-            min_weight=0.0,
-            max_weight=constraints.max_weight,
-            group_labels=constraints.group_labels,
-            group_max_weights=constraints.group_max_weights,
-        )
-        try:
-            baseline = _project_feasible(baseline, relaxed, ids)
-        except ValueError:
-            baseline = _project_feasible(baseline, OptimiserConstraints(cash_weight=constraints.cash_weight, min_weight=0.0, max_weight=constraints.max_weight), ids)
-        turnover = float(np.abs(weights - baseline).sum())
-        if turnover > float(constraints.turnover_limit) + 1e-9:
-            fraction = float(constraints.turnover_limit) / max(turnover, 1e-12)
-            weights = baseline + fraction * (weights - baseline)
+        target = weights
+        rows, start = _require_feasible(constraints, ids, held)
+        weights = _certified_minimum(lambda w: float((w - target) @ (w - target)), lambda w: 2.0 * (w - target), rows, start, len(ids))
     for members, limit in _group_masks(constraints, ids):
         if float(weights[members].sum()) > limit + 1e-7:
             raise ValueError("group constraint remains infeasible")
@@ -862,8 +951,11 @@ def _project_array(values: np.ndarray, constraints: OptimiserConstraints, curren
     return weights
 
 
-def _skfolio_violations(weights: pd.Series, constraints: OptimiserConstraints, ids: list[str], current: pd.Series) -> list[str]:
-    """Native feasibility check of backend weights (same tolerances as ``_diagnostics``); nothing is repaired."""
+def _constraint_violations(weights: pd.Series, constraints: OptimiserConstraints, ids: list[str], current: pd.Series | None) -> list[str]:
+    """The one feasibility check of every consumer (diagnostics, fallback, references, backend weights); nothing is repaired.
+
+    ``current`` may be ``None``: then the turnover limit is not tested.
+    """
 
     values = weights.reindex(ids).to_numpy(float)
     found: list[str] = []
@@ -873,7 +965,7 @@ def _skfolio_violations(weights: pd.Series, constraints: OptimiserConstraints, i
         found.append("weight_bounds")
     if any(float(values[members].sum()) > limit + 1e-7 for members, limit in _group_masks(constraints, ids)):
         found.append("group_max_weights")
-    if constraints.turnover_limit is not None and float(np.abs(values - current.reindex(ids).to_numpy(float)).sum()) > float(constraints.turnover_limit) + 1e-7:
+    if constraints.turnover_limit is not None and current is not None and float(np.abs(values - current.reindex(ids).fillna(0.0).to_numpy(float)).sum()) > float(constraints.turnover_limit) + 1e-7:
         found.append("turnover_limit")
     return found
 
@@ -898,13 +990,8 @@ def _diagnostics(weights: pd.Series, covariance: pd.DataFrame, constraints: Opti
         group_total = sum(float(weight) for identifier, weight in weights.items() if (constraints.group_labels or {}).get(identifier) == group)
         if group_total >= float(limit) - 1e-6:
             binding.append(f"group:{group}")
-    feasible = bool(
-        math.isclose(float(values.sum()), invested, abs_tol=1e-6)
-        and np.isfinite(values).all()
-        and (values >= constraints.min_weight - 1e-7).all()
-        and (values <= constraints.max_weight + 1e-7).all()
-    )
-    return {"feasible": feasible, "weight_sum": float(values.sum()), "invested_weight": invested, "turnover": turnover, "binding_constraints": tuple(dict.fromkeys(binding)), "warnings": tuple(warnings)}
+    violations = _constraint_violations(weights, constraints, list(weights.index), current)
+    return {"feasible": not violations, "violations": tuple(violations), "weight_sum": float(values.sum()), "invested_weight": invested, "turnover": turnover, "binding_constraints": tuple(dict.fromkeys(binding)), "warnings": tuple(warnings)}
 
 
 def _objective(
@@ -935,16 +1022,37 @@ def _objective(
         return float(vector @ volatility / denominator), "diversification_ratio"
     if method in {"minimum_variance", "equal_risk_contribution", "hrp_like", "inverse_volatility", "equal_weight"}:
         return variance, "annual_variance"
+    terms = _robust_terms(weights, returns, covariance, expected, default_expected)
+    if terms is None or terms["volatility"] <= 1e-12:
+        return None, "robust_mean_to_volatility_ratio"
+    return float((terms["expected_return"] - terms["estimation_penalty"]) / terms["volatility"]), "robust_mean_to_volatility_ratio"
+
+
+def _robust_terms(
+    weights: pd.Series,
+    returns: pd.DataFrame,
+    covariance: pd.DataFrame,
+    expected: pd.Series | None,
+    default_expected: pd.Series | None,
+) -> dict[str, float] | None:
+    """Mean, estimation penalty and volatility of a robust-method portfolio; ``None`` when a mean is missing."""
+
+    vector = weights.reindex(covariance.index).fillna(0.0).to_numpy(float)
+    matrix = covariance.to_numpy(float)
     given = expected if expected is not None and not expected.empty else default_expected
     if given is None or given.empty:
         given = returns.mean() * ANNUALISATION
-    mean_series = given.reindex(covariance.index)
-    if mean_series.isna().any() or not np.isfinite(mean_series.to_numpy(float)).all():
-        return None, "mean_risk_utility"
-    return float(vector @ mean_series.to_numpy(float) - 0.5 * variance), "mean_risk_utility"
+    means = given.reindex(covariance.index)
+    if means.isna().any() or not np.isfinite(means.to_numpy(float)).all():
+        return None
+    years = max(len(returns), 1) / ANNUALISATION
+    mean = float(vector @ means.to_numpy(float))
+    variance = float(max(0.0, vector @ matrix @ vector))
+    penalty = ROBUST_ESTIMATION_ERROR_Z * float(vector @ np.sqrt(np.maximum(np.diag(matrix), 1e-12) / years))
+    return {"expected_return": mean, "estimation_penalty": penalty, "mean_variance_utility": mean - 0.5 * variance, "volatility": math.sqrt(variance)}
 
 
-def _reference_solutions(ids: list[str], core_id: str, core_weight: float, constraints: OptimiserConstraints, covariance: pd.DataFrame) -> list[tuple[str, OptimiserSolution]]:
+def _reference_solutions(ids: list[str], core_id: str, core_weight: float, constraints: OptimiserConstraints, covariance: pd.DataFrame, current: pd.Series | None = None) -> list[tuple[str, OptimiserSolution]]:
     """Core-only and core + equal-weight sleeve references on the same universe."""
 
     results: list[tuple[str, OptimiserSolution]] = []
@@ -966,14 +1074,9 @@ def _reference_solutions(ids: list[str], core_id: str, core_weight: float, const
         else:
             weights[:] = invested * (1.0 - core_weight) / (len(ids) - 1)
             weights[core_id] = invested * core_weight
-        diagnostics = _diagnostics(weights, covariance, constraints, None)
         # Reference portfolios are not optimised: a breach of the user constraints is reported, not repaired.
-        labels = constraints.group_labels or {}
-        breach = any(
-            float(sum(weights[identifier] for identifier in ids if labels.get(identifier) == group)) > float(limit) + 1e-7
-            for group, limit in (constraints.group_max_weights or {}).items()
-        )
-        feasible = bool(diagnostics["feasible"]) and not breach
+        diagnostics = _diagnostics(weights, covariance, constraints, current)
+        feasible = bool(diagnostics["feasible"])
         warnings = (*diagnostics["warnings"], *(("reference_portfolio_breaches_constraints",) if not feasible else ()))
         results.append((name, OptimiserSolution(name, weights, "success", feasible, None, {**diagnostics, "feasible": feasible, "reference_portfolio": True}, warnings)))
     return results

@@ -20,13 +20,24 @@ from typing import Mapping, Sequence
 
 import numpy as np
 
+from etf_cockpit.validation.inference import MINIMUM_OBSERVATIONS, circular_block_index, mean_inference
 
-VALIDATION_PROTOCOL_VERSION = "validation-protocol.v1"
+
+VALIDATION_PROTOCOL_VERSION = "validation-protocol.v2"
+_EULER_GAMMA = 0.5772156649015329
+_NORMAL = NormalDist()
+# One home for the promotion thresholds: the protocol and the tuner gate both read them (group E-04).
+PROMOTION_THRESHOLDS = {"min_deflated_sharpe": 0.95, "max_pbo": 0.2, "max_selected_q": 0.10}
 
 
 @dataclass(frozen=True)
 class ValidationSpec:
-    """Immutable temporal split definition."""
+    """Immutable temporal split definition.
+
+    ``bootstrap_repetitions``, ``block_size`` and ``seed`` have no effect on the inference of a mean
+    since ``validation-protocol.v2`` (``validation.inference.mean_inference``); they stay as fields so
+    that stored fingerprints stay valid.
+    """
 
     n_splits: int = 5
     test_size: int = 20
@@ -143,6 +154,14 @@ def build_walk_forward_splits(
     (opt-in; used by inference in ``_evaluate_trials`` and the training-centre
     pre-check) purges ``horizon`` rows before validation, keeps a ``horizon``
     gap before the final test and requires two training rows per fold.
+
+    Purge and embargo in a walk-forward split. A fold trains on the rows before its validation block only:
+    ``train_indices`` end at ``validation_start - purge_width``, so the label of the last training row (rows
+    ``t+1..t+horizon``) ends at or before the first validation row, and no training row is in ``purged``,
+    ``embargoed`` or the validation block. The embargo rows follow the validation block. No training row of the
+    same fold is there, so the embargo excludes nothing from that fold. A later fold may train on them, because
+    their labels are complete before its validation starts. The strict mode keeps ``horizon`` rows between the
+    last validation block and the final test.
     """
 
     definition = spec or ValidationSpec()
@@ -355,19 +374,23 @@ def _evaluate_trials(
     ]
     selected_validation = arrays[selected_id][validation_indices]
     baseline_validation = arrays.get(baseline_trial_id)
+    total_trial_count = len(arrays) + len(prior_arrays) + int(external_trial_count)
     if baseline_validation is None:
         uncertainty = {"status": "unavailable", "reason": "baseline_trial_missing", "observations": 0}
     else:
-        uncertainty = _paired_block_bootstrap(
+        # Every comparison with the baseline (prior and external trials included) is one member of the family.
+        uncertainty = _paired_mean_inference(
             selected_validation - baseline_validation[validation_indices],
             definition,
             paired_with=baseline_trial_id,
+            family_size=max(1, total_trial_count - 1),
         )
+    uncertainty["selection_statistic"] = "mean_of_validation_scores"
+    uncertainty["trial_count_basis"] = "registered_trials_no_dependence_discount"
     regime_results = _group_results(arrays[selected_id], _group_labels(regime_labels, groups), folds)
     subgroup_results = _group_results(arrays[selected_id], _group_labels(subgroup_labels, groups), folds)
     family_arrays = {**arrays, **prior_arrays}
     development_family = {trial_id: values[validation_indices] for trial_id, values in family_arrays.items()}
-    total_trial_count = len(arrays) + len(prior_arrays) + int(external_trial_count)
     # No correlation discount without independently verified trial-dependence evidence.
     independent_count = float(total_trial_count)
     # PSR/DSR variance assumes serially independent observations; overlapping labels break it. Every
@@ -384,6 +407,7 @@ def _evaluate_trials(
         dsr_reason = (
             f"trial_family_unverified: {family_text}" if not _family_verified
             else "periods_per_year_required" if definition.periods_per_year is None
+            else "deflated_sharpe_needs_9_non_overlapping_observations" if len(selected_validation[::stride]) < MINIMUM_OBSERVATIONS
             else "multiple_trials_with_finite_sharpe_and_positive_variance_required"
         )
         unavailable["deflated_sharpe"] = dsr_reason
@@ -407,11 +431,12 @@ def _evaluate_trials(
         for trial_id, values in family_arrays.items():
             if trial_id == baseline_trial_id or trial_id == f"prior:{baseline_trial_id}":
                 continue
-            paired = _paired_block_bootstrap(
-                values[validation_indices] - baseline_validation[validation_indices],
-                definition,
-                paired_with=baseline_trial_id,
-            )
+            difference = values[validation_indices] - baseline_validation[validation_indices]
+            if not difference.any():  # identical to the baseline: no evidence of improvement, p = 1 (as the bootstrap gave)
+                p_values.append(1.0)
+                p_trials.append(str(trial_id))
+                continue
+            paired = _paired_mean_inference(difference, definition, paired_with=baseline_trial_id)
             p_value = paired.get("p_value")
             if paired.get("status") != "available" or not isinstance(p_value, (int, float)):
                 p_values = []
@@ -445,6 +470,11 @@ def _evaluate_trials(
     uncertainty["effective_dates"] = int(len(validation_indices))
     uncertainty["total_trial_count"] = total_trial_count
     uncertainty["effective_independent_trial_count"] = independent_count
+    uncertainty["deflated_sharpe_basis"] = {
+        "observations": len(selected_validation[::stride]), "stride": stride, "trials": total_trial_count,
+        "trial_count_basis": "registered_trials_no_dependence_discount",
+        "assumption": "non_overlapping_labels_are_serially_independent",
+    }
     uncertainty["false_discovery_rate_method"] = "Benjamini-Yekutieli minimum adjusted q-value" if false_discovery is not None else None
     # The global minimum is no candidate's own evidence: each trial carries its step-up adjusted q-value.
     uncertainty["false_discovery_q_values"] = q_values
@@ -452,7 +482,7 @@ def _evaluate_trials(
     stable = bool(
         baseline_mean is not None
         and selected_mean > baseline_mean
-        and float(uncertainty.get("lower_5", float("-inf"))) > 0
+        and float(uncertainty.get("lower_5_family_adjusted", float("-inf"))) > 0
         and len(folds) >= 2
     )
     if baseline_mean is None:
@@ -462,8 +492,14 @@ def _evaluate_trials(
     statistics_available = all(value is not None for value in (deflated, pbo, false_discovery))
     if not statistics_available:
         warnings.append("promotion_required_statistics_unavailable")
+    threshold_checks = promotion_threshold_checks(deflated, pbo, uncertainty["selected_false_discovery_q_value"])
+    uncertainty["promotion_threshold_checks"] = threshold_checks
+    uncertainty["promotion_thresholds"] = dict(PROMOTION_THRESHOLDS)
+    if not all(threshold_checks.values()):
+        warnings.append("promotion_threshold_failed:" + ",".join(name for name, ok in threshold_checks.items() if not ok))
     promotion = bool(
         stable
+        and all(threshold_checks.values())
         and statistics_available
         and _family_verified
         and holdout_status == "scored"
@@ -550,6 +586,44 @@ def _group_labels(labels: Sequence[str] | None, groups: Sequence[Sequence[int]])
     return [str(labels[group[0]]) for group in groups]
 
 
+def promotion_threshold_checks(deflated: object, pbo: object, selected_q: object) -> dict[str, bool]:
+    """The three promotion thresholds; a missing or non-finite value fails its check."""
+
+    def number(value: object) -> bool:
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+    return {
+        "deflated_sharpe": number(deflated) and deflated >= PROMOTION_THRESHOLDS["min_deflated_sharpe"],
+        "probability_of_backtest_overfitting": number(pbo) and pbo <= PROMOTION_THRESHOLDS["max_pbo"],
+        "false_discovery_rate": number(selected_q) and selected_q <= PROMOTION_THRESHOLDS["max_selected_q"],
+    }
+
+
+def _paired_mean_inference(
+    values: np.ndarray, spec: ValidationSpec, *, paired_with: str, family_size: int = 1,
+) -> dict[str, object]:
+    """One-sided 95 % bound and p-value of the mean of paired differences.
+
+    Every ``spec.horizon``-th label is used (non-overlapping), with the AR(1)-adjusted Student t of
+    ``validation.inference``; fewer than 9 labels give no inference. ``family_size`` comparisons were
+    made: the ``*_family_adjusted`` values are Bonferroni-adjusted for them (one: equal to the plain values).
+    """
+    result = mean_inference(values, stride=spec.horizon)
+    if result.status != "available":
+        return {"status": "unavailable", "reason": result.reason, "observations": len(values),
+                "independent_observations": result.observations}
+    return {
+        "status": "available", "observations": len(values), "independent_observations": result.observations,
+        "paired_with": paired_with, "mean": result.mean, "standard_error": result.standard_error,
+        "degrees_of_freedom": result.degrees_of_freedom, "variance_factor": result.variance_factor,
+        "lower_5": result.lower(0.95), "upper_95": result.upper(0.95), "p_value": result.p_value(),
+        "family_size": family_size, "lower_5_family_adjusted": result.lower(1.0 - 0.05 / family_size),
+        "p_value_family_adjusted": min(1.0, family_size * result.p_value()),
+        "confidence_level": 0.95, "sidedness": "one_sided",
+        "method": "AR(1)-adjusted Student t on non-overlapping labels",
+    }
+
+
 def _paired_block_bootstrap(values: np.ndarray, spec: ValidationSpec, *, paired_with: str) -> dict[str, object]:
     """Circular-block paired mean interval and centered-null one-sided bootstrap test.
 
@@ -590,7 +664,7 @@ def _bootstrap_indices(n: int, block: int, seed: int, repetitions: int) -> np.nd
     rows = np.empty((repetitions, n), dtype=np.int64)
     for repetition in range(repetitions):
         starts = rng.integers(0, n, size=math.ceil(n / block))
-        rows[repetition] = ((starts[:, None] + np.arange(block)) % n).ravel()[:n]
+        rows[repetition] = circular_block_index(starts, n, block)
     rows.flags.writeable = False
     return rows
 
@@ -626,7 +700,7 @@ def _deflated_sharpe(
     Every estimate remains in periodic units (annualization cancels).
     """
     sharpe = _periodic_sharpe(values)
-    if (sharpe is None or independent_trials <= 1 or periods_per_year is None
+    if (sharpe is None or len(values) < MINIMUM_OBSERVATIONS or independent_trials <= 1 or periods_per_year is None
             or not math.isfinite(periods_per_year) or periods_per_year <= 0
             or trial_sharpes is None or len(trial_sharpes) < 2
             or any(value is None or not math.isfinite(value) for value in trial_sharpes)):
@@ -635,17 +709,22 @@ def _deflated_sharpe(
     population_std = float(np.sqrt(np.mean(centered**2)))
     skew = float(np.mean((centered / population_std)**3))
     kurtosis = float(np.mean((centered / population_std)**4))
-    estimator_variance = (1 - skew * sharpe + (kurtosis - 1) * sharpe**2 / 4) / (len(values) - 1)
-    if estimator_variance <= 0 or not math.isfinite(estimator_variance):
-        return None
-    across_trial_variance = float(np.var(trial_sharpes, ddof=1))
-    gamma = 0.5772156649015329
-    normal = NormalDist()
-    expected_maximum = math.sqrt(across_trial_variance) * (
-        (1 - gamma) * normal.inv_cdf(1 - 1 / independent_trials)
-        + gamma * normal.inv_cdf(1 - 1 / (independent_trials * math.e))
+    return deflated_sharpe_probability(
+        sharpe, skew, kurtosis, len(values), float(np.var(trial_sharpes, ddof=1)), independent_trials,
     )
-    return normal.cdf((sharpe - expected_maximum) / math.sqrt(estimator_variance))
+
+
+def deflated_sharpe_probability(
+    sharpe: float, skew: float, kurtosis: float, observations: int, across_trial_variance: float, trials: float,
+) -> float | None:
+    """Bailey & Lopez de Prado (2014), equations (1), (3), (4); every input per period."""
+    variance = (1 - skew * sharpe + (kurtosis - 1) * sharpe**2 / 4) / (observations - 1)
+    if variance <= 0 or not math.isfinite(variance):
+        return None
+    expected_maximum = math.sqrt(across_trial_variance) * (
+        (1 - _EULER_GAMMA) * _NORMAL.inv_cdf(1 - 1 / trials) + _EULER_GAMMA * _NORMAL.inv_cdf(1 - 1 / (trials * math.e))
+    )
+    return _NORMAL.cdf((sharpe - expected_maximum) / math.sqrt(variance))
 
 
 def _pbo_probability(scores: Mapping[str, np.ndarray], *, purge: int = 0, embargo: int = 0) -> tuple[float | None, str | None]:
@@ -720,12 +799,15 @@ def _sha256(value: bytes) -> str:
 
 
 __all__ = [
+    "PROMOTION_THRESHOLDS",
     "VALIDATION_PROTOCOL_VERSION",
     "ValidationFold",
     "ValidationReport",
     "ValidationSpec",
     "ValidationTrial",
     "build_walk_forward_splits",
+    "deflated_sharpe_probability",
     "evaluate_trials",
+    "promotion_threshold_checks",
     "report_fingerprint",
 ]

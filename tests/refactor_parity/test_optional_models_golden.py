@@ -111,10 +111,11 @@ def _converters() -> dict[str, object]:
         run_id=RUN_ID,
         model_version="timesfm_2_5_transformers",
     )
+    # T-L09: Toto deciles must not decrease, so the deciles between q10, q50 and q90 are filled in linearly
+    # (the zeros there were an invalid distribution that the adapter now rejects).
     quantiles = np.zeros((9, 1, 1, 3))
-    quantiles[0, 0, 0, :] = -0.01
-    quantiles[4, 0, 0, :] = 0.02
-    quantiles[8, 0, 0, :] = 0.04
+    for index, value in enumerate((-0.01, -0.0025, 0.005, 0.0125, 0.02, 0.025, 0.03, 0.035, 0.04)):
+        quantiles[index, 0, 0, :] = value
     toto = toto_quantiles_to_log_return_results(
         quantiles=quantiles,
         horizons=[1, 3, 4],

@@ -60,7 +60,8 @@ def test_bound_factor_panel_has_actual_canonical_numeric_coverage(identity, monk
     assert panel["price_snapshot_checksum"] == snapshot.features.attrs["price_binding"]["price_snapshot_checksum"]
     assert panel["holdings_checksum"] == holdings_checksum(snapshot.holdings)
     assert panel["universe_revision"] == "fixture-v1"
-    assert panel["model_version"] == "factor_risk.v1"
+    # T-F06a (REAUDIT-025): FACTOR_MODEL_VERSION becomes factor_risk.v2 (size descriptor from issuer capitalisation only).
+    assert panel["model_version"] == "factor_risk.v2"
     assert panel["lookthrough_status"] == "unsupported"
     assert panel["retrospective_universe_replay"] == "unsupported"
     assert panel["execution_allowed"] is False

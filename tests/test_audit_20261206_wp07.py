@@ -43,7 +43,13 @@ def test_calc020_duration_pnl_scales_by_the_dirty_value() -> None:
     dy = Decimal("0.001")
     expected = base.curve_dirty_value * (-base.modified_duration * dy + base.convexity * dy * dy / 2) * 10
     assert result.scenarios[0].rate_approximation_pnl == pytest.approx(expected)
-    assert result.scenarios[0].spread_pnl == pytest.approx(-base.modified_duration * Decimal("0.01") * base.curve_dirty_value * 10)
+    # T-J02 (J02-1): spread pnl is a full reprice, not the linear duration term
+    from etf_cockpit.analysis.fixed_income_risk import CurveShock, _reprice
+
+    up = _reprice(item, CurveShock("s", Decimal("110"))).curve_model_value
+    down = _reprice(item, CurveShock("s", Decimal("10"))).curve_model_value
+    assert result.scenarios[0].spread_pnl == pytest.approx((up - down) * 10)
+    assert result.scenarios[0].spread_pnl == pytest.approx(Decimal("-7.175897174"))
 
 
 def test_calc016_cost_income_effects_sum_to_the_change() -> None:

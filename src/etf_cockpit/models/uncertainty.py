@@ -9,7 +9,8 @@ variance, so thresholds on it are calibrated on this scale, not on a measured si
 population standard deviation of independent model medians, and the
 data-quality term scales the aleatoric width by the larger of missing
 coverage and forecast age as a fraction of its configured maximum. The
-total combines the three orthogonal components by root-sum-square.
+total is a heuristic root-sum-square of the three terms. It is a ranking scale, not a variance
+decomposition: the data-quality term is a multiple of the aleatoric term.
 """
 
 from __future__ import annotations
@@ -30,7 +31,12 @@ def decompose_forecast_uncertainty(
     *,
     base_confidence: object = None,
 ) -> dict[str, object]:
-    """Return uncertainty components and model breadth, failing closed on gaps."""
+    """Return uncertainty components and model breadth, failing closed on gaps.
+
+    ``effective_model_count`` counts distinct forecasts, not independent errors: models with
+    different forecasts can still share their errors. Two different forecasts for one model id
+    are a conflict and make the decomposition unavailable.
+    """
 
     if settings is None:
         return unavailable_decomposition("forecast_uncertainty configuration is missing.")
@@ -59,6 +65,10 @@ def decompose_forecast_uncertainty(
     if None in (tolerance, threshold, haircut, minimum_confidence, maximum_age):
         return unavailable_decomposition("forecast_uncertainty configuration has invalid values.")
 
+    conflicts = _conflicting_model_ids(models, float(tolerance))
+    if conflicts:
+        return unavailable_decomposition(_conflict_reason(conflicts))
+
     independent = _independent_models(models, float(tolerance))
     model_returns = [model["q50_return"] for model in independent]
     disagreement = statistics.pstdev(model_returns) if len(model_returns) > 1 else 0.0
@@ -70,7 +80,12 @@ def decompose_forecast_uncertainty(
     q90 = _finite(distribution.get("q90_return"))
     if q10 is None or q90 is None:
         q10, q90 = _finite(band.get("q10_return")), _finite(band.get("q90_return"))
-    aleatoric = (q90 - q10) / (2.0 * _Z90) if q10 is not None and q90 is not None and q90 >= q10 else None
+    q50 = _finite(distribution.get("q50_return"))
+    if q50 is None:
+        q50 = _finite(band.get("q50_return"))
+    has_width = q10 is not None and q90 is not None
+    ordered = has_width and q10 <= q90 and (q50 is None or q10 <= q50 <= q90)
+    aleatoric = (q90 - q10) / (2.0 * _Z90) if ordered and q90 > q10 else None
 
     coverage = _probability(distribution.get("coverage_ratio"))
     freshness = _freshness_age_days(distribution, models)
@@ -95,8 +110,10 @@ def decompose_forecast_uncertainty(
         raw_confidence * (1.0 - float(haircut)) if raw_confidence is not None and flagged else raw_confidence
     )
     reasons: list[str] = []
-    if aleatoric is None:
-        reasons.append("Distribution q10/q90 width is unavailable.")
+    if has_width and not ordered:
+        reasons.append("Distribution quantiles are not ordered.")
+    elif aleatoric is None:
+        reasons.append("Distribution q10/q90 width is zero or unavailable.")
     if coverage is None:
         reasons.append("Coverage ratio is unavailable.")
     if freshness is None:
@@ -109,12 +126,15 @@ def decompose_forecast_uncertainty(
         "data_quality_uncertainty": data_quality,
         "total_uncertainty": total,
         "combination_rule": "root_sum_square",
+        "aleatoric_basis": "normal_equivalent_scale_q10_q90",
+        "total_basis": "heuristic_scale_not_variance",
         "model_disagreement": disagreement,
         "disagreement_threshold": float(threshold),
         "disagreement_flagged": flagged,
         "raw_model_count": len(models),
         "effective_model_count": len(independent),
         "breadth_discount": len(independent) / len(models),
+        "model_count_basis": "distinct_forecasts_not_independent_errors",
         "forecast_age_days": freshness,
         "coverage_ratio": coverage,
         "base_confidence": raw_confidence,
@@ -161,7 +181,14 @@ def generate_scenarios(
     distribution: Mapping[str, object] | None,
     settings: object | None,
 ) -> dict[str, object]:
-    """Create a replayable, seeded scenario set from stored q10/q50/q90 returns."""
+    """Create a replayable, seeded scenario set from stored q10/q50/q90 log returns.
+
+    The scenario values are log returns (the unit of the stored quantiles); the tails extend the
+    outer slopes, so a value below -1 is a legal log return (a simple return above -100 %).
+    The method gives no value outside the support ``scenario_support`` (the linear extension of the
+    q10, q50 and q90 of every model), so the scenarios carry no expected shortfall and no tail statistic
+    is reported: ``tail_statistics`` is ``unavailable_bounded_support``.
+    """
 
     if settings is None:
         return {"status": "unavailable", "reason": "forecast_uncertainty configuration is missing."}
@@ -176,6 +203,9 @@ def generate_scenarios(
     tolerance = _finite(values.get("clone_return_tolerance"))
     if not models or tolerance is None:
         return {"status": "unavailable", "reason": "Per-model scenario inputs are unavailable."}
+    conflicts = _conflicting_model_ids(models, tolerance)
+    if conflicts:
+        return {"status": "unavailable", "reason": _conflict_reason(conflicts)}
     independent = _independent_models(models, tolerance)
     inputs = {
         "method": "piecewise_linear_q10_q50_q90_v2",
@@ -187,11 +217,21 @@ def generate_scenarios(
         "status": "available",
         **replay_record,
         "scenario_returns": replay_scenarios(replay_record),
+        "scenario_support": {
+            "basis": "linear_extension_of_q10_q50_q90",
+            "lower": min(m["q50_return"] - 1.25 * (m["q50_return"] - m["q10_return"]) for m in independent),
+            "upper": max(m["q50_return"] + 1.25 * (m["q90_return"] - m["q50_return"]) for m in independent),
+        },
+        "tail_statistics": "unavailable_bounded_support",
     }
 
 
 def replay_scenarios(record: Mapping[str, object]) -> list[float]:
-    """Replay the recorded scenario inputs exactly using the stored seed."""
+    """Replay the recorded scenario inputs exactly using the stored seed; the values are log returns.
+
+    No value lies outside the support of the recorded models (see ``generate_scenarios``) and the replay
+    gives no expected shortfall.
+    """
 
     seed = _integer(record.get("scenario_seed"))
     inputs = record.get("scenario_inputs")
@@ -273,6 +313,23 @@ def _model_records(raw: object) -> list[dict[str, Any]]:
             "forecast_date": item.get("forecast_date"),
         })
     return sorted(records, key=lambda row: (row["model_name"], row["model_id"] or ""))
+
+
+def _conflicting_model_ids(models: list[dict[str, Any]], tolerance: float) -> list[str]:
+    first: dict[str, dict[str, Any]] = {}
+    conflicts: set[str] = set()
+    for model in models:
+        key = model["model_id"]
+        if key is None:
+            continue
+        seen = first.setdefault(key, model)
+        if any(abs(model[field] - seen[field]) > tolerance for field in ("q10_return", "q50_return", "q90_return")):
+            conflicts.add(key)
+    return sorted(conflicts)
+
+
+def _conflict_reason(conflicts: list[str]) -> str:
+    return f"Conflicting forecasts for model id: {', '.join(conflicts)}."
 
 
 def _independent_models(models: list[dict[str, Any]], tolerance: float) -> list[dict[str, Any]]:

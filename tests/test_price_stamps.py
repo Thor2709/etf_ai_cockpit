@@ -189,11 +189,10 @@ def test_no_bar_known_after_the_cutoff_reaches_price_book_or_optimiser(tmp_path,
     assert _DAYS[2] not in set(seen[0]["date"].dt.date)
 
 
-def test_rollback_restamps_bars_that_differ_from_the_current_store(tmp_path):
+def test_rollback_keeps_the_stamps_of_the_restored_bars(tmp_path):
     _commit(_result(_frame()), tmp_path)
     first = pd.read_parquet(tmp_path / PRICE_FILE_RELATIVE)
     _commit(_result(_frame(closes=(100.0, 101.0, 105.0))), tmp_path)
-    started = pd.Timestamp.now(tz="UTC")
 
     import_pipeline.rollback_latest_price_import(
         clean_path=tmp_path / "data" / "clean" / "prices.parquet",
@@ -203,8 +202,8 @@ def test_rollback_restamps_bars_that_differ_from_the_current_store(tmp_path):
 
     restored = pd.read_parquet(tmp_path / PRICE_FILE_RELATIVE)
     assert restored["close"].tolist() == [100.0, 101.0, 102.0]
-    assert restored["known_at"].iloc[:2].tolist() == first["known_at"].iloc[:2].tolist()
-    assert _ts(restored["known_at"].iloc[2]) >= started
+    assert restored["known_at"].tolist() == first["known_at"].tolist()
+    assert restored["available_at"].tolist() == first["available_at"].tolist()
 
 
 def test_metadata_checksum_changes_when_stamps_change(tmp_path):

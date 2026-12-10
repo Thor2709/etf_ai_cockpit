@@ -460,9 +460,9 @@ def _merged_view(
                 field_currency = row.get(f"{name}_currency")
                 if field_currency is not None and not pd.isna(field_currency):
                     values[f"_{name}_currency"] = str(field_currency)
-            elif f"__currency_{name}" not in values and str(row.get(f"{name}_currency") or "") == "currency_mismatch":
+            elif f"_{name}_currency" not in values and str(row.get(f"{name}_currency") or "") == "currency_mismatch":
                 values[f"_{name}_currency"] = "currency_mismatch"
-    # Positive NCI invalidates unverified parent-income attribution across the
+    # A non-zero NCI (a loss share is negative) invalidates unverified parent-income attribution across the
     # complete merged view: neither sparse carry-forward nor a fallback source
     # may restore income removed by a newer filing's ownership-scope guard.
     # The one exception is a source that verified the attribution itself and said so with an explicit
@@ -473,7 +473,7 @@ def _merged_view(
     verified_parent_income = (income_source == "esef" and income_state == "observed") or (
         income_source == "sec_edgar" and income_state in ("observed", "derived")
         and values.get("_net_income_parent_known_at") == values.get("_minority_interest_known_at"))
-    blocked_parent_income = (values.get("minority_interest") or 0.0) > 0.0 and not verified_parent_income
+    blocked_parent_income = (values.get("minority_interest") or 0.0) != 0.0 and not verified_parent_income
     if blocked_parent_income:
         for name in ("net_income_parent", "_net_income_parent_currency", "_net_income_parent_known_at"):
             values.pop(name, None)
@@ -628,41 +628,70 @@ def fx_rate(
     decision_time: datetime | None = None,
     max_age_days: int = 7,
 ) -> tuple[float | None, str | None]:
-    """Latest eligible snapshot close, then canonical close; direct pairs only.
+    """Latest eligible snapshot close, then canonical close; direct pairs first.
 
     Canonical ``available_at`` is carried as ``known_at`` by ``read_fx``. It needs
-    an explicit decision time and obeys the same seven-day freshness limit.
+    an explicit decision time and obeys the same seven-day freshness limit. With no
+    direct row, the canonical EUR pairs of one date and one cut-off answer the inverse
+    pair (1 / rate) and the cross of two EUR pairs (EUR/b divided by EUR/a).
     """
 
-    rows = fx[fx["pair"].astype(str) == pair]
+    def eligible(name: str) -> list[tuple[bool, date, datetime, float]]:
+        found = []
+        for _, row in fx[fx["pair"].astype(str) == name].iterrows():
+            canonical = bool(row.get("_canonical_fx", False))
+            if canonical and decision_time is None:
+                continue
+            when = as_utc(row.get("date"))
+            if when is None or pd.isna(when) or not 0 <= (on_date - when.date()).days <= max_age_days:
+                continue
+            known = as_utc(row.get("known_at"))
+            if decision_time is not None and (known is None or pd.isna(known) or known > decision_time):
+                continue
+            try:
+                rate = float(row["rate"])
+            except (TypeError, ValueError):
+                continue
+            if not math.isfinite(rate) or rate <= 0:
+                continue
+            found.append((not canonical, when.date(), known or datetime.min.replace(tzinfo=timezone.utc), rate))
+        return found
+
     best: tuple[bool, date, datetime, float] | None = None
     conflict = False
-    for _, row in rows.iterrows():
-        canonical = bool(row.get("_canonical_fx", False))
-        if canonical and decision_time is None:
-            continue
-        when = as_utc(row.get("date"))
-        if when is None or pd.isna(when) or not 0 <= (on_date - when.date()).days <= max_age_days:
-            continue
-        known = as_utc(row.get("known_at"))
-        if decision_time is not None and (known is None or pd.isna(known) or known > decision_time):
-            continue
-        try:
-            rate = float(row["rate"])
-        except (TypeError, ValueError):
-            continue
-        if not math.isfinite(rate) or rate <= 0:
-            continue
-        observed = known or datetime.min.replace(tzinfo=timezone.utc)
-        candidate = (not canonical, when.date(), observed, rate)
+    for candidate in eligible(pair):
         if best is None or candidate[:3] > best[:3]:
             best = candidate
             conflict = False
-        elif candidate[:3] == best[:3] and rate != best[3]:
+        elif candidate[:3] == best[:3] and candidate[3] != best[3]:
             conflict = True
-    if best is None or conflict:
+    if conflict:
         return None, None
-    return best[3], best[1].isoformat()
+    if best is not None:
+        return best[3], best[1].isoformat()
+    if len(pair) != 6:
+        return None, None
+
+    def canonical_leg(name: str) -> dict[tuple[date, datetime], float]:
+        # Keyed by (date, known_at); a key with two different rates is no evidence.
+        legs: dict[tuple[date, datetime], set[float]] = {}
+        for local, when, observed, rate in eligible(name):
+            if not local:
+                legs.setdefault((when, observed), set()).add(rate)
+        return {key: next(iter(rates)) for key, rates in legs.items() if len(rates) == 1}
+
+    left, right = pair[:3], pair[3:]
+    if right == "EUR":  # the inverse of the canonical EUR/left pair
+        numerator, denominator = None, canonical_leg(f"EUR{left}")
+    elif left != "EUR":  # EUR/right divided by EUR/left
+        numerator, denominator = canonical_leg(f"EUR{right}"), canonical_leg(f"EUR{left}")
+    else:
+        return None, None
+    shared = [key for key in denominator if numerator is None or key in numerator]
+    if not shared:
+        return None, None
+    key = max(shared)
+    return (1.0 if numerator is None else numerator[key]) / denominator[key], key[0].isoformat()
 
 
 # ---------------------------------------------------------------------------------------------

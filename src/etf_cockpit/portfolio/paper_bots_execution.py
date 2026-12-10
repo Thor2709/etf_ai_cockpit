@@ -693,7 +693,7 @@ def _eur_per_unit(context: _Context, currency: str, when: datetime) -> float | N
         try:
             if "frame" not in context.fx_cache:
                 context.fx_cache["frame"] = load_fx_rates(context.root / "data" / "clean" / "fx.parquet")
-            cross = fx_cross_rate(build_fx_rate_snapshot(context.fx_cache["frame"], decision_time=when, known_at=when), code, "EUR")
+            cross = fx_cross_rate(build_fx_rate_snapshot(context.fx_cache["frame"], decision_time=when, known_at=when, currency=code), code, "EUR")
             if cross is not None and math.isfinite(cross.rate) and cross.rate > 0:
                 rate = float(cross.rate)
         except (OSError, ValueError, KeyError):

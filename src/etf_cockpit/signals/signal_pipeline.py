@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import date, datetime, timezone
 from math import isfinite, isnan
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 
 import pandas as pd
 
@@ -46,6 +46,22 @@ _EVIDENCE_BREAKING_CODES = frozenset(
 )
 
 
+def price_freshness_by_instrument(report: DataQualityReport | None, instrument_ids: Iterable[str]) -> dict[str, str]:
+    """"stale" for a stale_data issue, "warning" for stale_data_warning, else "ok"; "unknown" without an issue list."""
+    issues = getattr(report, "issues", None)
+    report_available = isinstance(issues, (list, tuple))
+    flagged: dict[str, str] = {}
+    for issue in issues if report_available else ():
+        if issue.etf_id == "ALL":
+            continue
+        if issue.code == "stale_data":
+            flagged[issue.etf_id] = "stale"
+        elif issue.code == "stale_data_warning" and flagged.get(issue.etf_id) != "stale":
+            flagged[issue.etf_id] = "warning"
+    default = "ok" if report_available else "unknown"
+    return {str(instrument_id): flagged.get(str(instrument_id), default) for instrument_id in instrument_ids}
+
+
 @policy_snapshot()  # one read of each score policy per signal run (SP-4)
 def generate_signals(
     config: AppConfig,
@@ -76,6 +92,13 @@ def generate_signals(
         latest_features = generic_features
         if latest_features.empty:
             return []
+    if "price_freshness" not in latest_features.columns and "etf_id" in latest_features.columns:
+        # The report is the one source of price freshness on every path (live and backtest); no constant is written.
+        latest_features = latest_features.assign(
+            price_freshness=latest_features["etf_id"].astype(str).map(
+                price_freshness_by_instrument(data_report, latest_features["etf_id"].astype(str).unique())
+            )
+        )
     allocation = allocation_frame(config, holdings)
     scored = component_scores(
         latest_features,
@@ -118,10 +141,9 @@ def generate_signals(
     # evaluated after it (highest score first), so several buys cannot each assume the full cash.
     cash_available = cash_weight
     signals: list[SignalResult] = []
-    ordered = scored.sort_values("total_score", ascending=False)
-    with classification_store_scope(ROOT):  # one classification store open for all rows, not one per row
-        classification_states = [classification_score_state(ROOT, str(row["etf_id"])) for _, row in ordered.iterrows()]
-    for (_, row), classification_state in zip(ordered.iterrows(), classification_states):
+    # The canonical score of every row comes first: the cash reservation order follows the final score, not the row score.
+    prepared = []
+    for _, row in scored.iterrows():
         structure_cap = _structure_cap_for_row(structure_confidence_caps, str(row["etf_id"]))
         identity = config.universe.find(str(row["etf_id"]))
         if identity is not None and identity.instrument_type in {"stock", "equity_certificate"}:
@@ -142,6 +164,14 @@ def generate_signals(
         )
         canonical_total_score = canonical_score.legacy_composite_raw
         total_score = _finite_float(canonical_total_score if canonical_total_score is not None else row.get("total_score"))
+        prepared.append((row, structure_cap, structure_provenance, canonical_score, total_score))
+    # Descending final score, a missing score last, stable.
+    prepared.sort(key=lambda item: (item[4] is None, -item[4] if item[4] is not None else 0.0))
+    with classification_store_scope(ROOT):  # one classification store open for all rows, not one per row
+        classification_states = [classification_score_state(ROOT, str(item[0]["etf_id"])) for item in prepared]
+    for (row, structure_cap, structure_provenance, canonical_score, total_score), classification_state in zip(
+        prepared, classification_states
+    ):
         current_weight = _finite_float(row.get("current_weight"))
         target_weight = _finite_float(row.get("target_weight"))
         hard_band = _finite_float(row.get("hard_band"))

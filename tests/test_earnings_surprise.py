@@ -87,7 +87,7 @@ def _prices():
 def test_panel_sees_sec_receipt_features_only_when_available_and_never_a_late_quarter(tmp_path):
     facts, submissions = _case()
     prices, benchmark = _prices()
-    result = compute_earnings_events("ZZA", facts, submissions, prices, benchmark, country="US", eight_ks=[_release_q1()])
+    result = compute_earnings_events("ZZA", facts, submissions, prices, benchmark, country="US", eight_ks=[_release_q1()], benchmark_calendar="XNYS")
     assert result["status"] == "available"
     with BitemporalStore(tmp_path / "bitemporal") as store:
         record_earnings_events(store, "ZZA", result["events"], run_id="run-1")
@@ -104,23 +104,24 @@ def test_panel_sees_sec_receipt_features_only_when_available_and_never_a_late_qu
         "valid_to": None, "known_at": "2022-01-01T00:00:00Z", "pit_grade": "observed", "source": "fixture",
     } for stamp in decisions.values()])
     panel = build_pit_panel(
-        list(decisions.values()), membership, ["sue_revenue", "filing_reaction_3s"], horizons=(1,),
+        list(decisions.values()), membership, ["sue_revenue_v2", "filing_reaction_3s"], horizons=(1,),
         inputs=PITPanelInputs(feature_store, features, prices, benchmark),
     ).set_index("decision_time")
     row = {name: panel.loc[pd.Timestamp(stamp).isoformat()] for name, stamp in decisions.items()}
     # Reaction: close of t-1 (04-28) to close of t+1 (05-02), relative to VWCE.
     reaction = 110 / 100 - 1 - (202 / 200 - 1)
-    # SUE: original (earliest-filed) values, up to eight prior seasonal differences, sample std.
+    # SUE: original (earliest-filed) values, up to eight prior seasonal differences: drift removed, sample std.
     def sue(i):
-        return (_REVENUE[i] - _REVENUE[i - 4]) / statistics.stdev([_REVENUE[j] - _REVENUE[j - 4] for j in range(max(4, i - 8), i)])
+        history = [_REVENUE[j] - _REVENUE[j - 4] for j in range(max(4, i - 8), i)]
+        return (_REVENUE[i] - _REVENUE[i - 4] - statistics.fmean(history)) / statistics.stdev(history)
 
     for name in ("close_t", "close_t1"):  # the 2022Q1 event is not visible yet; 2021Q4 is
-        assert row[name]["sue_revenue"] == pytest.approx(sue(11))
+        assert row[name]["sue_revenue_v2"] == pytest.approx(sue(11))
         assert pd.isna(row[name]["filing_reaction_3s"])
     assert row["open_after"]["filing_reaction_3s"] == pytest.approx(reaction)
-    assert pd.isna(row["open_after"]["sue_revenue"])  # the 2022Q1 figure is in the 10-Q, filed 05-05
+    assert pd.isna(row["open_after"]["sue_revenue_v2"])  # the 2022Q1 figure is in the 10-Q, filed 05-05
     for name in ("after_10q", "june"):  # the 2022Q2 quarter, filed in August, never shows
-        assert row[name]["sue_revenue"] == pytest.approx(sue(12))
+        assert row[name]["sue_revenue_v2"] == pytest.approx(sue(12))
         assert row[name]["filing_reaction_3s"] == pytest.approx(reaction)
     assert row["june"]["earnings_information_available_at"] == "2022-05-05T14:00:00+00:00"
 
@@ -140,7 +141,7 @@ def test_an_entry_close_known_after_its_session_close_is_missing_not_replaced_by
     facts, submissions = _case()
     prices, benchmark = _prices()
     prices = damage(prices)
-    events = compute_earnings_events("ZZA", facts, submissions, prices, benchmark, country="US", eight_ks=[_release_q1()])["events"]
+    events = compute_earnings_events("ZZA", facts, submissions, prices, benchmark, country="US", eight_ks=[_release_q1()], benchmark_calendar="XNYS")["events"]
 
     reaction = {e["quarter_end"]: e["features"]["filing_reaction_3s"] for e in events}["2022-03-31"]
     assert reaction == {"status": "unavailable", "reason": "ZZA:entry_close_missing"}
@@ -157,7 +158,7 @@ def test_unavailable_for_short_history_and_non_us_issuer(country, status, reason
     result = compute_earnings_events("ZZA", facts, submissions, prices, benchmark, country=country)
     assert result["status"] == status
     if status == "available":
-        sue = result["events"][0]["features"]["sue_revenue"]
+        sue = result["events"][0]["features"]["sue_revenue_v2"]
         assert (sue["status"], sue["reason"], sue.get("value")) == ("unavailable", reason, None)
     else:
         assert result["reason"] == reason and result["events"] == []
@@ -177,7 +178,7 @@ def test_announcement_time_comes_only_from_the_matching_8k_release_and_stays_una
                             announced, "explicit_in_release", "ab" * 32, period_ends=("2022-03-31",))
 
     def announcements(eight_ks):
-        events = compute_earnings_events("ZZA", facts, submissions, prices, benchmark, country="US", eight_ks=eight_ks)["events"]
+        events = compute_earnings_events("ZZA", facts, submissions, prices, benchmark, country="US", eight_ks=eight_ks, benchmark_calendar="XNYS")["events"]
         return {e["quarter_end"]: e["public_announcement_time"] for e in events}
 
     assert announcements([release(printed)])["2022-03-31"] == printed
@@ -187,7 +188,7 @@ def test_announcement_time_comes_only_from_the_matching_8k_release_and_stays_una
     assert set(announcements([release(printed, accession="8-K-OTHER")]).values()) == {"unavailable"}  # same second, other filing
     assert set(announcements([release("unavailable")]).values()) == {"unavailable"}
 
-    events = compute_earnings_events("ZZA", facts, submissions, prices, benchmark, country="US", eight_ks=[release(printed)])["events"]
+    events = compute_earnings_events("ZZA", facts, submissions, prices, benchmark, country="US", eight_ks=[release(printed)], benchmark_calendar="XNYS")["events"]
     with BitemporalStore(tmp_path / "bitemporal") as store:
         record_earnings_events(store, "ZZA", events, run_id="run-1")
         values = [o.value for o in store.observations("earnings_information", entity_id="ZZA")]

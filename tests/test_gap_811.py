@@ -127,7 +127,7 @@ def _price_table(sessions: int, names: int = 25, seed: int = 3, *, stamped: bool
 
 def test_insufficient_history_is_reported_not_filled():
     prices = _price_table(100)
-    times, excluded = window_decision_times(prices, 5, step_sessions=21, holding_period_sessions=21)
+    times, excluded = window_decision_times(prices, 5, step_sessions=21, holding_period_sessions=21, execution_delay_sessions=1)
     assert excluded and set(excluded.values()) <= {
         "insufficient_price_history_for_indicator_lookback",
         "forward_window_not_matured",
@@ -135,7 +135,9 @@ def test_insufficient_history_is_reported_not_filled():
     assert not times
     cutoff = f"{prices['date'].max().isoformat()}T23:59:59Z"
     evidence, skipped = price_momentum_risk_evidence(prices, [cutoff])
-    assert evidence.empty and set(skipped[cutoff].values()) == {"insufficient_price_history"}
+    # T-X04 (X-04): a skipped instrument gets a row without scores; no instrument is scored
+    assert set(skipped[cutoff].values()) == {"insufficient_price_history"}
+    assert set(evidence["instrument_id"]) == set(skipped[cutoff]) and evidence["momentum_score"].isna().all()
     policy = research_policy(load_rank_validation_policy(), fundamentals=False)
     replay, validation = run_stored_rank_validation(
         evidence, pd.DataFrame(), prices, pd.DataFrame(), pd.DataFrame(), pd.DataFrame(), [cutoff], policy=policy
@@ -162,6 +164,7 @@ def _write_inputs(tmp_path: Path, prices: pd.DataFrame) -> list[str]:
     times, _ = window_decision_times(
         prices, 1, step_sessions=policy.holding_period_sessions,
         holding_period_sessions=policy.holding_period_sessions,
+        execution_delay_sessions=policy.execution_delay_sessions,
     )
     assert len(times) >= 4
     members = [
@@ -180,9 +183,9 @@ def _write_inputs(tmp_path: Path, prices: pd.DataFrame) -> list[str]:
             for instrument in sorted(prices["instrument_id"].unique())
         ]
     ).to_csv(tmp_path / "costs.csv", index=False)
-    pd.DataFrame([{"decision_date": stamp[:10], "net_return": 0.001} for stamp in times]).to_csv(
-        tmp_path / "cash.csv", index=False
-    )
+    from tests.test_decision_rank_validation import _window_cash_rows
+
+    _window_cash_rows(prices, times, policy.holding_period_sessions, 0.001).to_csv(tmp_path / "cash.csv", index=False)
     return [
         "--root", str(tmp_path), "--prices", str(prices_path),
         "--membership", str(tmp_path / "membership.csv"), "--costs", str(tmp_path / "costs.csv"),
@@ -287,7 +290,9 @@ def test_conflicting_tied_rows_are_rejected_and_agreeing_ties_collapse():
     conflict = pd.concat([prices, pd.DataFrame([clash])], ignore_index=True)
     for table in (conflict, conflict.iloc[::-1].reset_index(drop=True)):
         evidence, skipped = price_momentum_risk_evidence(table, [cutoff])
-        assert skipped[cutoff] == {"I03": "conflicting_price_rows"} and "I03" not in set(evidence["instrument_id"])
+        assert skipped[cutoff] == {"I03": "conflicting_price_rows"}
+        # T-X04 (X-04): the conflicting instrument has a row without scores, never a scored row
+        assert evidence.set_index("instrument_id").loc["I03", ["momentum_score", "risk_score"]].isna().all()
     evidence, skipped = price_momentum_risk_evidence(agree, [cutoff])
     assert not skipped and "I03" in set(evidence["instrument_id"])
 
@@ -335,4 +340,5 @@ def test_invalid_tied_close_is_a_conflict_not_silently_dropped():
         for ordered in (table, table.iloc[::-1].reset_index(drop=True)):
             evidence, skipped = price_momentum_risk_evidence(ordered, [cutoff])
             assert skipped[cutoff] == {"I03": "conflicting_price_rows"}
-            assert "I03" not in set(evidence["instrument_id"])
+            # T-X04 (X-04): the conflicting instrument has a row without scores, never a scored row
+            assert evidence.set_index("instrument_id").loc["I03", ["momentum_score", "risk_score"]].isna().all()

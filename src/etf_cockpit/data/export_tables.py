@@ -26,7 +26,7 @@ def _neutralize_csv_value(value: object) -> object:
     return value
 
 
-def _sanitize_csv_frame(frame: pd.DataFrame) -> pd.DataFrame:
+def sanitize_csv_frame(frame: pd.DataFrame) -> pd.DataFrame:
     safe = frame.copy()
     safe.columns = [_neutralize_csv_value(str(col)) for col in safe.columns]
     for column in safe.columns:
@@ -66,7 +66,7 @@ def export_table(table_id: str, frame: pd.DataFrame | None, destination: Path) -
     try:
         output.parent.mkdir(parents=True, exist_ok=True)
         if output.suffix.lower() == ".csv":
-            safe_frame = _sanitize_csv_frame(frame)
+            safe_frame = sanitize_csv_frame(frame)
             atomic_write_bytes(output, safe_frame.to_csv(index=False).encode("utf-8"), lambda path: pd.read_csv(path))
         else:
             atomic_write_bytes(output, parquet_payload(frame), validate_parquet_file)

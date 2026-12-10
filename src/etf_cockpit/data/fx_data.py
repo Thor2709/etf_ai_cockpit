@@ -257,6 +257,7 @@ def prefer_ecb_rates(frame: pd.DataFrame) -> pd.DataFrame:
 
     Every FX writer applies this before it commits, so readers see one source per day and currency, each from its own
     ``available_at`` (ECB publish time, Yahoo close). Malformed frames pass unchanged; validation reports them.
+    A replaced row stays in the snapshot of the previous store file; replays read the store as it is now.
     """
 
     date_column = _first_present(frame, DATE_COLUMNS)
@@ -270,6 +271,16 @@ def prefer_ecb_rates(frame: pd.DataFrame) -> pd.DataFrame:
     ecb = frame["source"].astype(str).eq(ECB_FX_SOURCE)
     covered = currency.notna() & ~ecb & key.isin(set(key[ecb & currency.notna()]))
     return frame.loc[~covered]
+
+
+def merge_fx_rows(stored: pd.DataFrame, new: pd.DataFrame) -> pd.DataFrame:
+    """The FX store after ``new``: stored rows whose (quote day, pair) is not in ``new``, plus ``new``, ECB-preferred."""
+
+    if not stored.empty:
+        new_keys = set(zip(new["as_of_date"].astype(str), new["pair"]))
+        stored_keys = zip(pd.to_datetime(stored["as_of_date"]).dt.date.astype(str), stored["pair"])
+        stored = stored.loc[[key not in new_keys for key in stored_keys]]
+    return prefer_ecb_rates(pd.concat([stored, new], ignore_index=True, sort=False))
 
 
 def _stripped_text(values: pd.Series) -> pd.Series:
@@ -308,6 +319,9 @@ def _effective_availability(frame: pd.DataFrame, ingested: pd.Series) -> tuple[p
         return ingested, "FX rates with available_at need a known availability_basis."
     if (stated & parsed.gt(ingested)).any():
         return ingested, "FX rates contain available_at later than ingested_at."
+    # A live row is system knowledge: it cannot claim to be known before the system fetched it.
+    if (stated & basis_text.eq(LIVE_INGESTION) & parsed.ne(ingested)).any():
+        return ingested, "FX rates with a live_ingestion basis need available_at equal to ingested_at."
     date_column = _first_present(frame, DATE_COLUMNS)
     market_close = stated & basis_text.eq(MARKET_CLOSE_UNREVISED)
     if date_column is None and market_close.any():
@@ -390,8 +404,13 @@ def build_fx_rate_snapshot(
     *,
     decision_time: date | datetime | str | None,
     known_at: date | datetime | str | None = None,
+    currency: str | None = None,
 ) -> FxRateSnapshot:
-    """Select a same-date, point-in-time FX snapshot or return an unavailable one."""
+    """Select a same-date, point-in-time FX snapshot or return an unavailable one.
+
+    Without ``currency`` the day is the newest eligible day of the whole frame. With it, the newest eligible day that
+    quotes that currency; the staleness test reads that day.
+    """
 
     decision_date, _, _ = _decision_cutoff(decision_time)
     if decision_date is None:
@@ -442,6 +461,19 @@ def build_fx_rate_snapshot(
             False,
             "No FX snapshot was known by the analysis decision time.",
         )
+
+    if currency is not None:
+        # The snapshot day is the newest eligible day with a quote of this currency; all rows of that day stay (cross legs of one day).
+        wanted = _normalise_currency(currency)
+        if wanted is None:
+            return FxRateSnapshot(decision_date, None, (), None, None, "block", False, "FX conversion requires a three-letter currency code.")
+        pairs = _parse_currency_pairs(frame)
+        if not pairs.errors:  # a malformed frame is reported by the validation below
+            eligible = eligible & quote_days.isin(set(quote_days[eligible & (pairs.base_currency.eq(wanted) | pairs.quote_currency.eq(wanted))]))
+            if not bool(eligible.any()):
+                return FxRateSnapshot(
+                    decision_date, None, (), None, None, "missing", False, f"No {wanted} FX quote was known by the analysis decision time."
+                )
 
     latest = max(quote_days[eligible])
     latest_rows = frame.loc[eligible & quote_days.eq(latest)].copy()
@@ -722,15 +754,18 @@ class EurRateBook:
         position = bisect.bisect_right(self._dates, session)
         if position == 0:
             return None, f"no {currency}/EUR FX quote dated on or before {session.isoformat()}"
-        quote_day = self._dates[position - 1]
-        if quote_day != session:
-            age = _business_days_between(quote_day, session)
-            if price_staleness_status(age) != "ok":
-                return None, f"latest FX quote {quote_day.isoformat()} is {age} business days older than {session.isoformat()}"
-        rate, reason = self._cross_rate(quote_day, currency)
-        if rate is None:
-            return None, f"{reason} on {quote_day.isoformat()}"
-        return rate, None
+        for index in range(position - 1, -1, -1):
+            quote_day = self._dates[index]
+            if quote_day != session:
+                age = _business_days_between(quote_day, session)
+                if price_staleness_status(age) != "ok":
+                    return None, f"latest {currency} FX quote {quote_day.isoformat()} is {age} business days older than {session.isoformat()}"
+            dated = self._by_date[quote_day]
+            if index > 0 and not (dated["base_currency"].eq(currency) | dated["quote_currency"].eq(currency)).any():
+                continue  # this day has no quote of the currency: read the day before
+            rate, reason = self._cross_rate(quote_day, currency)
+            return (rate, None) if rate is not None else (None, f"{reason} on {quote_day.isoformat()}")
+        return None, f"no {currency}/EUR FX quote dated on or before {session.isoformat()}"  # not reached: index 0 returns above
 
     def _cross_rate(self, quote_day: date, currency: str) -> tuple[float | None, str | None]:
         snapshot, reason, rates = self._quote_day(quote_day)

@@ -669,6 +669,7 @@ def _major_currency_for_minor_quote(yf: Any, symbol: str, *, session: Any = None
         return None
     try:
         currency = yf.Ticker(symbol, **({"session": session} if session is not None else {})).fast_info["currency"]
-    except Exception:  # pragma: no cover - provider metadata is best effort
-        currency = None
+    except Exception as exc:
+        # Pence under the major label would be a price 100 times too high: no row for this instrument.
+        raise ValueError(f"minor_unit_lookup_failed:{symbol}") from exc
     return MINOR_UNIT_MAJOR_CURRENCY.get(str(currency))
