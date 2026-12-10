@@ -128,6 +128,7 @@ def build_portfolio_forecast_snapshot(
         "scenario_method": "seeded_gaussian_copula_quantile_interpolation_v1",
         "quantile_tail_policy": "clamp_outside_q05_q95",
         "horizon_covariance_scale": "calendar_days_over_365.25",
+        "tail_dependence_model": "gaussian_copula_no_asymptotic_tail_dependence",
         "stress_correlation": None if selected_config is None else selected_config.stress_correlation,
         "confidence_definition": "weighted saved distribution coverage over total supplied exposure",
         "drawdown": _unavailable("A single-horizon return distribution does not contain a path for drawdown."),
@@ -672,7 +673,12 @@ def _tail_dependence(instrument_ids: Sequence[str], returns: np.ndarray) -> dict
                 "joint_q05_probability": joint_probability,
                 "lower_tail_dependence_ratio": joint_probability / 0.05,
             }
-    return {"status": "available", "method": "joint_q05_probability_over_0.05", "pairs": result}
+    return {
+        "status": "available",
+        "method": "joint_q05_probability_over_0.05",
+        "basis": "model_implied_by_scenario_copula",
+        "pairs": result,
+    }
 
 
 def _component_contributions(positions: Mapping[str, Mapping[str, object]], total_weight: float, currency: str) -> dict[str, object]:
