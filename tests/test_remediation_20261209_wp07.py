@@ -440,3 +440,73 @@ def test_B06_7_live_decision_time_and_an_explicit_universe_decision_time() -> No
 
 def test_B06_8_report_metadata_states_the_price_vintage(_small_report) -> None:
     assert _small_report.metadata["price_vintage_basis"] == "latest_vintage_known_at_decision_cutoff"
+
+
+# ---------------------------------------------------------------------------
+# T-B14: no EUR default for an instrument without a currency
+# ---------------------------------------------------------------------------
+
+_ID = "KOG"
+
+
+class _PivotCaptured(Exception):
+    pass
+
+
+def _capture_fx_pivot(monkeypatch) -> dict[str, pd.DataFrame]:
+    real = engine._fx_rate_pivot
+    captured: dict[str, pd.DataFrame] = {}
+
+    def spy(*args, **kwargs):
+        captured["pivot"] = real(*args, **kwargs)
+        raise _PivotCaptured
+
+    monkeypatch.setattr(engine, "_fx_rate_pivot", spy)
+    return captured
+
+
+def _run_to_fx_pivot(monkeypatch, config, panel, fx) -> pd.Series:
+    captured = _capture_fx_pivot(monkeypatch)
+    with pytest.raises(_PivotCaptured):
+        engine.run_backtest(config, panel, rebalance_frequency_days=42, fx_rates=fx)
+    return captured["pivot"][_ID]
+
+
+def _config_with_currency(config, *, stated: str | None):
+    changed = config.model_copy(deep=True)
+    item = next(entry for entry in changed.universe.etfs if entry.id == _ID)
+    if stated is None:
+        item.currency = "EUR"  # the model default
+        item.model_fields_set.discard("currency")
+    else:
+        item.currency = stated
+        item.model_fields_set.add("currency")
+    return changed
+
+
+def test_B14_1_an_entry_without_a_currency_and_rows_without_one_is_unavailable_not_eur(sample_panel, monkeypatch) -> None:
+    config, prices = sample_panel
+    panel = prices.drop(columns="currency")
+    unknown = _resolve_quote_currencies(panel, {})[1]
+    assert "the quote currency is unknown" in unknown[_ID]
+    column = _run_to_fx_pivot(monkeypatch, _config_with_currency(config, stated=None), panel, pd.DataFrame())
+    assert column.isna().all()
+
+
+def test_B14_2_an_entry_that_states_eur_is_rate_one(sample_panel, monkeypatch) -> None:
+    config, prices = sample_panel
+    column = _run_to_fx_pivot(
+        monkeypatch, _config_with_currency(config, stated="EUR"), prices.drop(columns="currency"), pd.DataFrame()
+    )
+    assert (column == 1.0).all()
+
+
+def test_B14_3_an_entry_without_a_currency_takes_the_quote_currency_of_its_rows(sample_panel, monkeypatch) -> None:
+    config, prices = sample_panel
+    panel = prices.copy()
+    panel.loc[panel["etf_id"] == _ID, "currency"] = "USD"
+    fx = sample_fx_rates(panel)
+    column = _run_to_fx_pivot(monkeypatch, _config_with_currency(config, stated=None), panel, fx)
+    usd = fx[fx["base_currency"] == "USD"]["rate"]
+    assert column.notna().any()
+    assert column.dropna().between(usd.min(), usd.max()).all()  # the USD/EUR rate, never 1.0

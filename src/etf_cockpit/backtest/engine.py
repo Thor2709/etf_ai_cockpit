@@ -356,7 +356,7 @@ def _fx_rate_pivot(
     """EUR per unit of listing currency by session and instrument (canonical ``EurRateBook``).
 
     EUR listings are 1; a session without a usable point-in-time rate stays NaN
-    (fx_unavailable), never a defaulted 1.
+    (fx_unavailable), never a defaulted 1. An instrument without a known quote currency stays NaN too.
     """
 
     rates = pd.DataFrame(np.nan, index=index, columns=columns, dtype=float)
@@ -365,7 +365,7 @@ def _fx_rate_pivot(
     by_currency: dict[str, np.ndarray] = {}
     quote_dates: pd.Series | None = None  # parsed once, only when a non-EUR listing needs a book
     for column in columns:
-        currency = major_currency(currency_by_id.get(column, "EUR"))
+        currency = major_currency(currency_by_id.get(column))
         if currency is None:
             continue
         if currency == "EUR":
@@ -1829,10 +1829,14 @@ def run_backtest(
         volume_pivot = pd.DataFrame(np.nan, index=pivot.index, columns=columns)
     raw_close_pivot = _raw_close_pivot(prices, pivot.index, columns, pivot) if enforce_capacity else None
     capacity_active = enforce_capacity and volume_pivot is not None and raw_close_pivot is not None
-    instrument_currency = {item.id: str(item.currency or "EUR").upper() for item in config.universe.etfs}
-    configured_currency = {item.id: str(item.currency or "EUR") for item in config.universe.etfs}
-    _, currency_problems = _resolve_quote_currencies(prices, configured_currency)
-    needs_fx = any(instrument_currency.get(column, "EUR") != "EUR" for column in columns)
+    # Only a currency the entry states counts; the model default "EUR" is not a statement (SW-FX-004).
+    configured_currency = {
+        item.id: str(item.currency)
+        for item in config.universe.etfs
+        if "currency" in item.model_fields_set and str(item.currency or "").strip()
+    }
+    instrument_currency, currency_problems = _resolve_quote_currencies(prices, configured_currency)
+    needs_fx = any(instrument_currency.get(column) != "EUR" for column in columns)
     fx_known_by = _fx_known_by(prices, reference_identity)
     fx_frame = fx_rates if fx_rates is not None else pd.DataFrame()
     if fx_rates is None and needs_fx:
