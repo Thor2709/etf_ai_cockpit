@@ -157,15 +157,20 @@ def calculate_fixed_income_risk(item: FixedIncomeRiskInput) -> FixedIncomeRiskRe
             )
             approximation_method = "canonical_duration_convexity"
         full = (shifted.curve_model_value - base.curve_model_value) * scale
-        spread = (
-            -base.modified_duration
-            * item.spread_shock_bps
-            / Decimal("10000")
-            * base.curve_dirty_value
-            * scale
-            if item.spread_shock_bps is not None
-            else None
-        )
+        spread = None
+        if item.spread_shock_bps is not None:
+            try:
+                spread_shifted = _reprice(
+                    item,
+                    replace(shock, parallel_bps=shock.parallel_bps + item.spread_shock_bps),
+                )
+            except FixedIncomeAnalyticsError as exc:
+                raise FixedIncomeRiskError(
+                    f"canonical full repricing failed for the spread of scenario {shock.scenario_id}"
+                ) from exc
+            if spread_shifted.curve_model_value is None:
+                raise FixedIncomeRiskError("full repricing is unavailable")
+            spread = (spread_shifted.curve_model_value - shifted.curve_model_value) * scale
         credit = (
             -item.rating_change_loss * scale
             if item.rating_change_loss is not None
@@ -330,7 +335,7 @@ def _components(
             dv01 * item.position_face_value / Decimal("100") if dv01 is not None else None,
             f"{item.valuation.currency}/bp",
         ),
-        "spread": evidence("duration_spread", item.spread_shock_bps, "bps"),
+        "spread": evidence("spread_full_reprice", item.spread_shock_bps, "bps"),
         "credit": evidence("rating_change", item.rating_change_loss, item.valuation.currency),
         "default_recovery": evidence("explicit_pd_lgd", default_loss, "fraction"),
         "liquidity": evidence("explicit_liquidation_cost", item.liquidity_cost_bps, "bps"),
