@@ -20,7 +20,7 @@ import pandas as pd
 
 from etf_cockpit.portfolio.valuation import calculate_money_weighted_return, link_time_weighted_return
 
-MODEL_VERSION = "benchmark-relative-diagnostics-v1"
+MODEL_VERSION = "benchmark-relative-diagnostics-v2"
 DIMENSIONS = (
     "instrument",
     "look_through",
@@ -455,6 +455,14 @@ def _select_evidence(
         list[AttributionEvidence],
     ] = {}
     for row in rows:
+        if not isinstance(row, AttributionEvidence):
+            _validate_evidence(row)  # raises for a foreign type
+        # A malformed stamp raises for any row; a row after the cut-off is skipped before the contract checks.
+        if (
+            _timestamp(row.known_at, "known_at") > cutoff
+            or _timestamp(row.effective_at, "effective_at") > cutoff
+        ):
+            continue
         _validate_evidence(row)
         if row.portfolio_id != portfolio_id or row.benchmark_id != benchmark_id:
             raise BenchmarkDiagnosticsError("attribution evidence identity mismatch")
@@ -471,11 +479,6 @@ def _select_evidence(
         # across a different currency than the report's measurement currency.
         if row.currency != template.currency:
             raise BenchmarkDiagnosticsError("attribution evidence currency mismatch")
-        if (
-            _timestamp(row.known_at, "known_at") > cutoff
-            or _timestamp(row.effective_at, "effective_at") > cutoff
-        ):
-            continue
         key = (
             row.metric,
             row.dimension,
