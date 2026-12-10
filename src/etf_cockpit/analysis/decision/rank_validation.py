@@ -1131,6 +1131,21 @@ def _spearman(left: pd.Series, right: pd.Series) -> float:
     return float(np.corrcoef(pd.Series(a).rank().to_numpy(), pd.Series(b).rank().to_numpy())[1, 0])
 
 
+def composite_percentile(
+    frame: pd.DataFrame, columns: Sequence[str], by: str, minimum_fraction: float = 2 / 3,
+) -> pd.Series:
+    """Mean cross-sectional percentile of ``columns`` within each ``by`` group; a missing rank counts as 0.5.
+
+    The mean of the available ranks gives a sparse row a larger variance and so more extreme ranks; 0.5 is the
+    cohort median and moves it to the centre.  A row with fewer than ``ceil(len(columns) * minimum_fraction)``
+    ranks is withheld (NaN).
+    """
+
+    ranks = frame.groupby(by)[list(columns)].rank(pct=True)
+    need = math.ceil(len(columns) * minimum_fraction)
+    return ranks.fillna(0.5).mean(axis=1).where(ranks.notna().sum(axis=1) >= need)
+
+
 def _rank_metrics(rows: pd.DataFrame, ranker: str, policy: RankValidationPolicy) -> dict[str, object]:
     if rows.empty or not {"decision_time", "ranker", "score", "net_return"}.issubset(rows.columns):
         return {"status": "unavailable", "reason": "rank/return panel is incomplete"}
@@ -2593,6 +2608,7 @@ __all__ = [
     "select_challenger",
     "attach_fundamental_evidence",
     "champion_monitoring_registration",
+    "composite_percentile",
     "cutover_consumer_evidence",
     "decision_doc_entry",
     "fixed_terminal_holdout",

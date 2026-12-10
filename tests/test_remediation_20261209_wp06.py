@@ -287,3 +287,50 @@ def test_b11_3_the_source_enters_the_shadow_cache_key(tmp_path) -> None:
         _shadow_prices().assign(source=source).to_parquet(path)
         service._shadow_rows(root, service._read_table(path, service._PRICE_COLUMNS))
     assert len(_cached(root)) == 2
+
+
+# ---------------------------------------------------------------- T-C02a
+
+def _ranked_cohort(**columns) -> pd.DataFrame:
+    """Four stocks on one date; the columns of the first stock hold the values under test (its rank is read back)."""
+
+    return pd.DataFrame({"known_at": "2024-01-02T23:59:59Z", "id": list("XYZW"), **columns})
+
+
+_TOP, _LOW = [4.0, 3.0, 2.0, 1.0], [1.0, 2.0, 3.0, 4.0]  # X is first (percentile 1.0) or last (0.25) of four
+
+
+def test_c02_1_missing_components_are_neutral_and_a_coverage_floor_withholds() -> None:
+    names = list("abcdef")
+    frame = _ranked_cohort(a=_TOP, b=_TOP, c=_LOW, d=_LOW, e=_LOW, f=_LOW)
+    assert rv.composite_percentile(frame, names, "known_at").iloc[0] == pytest.approx(0.5, abs=1e-12)
+    sparse = frame.copy()
+    sparse.loc[0, ["c", "d", "e", "f"]] = np.nan  # two of six components present: 2 < 4
+    assert np.isnan(rv.composite_percentile(sparse, names, "known_at").iloc[0])
+
+
+def test_c02_2_a_sparse_row_is_pulled_to_the_centre() -> None:
+    names = list("abcdef")
+    frame = _ranked_cohort(a=_TOP, b=_TOP, c=_LOW, d=_LOW, e=_LOW, f=_LOW)
+    frame.loc[0, ["e", "f"]] = np.nan
+    score = rv.composite_percentile(frame, names, "known_at").iloc[0]
+    assert score == pytest.approx((1 + 1 + 0.25 + 0.25 + 0.5 + 0.5) / 6, abs=1e-12)  # the mean of present ranks is 0.625
+
+
+@pytest.mark.parametrize(("k", "present", "scored"), [(6, 4, True), (6, 3, False), (5, 4, True), (5, 3, False), (3, 2, True), (3, 1, False)])
+def test_c02_3_the_floor_is_two_thirds_of_the_components_rounded_up(k, present, scored) -> None:
+    names = [f"c{i}" for i in range(k)]
+    frame = _ranked_cohort(**{name: _TOP for name in names})
+    frame.loc[0, names[present:]] = np.nan
+    assert bool(np.isfinite(rv.composite_percentile(frame, names, "known_at").iloc[0])) is scored
+
+
+def test_c02_4_a_row_permutation_changes_no_value() -> None:
+    names = list("abcdef")
+    rng = np.random.default_rng(3)
+    frame = pd.DataFrame(rng.normal(size=(12, 6)), columns=names).mask(rng.random((12, 6)) < 0.25)
+    frame["known_at"] = ["t0", "t1", "t2"] * 4
+    base = rv.composite_percentile(frame, names, "known_at")
+    order = rng.permutation(len(frame))
+    shuffled = rv.composite_percentile(frame.iloc[order], names, "known_at")
+    pd.testing.assert_series_equal(shuffled.sort_index(), base.sort_index())

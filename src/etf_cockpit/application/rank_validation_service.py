@@ -21,6 +21,7 @@ from __future__ import annotations
 import functools
 import hashlib
 import json
+import math
 import os
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -39,6 +40,7 @@ from etf_cockpit.analysis.decision.rank_validation import (
     ReplayInputs,
     active_members,
     attach_fundamental_evidence,
+    composite_percentile,
     forward_comparator_frame,
     load_rank_validation_policy,
     membership_flag_true,
@@ -524,8 +526,15 @@ def build_rank_validation_report(
             for name in shadow_components:
                 if name not in shadow_evidence:
                     shadow_evidence[name] = float("nan")
-            # quality_v2: mean of the cross-sectional percentile ranks of the components available for that row
-            shadow_evidence["quality_v2"] = shadow_evidence.groupby("known_at")[shadow_components].rank(pct=True).mean(axis=1)
+            # quality_v2: mean cross-sectional percentile of the components; a missing one is neutral (0.5) and a
+            # row with fewer than two thirds of them is withheld (RET-03)
+            shadow_evidence["quality_v2"] = composite_percentile(shadow_evidence, shadow_components, "known_at")
+            scored = int(shadow_evidence["quality_v2"].notna().sum())
+            quality_v2_policy = {
+                "missing": "neutral_0.5", "components": len(shadow_components),
+                "minimum_components": math.ceil(len(shadow_components) * 2 / 3),
+                "rows_scored": scored, "rows_withheld": len(shadow_evidence) - scored,
+            }
             # one replay per challenger: a challenger available only late must not discard the cut-offs of the others
             per_challenger = {
                 name: replay_section(
@@ -544,6 +553,7 @@ def build_rank_validation_report(
                 "holdout_decision_times": first["holdout_decision_times"],
                 "unavailable_challengers": [name for name in _SHADOW_COMPONENTS if name not in shadow_components],
                 "valuation_basis": dict(_SHADOW_VALUATION_BASIS),
+                "quality_v2_policy": quality_v2_policy,
                 "promotion_applied": False, "rank_authority": False, "execution_allowed": False,
             }
         for label, policy, run_evidence in runs:
