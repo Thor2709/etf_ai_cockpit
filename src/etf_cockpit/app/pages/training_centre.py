@@ -125,7 +125,7 @@ def _validation_panel(
         detail = [
             f"Folds: {len(report.folds)} · trials retained: {len(report.trials)} · selected: {report.selected_trial_id}",
             f"final_test_used_for_selection={str(report.final_test_used_for_selection).lower()} · promotion_eligible={str(report.promotion_eligible).lower()}",
-            f"Uncertainty: {report.uncertainty.get('status')} · CI {report.uncertainty.get('lower_5')} to {report.uncertainty.get('upper_95')}",
+            f"Uncertainty: {report.uncertainty.get('status')} · one-sided 95 % lower bound {report.uncertainty.get('lower_5')}; mean {report.uncertainty.get('mean')}",
             f"Regimes: {', '.join(report.regime_results) or 'unavailable'} · subgroups: {', '.join(report.subgroup_results) or 'unavailable'}",
             f"protocol={report.protocol_version} · fingerprint={report.to_dict()['report_fingerprint'][:12]}",
         ]

@@ -20,13 +20,20 @@ from typing import Mapping, Sequence
 
 import numpy as np
 
+from etf_cockpit.validation.inference import circular_block_index, mean_inference
 
-VALIDATION_PROTOCOL_VERSION = "validation-protocol.v1"
+
+VALIDATION_PROTOCOL_VERSION = "validation-protocol.v2"
 
 
 @dataclass(frozen=True)
 class ValidationSpec:
-    """Immutable temporal split definition."""
+    """Immutable temporal split definition.
+
+    ``bootstrap_repetitions``, ``block_size`` and ``seed`` have no effect on the inference of a mean
+    since ``validation-protocol.v2`` (``validation.inference.mean_inference``); they stay as fields so
+    that stored fingerprints stay valid.
+    """
 
     n_splits: int = 5
     test_size: int = 20
@@ -358,7 +365,7 @@ def _evaluate_trials(
     if baseline_validation is None:
         uncertainty = {"status": "unavailable", "reason": "baseline_trial_missing", "observations": 0}
     else:
-        uncertainty = _paired_block_bootstrap(
+        uncertainty = _paired_mean_inference(
             selected_validation - baseline_validation[validation_indices],
             definition,
             paired_with=baseline_trial_id,
@@ -407,7 +414,7 @@ def _evaluate_trials(
         for trial_id, values in family_arrays.items():
             if trial_id == baseline_trial_id or trial_id == f"prior:{baseline_trial_id}":
                 continue
-            paired = _paired_block_bootstrap(
+            paired = _paired_mean_inference(
                 values[validation_indices] - baseline_validation[validation_indices],
                 definition,
                 paired_with=baseline_trial_id,
@@ -550,6 +557,26 @@ def _group_labels(labels: Sequence[str] | None, groups: Sequence[Sequence[int]])
     return [str(labels[group[0]]) for group in groups]
 
 
+def _paired_mean_inference(values: np.ndarray, spec: ValidationSpec, *, paired_with: str) -> dict[str, object]:
+    """One-sided 95 % bound and p-value of the mean of paired differences.
+
+    Every ``spec.horizon``-th label is used (non-overlapping), with the AR(1)-adjusted Student t of
+    ``validation.inference``; fewer than 9 labels give no inference.
+    """
+    result = mean_inference(values, stride=spec.horizon)
+    if result.status != "available":
+        return {"status": "unavailable", "reason": result.reason, "observations": len(values),
+                "independent_observations": result.observations}
+    return {
+        "status": "available", "observations": len(values), "independent_observations": result.observations,
+        "paired_with": paired_with, "mean": result.mean, "standard_error": result.standard_error,
+        "degrees_of_freedom": result.degrees_of_freedom, "variance_factor": result.variance_factor,
+        "lower_5": result.lower(0.95), "upper_95": result.upper(0.95), "p_value": result.p_value(),
+        "confidence_level": 0.95, "sidedness": "one_sided",
+        "method": "AR(1)-adjusted Student t on non-overlapping labels",
+    }
+
+
 def _paired_block_bootstrap(values: np.ndarray, spec: ValidationSpec, *, paired_with: str) -> dict[str, object]:
     """Circular-block paired mean interval and centered-null one-sided bootstrap test.
 
@@ -590,7 +617,7 @@ def _bootstrap_indices(n: int, block: int, seed: int, repetitions: int) -> np.nd
     rows = np.empty((repetitions, n), dtype=np.int64)
     for repetition in range(repetitions):
         starts = rng.integers(0, n, size=math.ceil(n / block))
-        rows[repetition] = ((starts[:, None] + np.arange(block)) % n).ravel()[:n]
+        rows[repetition] = circular_block_index(starts, n, block)
     rows.flags.writeable = False
     return rows
 

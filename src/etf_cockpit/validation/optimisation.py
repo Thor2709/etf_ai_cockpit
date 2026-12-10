@@ -25,7 +25,7 @@ from typing import Literal
 
 from etf_cockpit.data.local_storage import TransactionalStore
 from etf_cockpit.models.model_promotion import PRETRAINING_CUTOFFS
-from etf_cockpit.validation.protocol import ValidationSpec, build_walk_forward_splits
+from etf_cockpit.validation.protocol import VALIDATION_PROTOCOL_VERSION, ValidationSpec, build_walk_forward_splits
 from etf_cockpit.validation.tuning_registry import TuningDefaults, TuningRegistry, registry_fingerprint
 
 
@@ -719,8 +719,8 @@ def run_walk_forward_tuning(
     never passed to the search.  Every completed or pruned trial is then scored
     per date (after the change penalty) and judged by one registered
     ``validation.protocol`` evaluation: the fold-selected trial is proposed only
-    if it is promotion-eligible there and passes the OD-4 gate (bootstrap
-    lower_5 above the margin, DSR, PBO, Benjamini-Yekutieli q, a positive final
+    if it is promotion-eligible there and passes the OD-4 gate (one-sided 95 %
+    lower bound above the margin, DSR, PBO, Benjamini-Yekutieli q, a positive final
     test margin and the useful edge in net return vs VWCE per year); otherwise
     the decision is ``keep_current``.  The final test is consumed once; an
     identical resume reuses the stored judgement.  Missing or unverifiable
@@ -885,7 +885,7 @@ def run_walk_forward_tuning(
         return decide("keep_current", "candidate_equals_current")
 
     judgement_key = f"{search_run_id}:" + hashlib.sha256(
-        json.dumps([bound_identity, summary.search_fingerprint], sort_keys=True, default=str).encode("utf-8")
+        json.dumps([bound_identity, summary.search_fingerprint, VALIDATION_PROTOCOL_VERSION], sort_keys=True, default=str).encode("utf-8")
     ).hexdigest()[:24]
     with TransactionalStore(root) as store:
         stored = store.get(_ENTITY_JUDGEMENT, judgement_key)
@@ -948,11 +948,11 @@ def run_walk_forward_tuning(
         identity=[objective_identity if identity_verified else search_run_id, bound_identity["dates_sha256"], base_inputs["registry_fingerprint"]],
         parameters={trial_id: dict(item) for trial_id, item in family.items()},
     )
-    bootstrap = report.uncertainty
-    final = {row.trial_id: row.final_test_score for row in report.trials}
+    inference = report.uncertainty
+    final ={row.trial_id: row.final_test_score for row in report.trials}
     final_margin = None if final.get(selected) is None or final.get("baseline") is None else final[selected] - final["baseline"]
     edge_units = getattr(evaluate, "edge_units", None)
-    mean_margin = bootstrap.get("mean")
+    mean_margin = inference.get("mean")
     annual_edge = (
         float(mean_margin) * float(spec.periods_per_year) / split.horizon
         if isinstance(mean_margin, (int, float)) and spec.periods_per_year else None
@@ -960,7 +960,7 @@ def run_walk_forward_tuning(
     margins = [cand - cur for cand, cur in zip(fold_means[selected], fold_means["baseline"])]
     checks = {
         "promotion_eligible": report.promotion_eligible,
-        "bootstrap_lower_5_above_margin": float(bootstrap.get("lower_5", -math.inf)) > guards.min_improvement,
+        "lower_bound_above_margin": float(inference.get("lower_5", -math.inf)) > guards.min_improvement,
         "deflated_sharpe": report.deflated_sharpe is not None and report.deflated_sharpe >= _GATE_MIN_DEFLATED_SHARPE,
         "probability_of_backtest_overfitting": (
             report.probability_of_backtest_overfitting is not None and report.probability_of_backtest_overfitting <= _GATE_MAX_PBO
@@ -971,12 +971,15 @@ def run_walk_forward_tuning(
         "useful_edge": edge_units == _USEFUL_EDGE_UNITS and annual_edge is not None and annual_edge >= _USEFUL_EDGE_PER_YEAR,
     }
     oos = {
-        "method": "validation.protocol registered evaluation: DSR, PBO, Benjamini-Yekutieli q, paired block bootstrap",
+        "method": "validation.protocol registered evaluation: DSR, PBO, Benjamini-Yekutieli q, AR(1)-adjusted Student t on non-overlapping labels",
         "family_trials": len(scores),
         "selected_trial_id": selected,
-        "evaluation_id": bootstrap.get("evaluation_id"),
+        "evaluation_id": inference.get("evaluation_id"),
         "holdout_status": report.holdout_status,
-        "bootstrap": {key: bootstrap.get(key) for key in ("mean", "lower_5", "upper_95", "p_value", "block_size", "repetitions")},
+        "paired_inference": {
+            key: inference.get(key)
+            for key in ("mean", "lower_5", "upper_95", "p_value", "independent_observations", "degrees_of_freedom")
+        },
         "deflated_sharpe": report.deflated_sharpe,
         "probability_of_backtest_overfitting": report.probability_of_backtest_overfitting,
         "false_discovery_rate": report.false_discovery_rate,
