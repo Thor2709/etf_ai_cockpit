@@ -257,7 +257,8 @@ def test_mixed_currency_roic_growth_and_ev_are_unavailable_and_minority_is_requi
 
     unreported = [replace(period, values={key: value for key, value in period.values.items() if key != "minority_interest"}) for period in changed]
     assert _evidence(periods=unreported).metrics["ev"].value == pytest.approx(730.0)  # the residual 30 holds the claim (X-06)
-    explicit_zero = [replace(period, values={**period.values, "minority_interest": 0.0}) for period in unreported]
+    # an explicit zero minority interest: the residual claim of the balance is zero too (A-01 fixture rule)
+    explicit_zero = [replace(period, values={**period.values, "minority_interest": 0.0, "total_assets": period.values["total_assets"] - 30.0}) for period in unreported]
     assert _evidence(periods=explicit_zero).metrics["ev"].available
 
 
@@ -313,8 +314,9 @@ def test_disabled_delisted_stock_keeps_historical_fundamentals_and_peer_contribu
     monkeypatch.setattr(su, "load_user_peers", lambda _root: {"T": ["OLD"]})
     decision = datetime(2026, 3, 1, tzinfo=UTC)
     prices = pd.DataFrame(
-        {"etf_id": ["OLD", "T"], "date": pd.to_datetime(["2026-02-27", "2026-02-27"]), "close": [50.0, 50.0], "currency": ["EUR", "EUR"], "dividends": [0.0, 0.0],
-         "stock_splits": [0.0, 0.0], "actions_evidenced": [True, True]}
+        # a bar on the filing's period end: every action since the filed share count is evidenced (A-03)
+        {"etf_id": ["OLD", "T", "OLD", "T"], "date": pd.to_datetime(["2025-12-31", "2025-12-31", "2026-02-27", "2026-02-27"]), "close": [50.0] * 4,
+         "currency": ["EUR"] * 4, "dividends": [0.0] * 4, "stock_splits": [0.0] * 4, "actions_evidenced": [True] * 4}
     )
     evidence = su.build_universe_evidence(records, prices, decision, config=CONFIG)
     assert evidence.evidence["OLD"].metrics["revenue_cagr"].available

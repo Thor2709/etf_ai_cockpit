@@ -38,13 +38,15 @@ def _cbuk_evidence(root):
     config = store.load_stock_config()
     fx = store.read_fx(root)
     prices = pd.DataFrame({
-        "date": pd.to_datetime(["2025-09-30"]), "close": [50.0], "currency": ["GBP"],
-        "stock_splits": [0.0], "actions_evidenced": [True],
+        # the first stored bar is not later than the filing's period end: every action since then is evidenced (A-03)
+        "date": pd.to_datetime(["2024-12-30", "2025-09-30"]), "close": [50.0, 50.0], "currency": ["GBP", "GBP"],
+        "stock_splits": [0.0, 0.0], "actions_evidenced": [True, True],
     })
     market = market_inputs(prices, None, "EUR", DECISION, fx, config)
     period = sm.Period(
         date(2024, 12, 31), "FY", datetime(2025, 3, 1, tzinfo=timezone.utc),
-        "EUR", "esef", {"shares_outstanding": 10.0, "net_income_parent": 100.0},
+        "EUR", "esef", {"shares_outstanding": 10.0, "net_income_parent": 100.0, "preferred_equity": 0.0, "equity_parent": 400.0,
+                        "minority_interest": 0.0, "total_liabilities": 600.0, "total_assets": 1000.0},
         field_sources={"shares_outstanding": "esef_reported"},
     )
     return market, build_stock_evidence("CBUK", [period], DECISION, market, None, config)

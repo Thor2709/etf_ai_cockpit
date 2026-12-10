@@ -65,6 +65,7 @@ def _period(year: int, *, currency: str = "EUR", scale: float = 1.0, **overrides
         "lease_liabilities": 50.0 * scale,
         "cash_sti": 150.0 * scale,
         "total_assets": 2000.0 * scale,
+        "total_liabilities": 1100.0 * scale,  # assets - liabilities - parent equity = minority interest = 0 (A-01 fixture rule)
         "shares_outstanding": 10.0,
     }
     values.update(overrides)
@@ -390,7 +391,7 @@ def test_b105_negative_opening_invested_capital_is_not_scored() -> None:
     assert sm.roic(10.0, 50.0, 100.0).value == pytest.approx(0.1)
     assert sm.roic(10.0, None, 100.0).value == pytest.approx(0.1)
     # through the evidence: opening capital = equity + debt + leases - cash = 50 + 30 + 5 - 150 < 0
-    periods = [_period(2024, equity_parent=50.0, ib_debt=30.0, lease_liabilities=5.0, cash_sti=150.0), _period(2025)]
+    periods = [_period(2024, equity_parent=50.0, total_liabilities=1950.0, ib_debt=30.0, lease_liabilities=5.0, cash_sti=150.0), _period(2025)]
     roic = _evidence(periods).metrics["roic"]
     assert roic.status == sm.NOT_MEANINGFUL and roic.value is None
 
@@ -666,8 +667,9 @@ def test_fix7_quarter_conflict_resolution_does_not_depend_on_the_monetary_scale(
 
 def test_fix2_provider_market_cap_reaches_the_check_and_identity_blocks_roe_and_pb() -> None:
     prices = pd.DataFrame({
-        "date": pd.to_datetime(["2026-10-08"]), "close": [50.0], "currency": ["USD"],
-        "stock_splits": [0.0], "actions_evidenced": [True],
+        # a bar on the latest filing's period end: every action since the filed share count is evidenced (A-03)
+        "date": pd.to_datetime(["2025-12-31", "2026-10-08"]), "close": [50.0, 50.0], "currency": ["USD", "USD"],
+        "stock_splits": [0.0, 0.0], "actions_evidenced": [True, True],
     })
     fx = pd.DataFrame({"pair": ["USDEUR"], "date": ["2026-10-08"], "rate": [0.5], "known_at": [datetime(2026, 10, 8, 20, tzinfo=UTC)]})
     snapshot = {"quote_currency": "USD", "market_cap_provider": 100000.0, "known_at": datetime(2026, 10, 9, tzinfo=UTC)}

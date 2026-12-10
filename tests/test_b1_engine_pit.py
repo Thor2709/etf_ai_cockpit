@@ -63,7 +63,9 @@ def _pit_run(monkeypatch, *, missing: str | None = None):
     for index, instrument in enumerate(stocks):
         annual = []
         for year in (2021, 2022, 2023, 2024):
-            period = _period(year, minority_interest=0.0, stock_based_compensation=10.0, total_assets=2000.0)
+            # assets - liabilities - parent equity = minority interest = 0 (A-01 fixture rule)
+            period = _period(year, minority_interest=0.0, stock_based_compensation=10.0, total_assets=2000.0,
+                             total_liabilities=2000.0 - (900.0 + 100.0 * (year - 2022)))
             # Solvency is debt/equity only; absent D&A must not require a peer-scored leverage ratio.
             values = {key: value * 100 for key, value in period.values.items() if key not in {"shares_outstanding", "da"}}
             if index:

@@ -2,53 +2,64 @@
 
 from __future__ import annotations
 
+import copy
+import json
 import random
+from dataclasses import replace
 from datetime import date, datetime, timezone
 
 import pandas as pd
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from etf_cockpit.analysis import stock_metrics as sm
 from etf_cockpit.analysis import stock_universe as su
-from etf_cockpit.analysis.stock_evidence import MarketInputs, _Builder, build_stock_evidence
+from etf_cockpit.analysis import stock_evidence as se
+from etf_cockpit.analysis.stock_evidence import (
+    MarketInputs,
+    _Builder,
+    build_stock_evidence,
+)
+from etf_cockpit.data import stock_fundamentals as store
+from etf_cockpit.data import stock_sources as src
 from etf_cockpit.data.stock_fundamentals import load_stock_config
+from tests.test_stock_evidence import _evidence, _market
+from tests.test_stock_evidence import _period as _fixture_period
+from tests.test_stock_sources import _companyfacts, _fact, _frame as _yf_frame, _ticker
 
 UTC = timezone.utc
 DECISION = datetime(2026, 10, 9, 12, 0, tzinfo=UTC)
 CONFIG = load_stock_config()
+ZERO_CLAIMS = {"total_assets": 1000.0, "total_liabilities": 600.0, "equity_parent": 400.0, "minority_interest": 0.0}
 
 
-def _period(year: int, *, known: str | None = None, currency: str = "EUR", **overrides: float) -> sm.Period:
-    values = {
-        "revenue": 1000.0 * (1.1 ** (year - 2022)),
-        "gross_profit": 400.0,
-        "ebit": 200.0,
-        "da": 60.0,
-        "pretax_income": 180.0,
-        "income_tax": 45.0,
-        "net_income_parent": 100.0 * (1.1 ** (year - 2022)),
-        "cfo": 220.0,
-        "capex": 70.0,
-        "dividends_paid": 30.0,
-        "equity_parent": 900.0 + 100.0 * (year - 2022),
-        "minority_interest": 30.0,
-        "preferred_equity": 0.0,
-        "ib_debt": 300.0,
-        "lease_liabilities": 50.0,
-        "cash_sti": 150.0,
-        "shares_outstanding": 10.0,
-    }
-    values.update(overrides)
-    known_at = datetime.fromisoformat(known or f"{year + 1}-02-15").replace(tzinfo=UTC)
-    return sm.Period(date(year, 12, 31), "FY", known_at, currency, "sec_edgar", values, field_sources={"shares_outstanding": "sec_dei"})
+def _period(year: int, **overrides) -> sm.Period:
+    """The shared fixture; an override of None leaves the tag out (a tag that the balance does not report)."""
 
-
-def _market(price: float = 50.0, currency: str = "EUR", **extra: object) -> MarketInputs:
-    return MarketInputs(price=price, price_currency=currency, price_date=date(2026, 10, 8), **extra)  # type: ignore[arg-type]
+    period = _fixture_period(year, **overrides)
+    return replace(period, values={name: value for name, value in period.values.items() if value is not None})
 
 
 def _builder(periods, market) -> _Builder:
     return _Builder("T", periods, DECISION, market, None, CONFIG, None, None)
+
+
+def _metrics(periods, price: float = 100.0, **market):
+    return _evidence(periods, _market(price, **market)).metrics
+
+
+def _fy(**overrides):
+    return [_period(2025, **overrides)]
+
+
+def _window(period: sm.Period, currency: str = "EUR") -> sm.Window:
+    return sm.Window("FY", period.period_end, (period,), currency, period.known_at)
+
+
+def _quarter(end: str, known: str, **overrides) -> sm.Period:
+    return replace(_period(2025, **overrides), period_end=date.fromisoformat(end), period_type="Q",
+                   known_at=datetime.fromisoformat(known).replace(tzinfo=UTC))
 
 
 # ----- A-03: split-consistent share basis in history P/E; split evidence starts at the first stored bar ---------------
@@ -118,3 +129,325 @@ def test_a03_5_history_pe_is_constant_for_any_sequence_of_evidenced_splits() -> 
             readings.append(builder._pe_at(when, 100.0 / cumulative))
         assert all(value is not None for value in readings)
         assert readings == pytest.approx([readings[0]] * len(readings), rel=1e-12)
+
+
+# ----- A-01: one ordinary-share claim -----------------------------------------------------------------------------------
+
+def test_a01_1_preferred_dividends_are_deducted_and_pe_times_yield_is_one() -> None:
+    metrics = _metrics(_fy(net_income_parent=100.0, preferred_dividends=40.0, preferred_equity=400.0))
+    assert metrics["pe"].value == pytest.approx(1000.0 / 60.0, rel=1e-12, abs=1e-12)
+    assert metrics["earnings_yield"].value == pytest.approx(0.06, rel=1e-12, abs=1e-12)
+    assert metrics["pe"].value * metrics["earnings_yield"].value == pytest.approx(1.0, rel=1e-12)
+
+
+def test_a01_2_unknown_preferred_claim_makes_pe_yield_pb_and_ev_unavailable() -> None:
+    metrics = _metrics(_fy(net_income_parent=100.0, preferred_equity=None, **ZERO_CLAIMS))
+    for key in ("pe", "earnings_yield"):
+        assert metrics[key].value is None and str(metrics[key].reason).startswith("preferred_claim_unverified")
+    for key in ("pb", "ev"):
+        assert metrics[key].value is None and str(metrics[key].reason).startswith("missing_preferred_equity")
+
+
+def test_a01_3_a_reported_zero_preferred_claim_with_a_zero_residual_keeps_parent_income() -> None:
+    metrics = _metrics(_fy(net_income_parent=100.0, preferred_equity=0.0, **ZERO_CLAIMS))
+    assert metrics["pe"].value == pytest.approx(10.0, rel=1e-12)
+    assert metrics["earnings_yield"].value == pytest.approx(0.10, rel=1e-12)
+
+
+def test_a01_4_preferred_dividends_of_a_redeemed_claim_are_still_deducted() -> None:
+    metrics = _metrics(_fy(net_income_parent=100.0, preferred_equity=0.0, preferred_dividends=40.0, **ZERO_CLAIMS))
+    assert metrics["pe"].value == pytest.approx(1000.0 / 60.0, rel=1e-12)
+
+
+def test_a01_5_price_to_book_removes_the_preferred_claim_from_equity() -> None:
+    metrics = _metrics(_fy(equity_parent=500.0, preferred_equity=100.0), price=60.0)
+    assert metrics["pb"].value == pytest.approx(1.5, rel=1e-12)
+
+
+def test_a01_6_history_pe_uses_the_same_ordinary_earnings_as_the_current_pe() -> None:
+    periods = [_period(year, net_income_parent=100.0, preferred_dividends=20.0) for year in (2022, 2023, 2024, 2025)]
+    month_ends = [date(2024, 3, 31), date(2024, 4, 30), date(2024, 5, 31), date(2024, 6, 30), date(2024, 7, 31), date(2024, 8, 31),
+                  date(2024, 9, 30), date(2024, 10, 31), date(2024, 11, 30), date(2024, 12, 31), date(2025, 1, 31), date(2025, 2, 28)]
+    series = tuple((day, 100.0) for day in month_ends)
+    builder = _builder(periods, _market(100.0, price_series=series))
+    assert [builder._pe_at(day, close) for day, close in series] == pytest.approx([12.5] * 12, rel=1e-12)
+    metrics = _metrics(periods, price_series=series)
+    assert metrics["pe"].value == pytest.approx(12.5, rel=1e-12)
+    assert metrics["pe_percentile"].value == pytest.approx(1.0)
+
+
+def test_a01_7_income_to_common_needs_no_balance_totals() -> None:
+    metrics = _metrics(_fy(net_income_parent=60.0, net_income_common=60.0, preferred_equity=None, total_assets=None, total_liabilities=None))
+    assert metrics["pe"].value == pytest.approx(1000.0 / 60.0, rel=1e-12)
+    assert "preferred_claim_unverified" not in str(metrics["pe"].reason)
+
+
+def _ttm(third: dict, fourth: dict | None = None, first: dict | None = None) -> list[sm.Period]:
+    base = {"net_income_parent": 25.0, "minority_interest": 0.0}
+    return [
+        _quarter("2025-03-31", "2025-05-01", **{**base, "preferred_dividends": 5.0, **(first or {})}),
+        _quarter("2025-06-30", "2025-08-01", **{**base, "preferred_dividends": 5.0}),
+        _quarter("2025-09-30", "2025-11-01", **{**base, **third}),
+        _quarter("2025-12-31", "2026-02-15", **{**base, **(fourth if fourth is not None else {"preferred_equity": 0.0, **ZERO_CLAIMS})}),
+    ]
+
+
+def test_a01_8_a_ttm_window_mixes_evidence_per_period() -> None:
+    metrics = _metrics(_ttm({"preferred_equity": 0.0, **ZERO_CLAIMS}))
+    assert metrics["pe"].value == pytest.approx(1000.0 / 90.0, rel=1e-12)  # 100 - (5 + 5)
+
+
+def test_a01_9_one_period_without_evidence_makes_the_ttm_pe_unavailable_and_names_it() -> None:
+    metrics = _metrics(_ttm({"preferred_equity": None}))
+    reason = str(metrics["pe"].reason)
+    assert metrics["pe"].value is None and reason.startswith("preferred_claim_unverified") and "2025-09-30" in reason
+
+
+@settings(max_examples=40, deadline=None)
+@given(income=st.floats(min_value=1.0, max_value=1e9), share=st.floats(min_value=0.0, max_value=0.999), cap=st.floats(min_value=1.0, max_value=1e12))
+def test_a01_11_pe_and_earnings_yield_are_reciprocal(income: float, share: float, cap: float) -> None:
+    metrics = _metrics(_fy(net_income_parent=income, preferred_dividends=income * share), price=cap / 10.0)
+    pe, ey = metrics["pe"].value, metrics["earnings_yield"].value
+    assert pe * ey == pytest.approx(1.0, rel=1e-12)
+    assert pe >= cap / income * (1 - 1e-12)
+
+
+# ----- A-16: claim evidence, enterprise value, data layer -----------------------------------------------------------------
+
+def test_a16_1_income_to_common_wins_and_nothing_is_deducted_twice() -> None:
+    period = _period(2025, net_income_parent=100.0, net_income_common=88.0, preferred_dividends=5.0)
+    assert se._ordinary_income(_window(period))[0] == pytest.approx(88.0)
+    metrics = _metrics([period])
+    assert metrics["pe"].value == pytest.approx(11.3636364, abs=5e-8)
+    assert metrics["earnings_yield"].value == pytest.approx(0.088, rel=1e-12)
+
+
+def test_a16_2_reported_preferred_dividends_give_the_ordinary_income() -> None:
+    period = _period(2025, net_income_parent=100.0, preferred_dividends=40.0)
+    assert se._ordinary_income(_window(period))[0] == pytest.approx(60.0)
+    assert _metrics([period])["pe"].value == pytest.approx(16.6666667, abs=5e-8)
+
+
+def test_a16_3_a_proven_zero_claim_keeps_parent_income() -> None:
+    period = _period(2025, net_income_parent=100.0, preferred_equity=0.0, **ZERO_CLAIMS)
+    assert se._ordinary_income(_window(period))[0] == pytest.approx(100.0)
+    assert _metrics([period])["pe"].value == pytest.approx(10.0, rel=1e-12)
+
+
+def test_a16_4_temporary_equity_blocks_the_zero_claim_proof_unless_it_is_the_minority() -> None:
+    def ordinary(minority):
+        return se._ordinary_income(_window(_period(2025, net_income_parent=100.0, preferred_equity=0.0, total_assets=1000.0,
+                                               total_liabilities=550.0, equity_parent=400.0, minority_interest=minority)))
+
+    unknown = ordinary(None)
+    assert unknown[0] is None and str(unknown[1]).startswith("preferred_claim_unverified")
+    assert ordinary(50.0)[0] == pytest.approx(100.0)
+    assert ordinary(30.0)[0] is None
+
+
+def test_a16_5_the_zero_claim_proof_needs_the_balance_totals_but_price_to_book_does_not() -> None:
+    period = _period(2025, net_income_parent=100.0, preferred_equity=0.0, total_assets=1000.0, total_liabilities=None, equity_parent=400.0, minority_interest=0.0)
+    metrics = _metrics([period])
+    assert metrics["pe"].value is None and str(metrics["pe"].reason).startswith("preferred_claim_unverified")
+    assert metrics["pb"].value == pytest.approx(2.5, rel=1e-12)
+
+
+def test_a16_6_a_ttm_window_mixes_income_to_common_dividends_and_the_balance_proof() -> None:
+    base = {"minority_interest": 0.0}
+    periods = [
+        _quarter("2025-03-31", "2025-05-01", net_income_parent=21.0, net_income_common=20.0, **base),
+        _quarter("2025-06-30", "2025-08-01", net_income_parent=23.0, net_income_common=22.0, **base),
+        _quarter("2025-09-30", "2025-11-01", net_income_parent=25.0, preferred_dividends=3.0, **base),
+        _quarter("2025-12-31", "2026-02-15", net_income_parent=30.0, preferred_equity=0.0, **{**ZERO_CLAIMS}),
+    ]
+    assert _metrics(periods)["pe"].value == pytest.approx(10.6382979, abs=5e-8)
+
+
+def test_a16_7_a_figure_in_another_currency_is_not_evidence() -> None:
+    period = _period(2025, currency="USD", net_income_parent=100.0, net_income_common=88.0, preferred_dividends=5.0, __currency_net_income_common="EUR")
+    assert se._ordinary_income(_window(period, "USD"))[0] == pytest.approx(95.0)
+
+
+def _ev_period(**overrides):
+    # The spec's totals (assets 2000, liabilities 1400) put the 40 of temporary equity at 2 % of assets, above the 1 % tolerance of the
+    # existing balance identity, which blocks net debt until T-J08b adds the temporary-equity leg. Assets 5000 and liabilities 4300 keep the
+    # claims at 100 and the net debt at 200 (EV 1300) with the leg below the tolerance.
+    values = {"total_assets": 5000.0, "total_liabilities": 4300.0, "equity_parent": 600.0, "minority_interest": 60.0, "preferred_equity": 0.0}
+    values.update(overrides)
+    return [_period(2025, **values)]
+
+
+def test_a16_8_enterprise_value_adds_temporary_equity_through_the_residual() -> None:
+    ev = _metrics(_ev_period())["ev"]
+    assert ev.value == pytest.approx(1300.0)  # 1000 + net debt 200 + claims 100
+    assert "claims outside parent equity" in ev.formula
+
+
+def test_a16_9_enterprise_value_does_not_need_the_minority_tag() -> None:
+    assert _metrics(_ev_period(minority_interest=None))["ev"].value == pytest.approx(1300.0)
+    assert _metrics(_ev_period(minority_interest=None, total_assets=4900.0))["ev"].value == pytest.approx(1200.0)
+
+
+def test_a16_10_inconsistent_totals_make_enterprise_value_unavailable() -> None:
+    for overrides in ({"minority_interest": 150.0}, {"minority_interest": None, "total_assets": 4850.0}):
+        ev = _metrics(_ev_period(**overrides))["ev"]
+        assert ev.value is None and str(ev.reason).startswith("claims_identity_inconsistent")
+
+
+def test_a16_11_missing_totals_and_mixed_currencies_make_enterprise_value_unavailable() -> None:
+    ev = _metrics(_ev_period(total_liabilities=None))["ev"]
+    assert ev.value is None and str(ev.reason).startswith("missing_balance_totals") and "total_liabilities" in ev.reason
+    older = [_period(year, **ZERO_CLAIMS) for year in (2022, 2023, 2024)]
+    ev = _metrics(older + _ev_period(total_liabilities=None))["ev"]
+    assert ev.value is None and str(ev.reason).startswith("missing_balance_totals")  # no older balance is used
+    ev = _metrics(_ev_period(__currency_minority_interest="USD"))["ev"]
+    assert ev.value is None and str(ev.reason).startswith("currency_mismatch")
+
+
+def test_a16_12_the_claims_tolerance_is_a_millionth_of_total_assets() -> None:
+    def claims(**overrides):
+        return se._claims_outside_parent_equity(_period(2025, **overrides))[0]
+
+    base = {"total_assets": 1e9, "total_liabilities": 6e8, "minority_interest": None}
+    assert claims(**base, equity_parent=4e8 - 500) == 0.0
+    assert claims(**base, equity_parent=4e8 - 2000) == pytest.approx(2000.0)
+    mixed = _period(2025, total_assets=1e9, total_liabilities=6e8, equity_parent=3.5e8, minority_interest=5e7 + 12.5)
+    assert se._claims_outside_parent_equity(mixed)[0] == pytest.approx(5e7)
+    assert se._temporary_equity_is_zero(mixed) is True
+
+
+@settings(max_examples=40, deadline=None)
+@given(cap=st.floats(min_value=1.0, max_value=1e12), debt=st.floats(min_value=0.0, max_value=1e12), preferred=st.floats(min_value=0.0, max_value=1e12),
+       claims=st.floats(min_value=0.0, max_value=1e12), liabilities=st.floats(min_value=1.0, max_value=1e12), equity=st.floats(min_value=1.0, max_value=1e12))
+def test_a16_13_enterprise_value_holds_the_claims_between_liabilities_and_parent_equity(cap, debt, preferred, claims, liabilities, equity) -> None:
+    assets = liabilities + equity + claims
+    period = _period(2025, ib_debt=debt, lease_liabilities=0.0, cash_sti=0.0, preferred_equity=preferred, equity_parent=equity,
+                     total_liabilities=liabilities, total_assets=assets, minority_interest=None)
+    ev = _metrics([period], price=cap / 10.0)["ev"]
+    assert ev.value is not None
+    assert abs(ev.value - cap - debt - preferred - claims) <= 1e-6 * assets + 1e-12 * ev.value  # float noise of the sum itself
+
+
+def _sec(*, equity: float = 1000.0, instants: dict | None = None, flows: dict | None = None) -> dict:
+    payload = copy.deepcopy(_companyfacts())
+    gaap = payload["facts"]["us-gaap"]
+    gaap["StockholdersEquity"] = {"units": {"USD": [_fact(None, "2025-03-31", 500.0, "2025-05-01"), _fact(None, "2025-12-31", equity, "2026-02-10")]}}
+    for concept, (unit, value, filed) in (instants or {}).items():
+        gaap[concept] = {"units": {unit: [_fact(None, "2025-12-31", value, filed)]}}
+    for concept, facts in (flows or {}).items():
+        gaap[concept] = {"units": {"USD": [_fact(*fact) for fact in facts]}}
+    return payload
+
+
+def _rows(payload: dict, config: dict | None = None) -> dict:
+    rows = src.parse_edgar_companyfacts(payload, config or CONFIG, source_ref="test")
+    return {(row["period_end"], row["period_type"]): row for row in rows}
+
+
+def _fy_row(payload: dict, config: dict | None = None) -> dict:
+    return _rows(payload, config)[("2025-12-31", "FY")]
+
+
+def _state(row: dict, name: str) -> str | None:
+    return json.loads(row.get("value_status") or "{}").get(name)
+
+
+IDENTITY = {"CommonStockValue": ("USD", 10.0, "2026-02-10"), "AdditionalPaidInCapital": ("USD", 600.0, "2026-02-10"),
+            "RetainedEarningsAccumulatedDeficit": ("USD", 450.0, "2026-02-10"),
+            "AccumulatedOtherComprehensiveIncomeLossNetOfTax": ("USD", -20.0, "2026-02-10"), "TreasuryStockValue": ("USD", 40.0, "2026-02-10")}
+
+
+def test_a01_10_zero_issued_preferred_shares_derive_a_zero_claim() -> None:
+    row = _fy_row(_sec(instants={"PreferredStockSharesIssued": ("shares", 0.0, "2026-02-10")}))
+    assert row["preferred_equity"] == 0.0 and _state(row, "preferred_equity") == "derived"
+
+
+def test_a16_14_income_to_common_is_parsed_and_differenced() -> None:
+    flows = {
+        "NetIncomeLoss": [("2025-01-01", "2025-12-31", 100.0, "2026-02-10")],
+        "NetIncomeLossAvailableToCommonStockholdersBasic": [("2025-01-01", "2025-03-31", 15.0, "2025-05-01"),
+                                                           ("2025-01-01", "2025-06-30", 40.0, "2025-08-01"),
+                                                           ("2025-01-01", "2025-12-31", 88.0, "2026-02-10")],
+    }
+    rows = _rows(_sec(flows=flows))
+    assert rows[("2025-12-31", "FY")]["net_income_common"] == 88.0
+    q2 = rows[("2025-06-30", "Q")]
+    assert q2["net_income_common"] == 25.0 and _state(q2, "net_income_common") == "derived"
+
+
+def test_a16_15_the_first_preferred_dividend_concept_wins() -> None:
+    flows = {"PreferredStockDividendsAndOtherAdjustments": [("2025-01-01", "2025-12-31", 7.0, "2026-02-10")],
+             "PreferredStockDividendsIncomeStatementImpact": [("2025-01-01", "2025-12-31", 5.0, "2026-02-10")]}
+    assert _fy_row(_sec(flows=flows))["preferred_dividends"] == 7.0
+
+
+def test_a16_16_the_equity_identity_derives_a_zero_preferred_claim() -> None:
+    row = _fy_row(_sec(instants=IDENTITY))
+    assert row["preferred_equity"] == 0.0 and _state(row, "preferred_equity") == "derived"
+    assert "preferred_equity" not in _fy_row(_sec(equity=1050.0, instants=IDENTITY))
+
+
+def test_a16_17_the_identity_is_not_used_against_other_preferred_evidence() -> None:
+    issued = {**IDENTITY, "PreferredStockSharesOutstanding": ("shares", 1000.0, "2026-02-10")}
+    liquidation = {**IDENTITY, "PreferredStockLiquidationPreferenceValue": ("USD", 5_000_000.0, "2026-02-10")}
+    later = {name: (unit, value, "2026-03-15") for name, (unit, value, _) in IDENTITY.items()}
+    for instants in (issued, liquidation, later):
+        assert "preferred_equity" not in _fy_row(_sec(instants=instants))
+
+
+def test_a16_18_a_zero_carrying_value_with_issued_shares_is_conflicted() -> None:
+    row = _fy_row(_sec(instants={"PreferredStockValue": ("USD", 0.0, "2026-02-10"), "PreferredStockSharesIssued": ("shares", 5000.0, "2026-02-10")}))
+    assert "preferred_equity" not in row and _state(row, "preferred_equity") == "conflicted"
+    for shares in ({"PreferredStockSharesIssued": ("shares", 0.0, "2026-02-10")}, {}):
+        row = _fy_row(_sec(instants={"PreferredStockValue": ("USD", 0.0, "2026-02-10"), **shares}))
+        assert row["preferred_equity"] == 0.0 and _state(row, "preferred_equity") != "derived"
+
+
+def test_a16_19_the_parse_without_line_items_derives_nothing() -> None:
+    payload = _sec(instants=IDENTITY, flows={"NetIncomeLossAvailableToCommonStockholdersBasic": [("2025-01-01", "2025-12-31", 88.0, "2026-02-10")]})
+    row = _fy_row(payload, src.without_line_items(CONFIG))
+    assert "preferred_equity" not in row and "net_income_common" not in row
+
+
+def _yahoo_row(income: dict, balance: dict) -> dict:
+    info = {"financialCurrency": "EUR", "currency": "EUR", "quoteType": "EQUITY", "longName": "Test plc", "sharesOutstanding": 10.0}
+    frames = {"income": _yf_frame(["2025-12-31"], {label: [value] for label, value in income.items()}),
+              "balance": _yf_frame(["2025-12-31"], {label: [value] for label, value in balance.items()})}
+    return src.fetch_yfinance("T.L", CONFIG, now=datetime(2026, 10, 9, 12, 0, tzinfo=UTC), ticker_factory=lambda _s: _ticker(info, **frames)).rows[0]
+
+
+def test_a16_20_yfinance_rows_carry_income_to_common_and_a_derived_preferred_claim() -> None:
+    row = _yahoo_row({"Net Income": 100.0, "Net Income Common Stockholders": 88.0}, {"Stockholders Equity": 500.0, "Common Stock Equity": 450.0})
+    assert row["net_income_parent"] == 88.0 and row["net_income_common"] == 88.0
+    assert row["preferred_equity"] == 50.0 and _state(row, "preferred_equity") == "derived"
+    assert "stockholders_equity_row" not in row and "common_equity_row" not in row
+    equal = _yahoo_row({"Net Income": 100.0}, {"Stockholders Equity": 450.0, "Common Stock Equity": 450.0})
+    assert equal["preferred_equity"] == 0.0 and _state(equal, "preferred_equity") == "derived"
+    assert "preferred_equity" not in _yahoo_row({"Net Income": 100.0}, {"Common Stock Equity": 450.0})
+    reported = _yahoo_row({"Net Income": 100.0}, {"Stockholders Equity": 500.0, "Common Stock Equity": 450.0, "Preferred Stock Equity": 60.0})
+    assert reported["preferred_equity"] == 60.0 and _state(reported, "preferred_equity") is None
+
+
+def test_a16_21_an_old_store_without_the_column_reads_it_as_not_reported(tmp_path) -> None:
+    columns = [name for name in store.PERIOD_COLUMNS if name not in ("net_income_common", "net_income_common_currency")]
+    base = {name: None for name in columns}
+    common = {**base, "instrument_id": "T", "currency": "EUR", "source": "sec_edgar", "known_at": "2026-02-15T00:00:00+00:00"}
+    statement = {**common, "period_end": "2025-12-31", "period_type": "FY", "fiscal_year": 2025, "net_income_parent": 100.0, "preferred_dividends": 40.0, "revenue": 1000.0}
+    shares = {**common, "source": "sec_dei", "period_end": "2026-02-01", "period_type": "SHARES", "available_at": "2026-02-15T00:00:00+00:00", "shares_outstanding": 10.0}
+    path = store.store_paths(tmp_path)["periods"]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame([statement, shares], columns=columns).to_parquet(path)
+    frame = store.read_fundamentals(tmp_path)
+    assert "net_income_common" in frame.columns and frame["net_income_common"].isna().all()
+    periods = store.periods_for("T", frame, ("sec_edgar", "sec_dei", "yfinance"))
+    assert periods and all("net_income_common" not in period.values for period in periods)
+    assert _evidence(periods, _market(100.0)).metrics["pe"].value == pytest.approx(1000.0 / 60.0, rel=1e-12)  # rule (b)
+
+
+# ----- J-08: temporary equity as a stored balance field -----------------------------------------------------------------
+
+def test_j08_3_sec_parse_stores_temporary_equity_when_reported() -> None:
+    concept = "TemporaryEquityCarryingAmountAttributableToParent"
+    row = _fy_row(_sec(instants={concept: ("USD", 50.0, "2026-02-10")}))
+    assert row["temporary_equity"] == 50.0
+    assert "temporary_equity" not in _fy_row(_sec())

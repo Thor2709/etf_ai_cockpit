@@ -27,6 +27,9 @@ def period(year, **overrides):
                   ib_debt=300.0, lease_liabilities=50.0, cash_sti=150.0,
                   minority_interest=0.0, preferred_equity=0.0, shares_outstanding=10.0)
     values.update(overrides)
+    # a complete balance: assets - liabilities - parent equity = minority interest (A-01 fixture rule)
+    values.setdefault("total_liabilities", 1100.0)
+    values.setdefault("total_assets", values["total_liabilities"] + values["equity_parent"] + values["minority_interest"])
     return sm.Period(date(year, 12, 31), "FY",
                      datetime(year + 1, 2, 15, tzinfo=timezone.utc), "EUR", "sec_edgar", values,
                      field_sources={"shares_outstanding": "sec_dei"})
@@ -200,7 +203,7 @@ def test_r1_f12_history_uses_latest_usable_sample_and_excludes_stale_pe():
 
 
 def test_r1_f12_tiny_parent_equity_blocks_roe_and_price_to_book():
-    tiny = period(2025, equity_parent=1.0, total_assets=10_000_000.0)
+    tiny = period(2025, equity_parent=1.0, total_assets=10_000_000.0, total_liabilities=9_999_999.0)  # the identity holds: residual 0
     ev = evidence([period(2024), tiny])
     for key in ("roe", "pb"):
         assert not ev.metrics[key].available and "denominator" in ev.metrics[key].reason

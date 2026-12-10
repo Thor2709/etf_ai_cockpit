@@ -32,12 +32,16 @@ def _period(year: int, **overrides: float) -> sm.Period:
         "dividends_paid": 30.0,
         "equity_parent": 900.0 + 100.0 * (year - 2022),
         "minority_interest": 30.0,
+        "preferred_equity": 0.0,  # reported zero: an unreported claim is unknown (REAUDIT-001)
         "ib_debt": 300.0,
         "lease_liabilities": 50.0,
         "cash_sti": 150.0,
         "shares_outstanding": 10.0,
     }
     values.update(overrides)
+    # a complete balance: assets - liabilities - parent equity = minority interest (A-01 fixture rule)
+    values.setdefault("total_liabilities", 1000.0)
+    values.setdefault("total_assets", 1000.0 + values["equity_parent"] + values["minority_interest"])
     known_at = datetime.fromisoformat(f"{year + 1}-02-15").replace(tzinfo=UTC)
     return sm.Period(date(year, 12, 31), "FY", known_at, "EUR", "sec_edgar", values,
                      field_sources={"shares_outstanding": "sec_dei"})
