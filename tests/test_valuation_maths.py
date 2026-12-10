@@ -594,7 +594,7 @@ def test_wacc_equals_a_hand_fixture_and_the_cost_of_debt_is_a_labelled_proxy() -
     override = compute_wacc(_wacc_inputs(cost_of_debt=0.04))
     assert override["cost_of_debt_status"] == "override" and override["wacc"] == pytest.approx(0.6 * 0.0867 + 0.4 * 0.04 * 0.75)
     assert compute_wacc(_wacc_inputs(sector="bank"))["status"] == "not_meaningful"
-    assert compute_wacc(_wacc_inputs(debt=0.0))["status"] == "not_meaningful"
+    assert compute_wacc(_wacc_inputs(debt=-1.0))["status"] == "not_meaningful"  # explicit zero debt is available since T-A09 (tests/test_remediation_20261209_wp02.py)
     assert compute_wacc(_wacc_inputs(capitalised_interest=True))["status"] == "not_meaningful"
     assert compute_wacc(_wacc_inputs(rate_currency="USD"))["status"] == "unavailable"
     assert compute_wacc(_wacc_inputs(tax_rate_source=""))["status"] == "unavailable"

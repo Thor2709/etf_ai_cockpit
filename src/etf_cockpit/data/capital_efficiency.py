@@ -96,8 +96,9 @@ def compute_wacc(inputs: Mapping[str, object]) -> dict[str, object]:
     """Market-weighted WACC with a Blume-adjusted CAPM cost of equity and an after-tax cost of debt.
 
     The cost of debt is a proxy (``interest_expense / average_debt``, not the marginal forward rate) unless ``cost_of_debt``
-    is supplied. Debt enters at book value as the market-value proxy. Financials, zero or negative debt and capitalised
-    interest give ``not_meaningful``; a missing or mismatched input gives ``unavailable``. Never filled or zero-filled.
+    is supplied. Debt enters at book value as the market-value proxy. Financials, negative debt and capitalised
+    interest give ``not_meaningful``; a missing or mismatched input gives ``unavailable``. Explicit zero debt gives the
+    cost of equity as the WACC; missing debt is never zero-filled.
     """
 
     def result(status: str, reason: str, **fields: object) -> dict[str, object]:
@@ -106,16 +107,29 @@ def compute_wacc(inputs: Mapping[str, object]) -> dict[str, object]:
     if inputs.get("financial") or str(inputs.get("sector") or "").strip().casefold() in _SPECIAL_SECTORS:
         return result("not_meaningful", "WACC is not meaningful for financial institutions.")
     debt = _float(inputs.get("debt"))
-    if debt is None or debt <= 0 or inputs.get("capitalised_interest"):
-        return result("not_meaningful", "WACC is not meaningful with zero or negative debt or capitalised interest.")
+    if debt is None:
+        return result("unavailable", "Debt is required (report zero explicitly when none exists).")
+    if debt < 0 or inputs.get("capitalised_interest"):
+        return result("not_meaningful", "WACC is not meaningful with negative debt or capitalised interest.")
     rate_currency = str(inputs.get("rate_currency") or "").strip().upper()
     if not rate_currency or rate_currency != str(inputs.get("valuation_currency") or "").strip().upper():
         return result("unavailable", "Risk-free rate and equity premium must be in the valuation currency.")
     cash_flow_currency = inputs.get("cash_flow_currency")  # supplied only by a DCF caller: the WACC must be in the cash-flow currency
     if cash_flow_currency is not None and rate_currency != str(cash_flow_currency).strip().upper():
         return result("unavailable", "WACC currency does not match the currency of the DCF cash flows (currency mismatch).")
-    tax_source = str(inputs.get("tax_rate_source") or "").strip()
     risk_free, premium, beta = (_float(inputs.get(name)) for name in ("risk_free_rate", "equity_risk_premium", "beta"))
+    if debt == 0:  # explicit zero debt: the WACC is the cost of equity; tax, interest and average debt are not needed
+        market_cap = _float(inputs.get("market_cap"))
+        if None in (risk_free, premium, beta, market_cap) or market_cap <= 0:  # type: ignore[operator]
+            return result("unavailable", "Risk-free rate, premium, beta and a positive market cap are required.")
+        assert risk_free is not None and premium is not None and beta is not None
+        adjusted_beta = _BLUME_WEIGHT * beta + (1.0 - _BLUME_WEIGHT)
+        cost_of_equity = risk_free + adjusted_beta * premium
+        return result(
+            "available", "", wacc=cost_of_equity, cost_of_equity=cost_of_equity, adjusted_beta=adjusted_beta, cost_of_debt=None,
+            cost_of_debt_status="not_required", weight_equity=1.0, weight_debt=0.0, tax_rate=None,
+        )
+    tax_source = str(inputs.get("tax_rate_source") or "").strip()
     market_cap, tax = _float(inputs.get("market_cap")), _float(inputs.get("tax_rate"))
     if not tax_source or None in (risk_free, premium, beta, market_cap, tax) or market_cap <= 0 or not 0.0 <= tax < 1.0:  # type: ignore[operator]
         return result("unavailable", "Risk-free rate, premium, beta, market cap, a sourced tax rate in [0, 1) and debt are required.")
