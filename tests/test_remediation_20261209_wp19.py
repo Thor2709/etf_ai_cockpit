@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import tracemalloc
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,6 +14,7 @@ from etf_cockpit.application import daily_paper, snapshot_builder
 from etf_cockpit.application.data_service import DataService
 from etf_cockpit.application.headless_session import HeadlessSession
 from etf_cockpit.core.config import UniverseConfig, load_config
+from etf_cockpit.core.frame_signature import json_records_sha256
 from etf_cockpit.core.paths import ROOT
 from etf_cockpit.data import duckdb_store
 
@@ -88,3 +91,17 @@ def test_j11_4_rescore_of_a_live_shaped_store_stays_inside_the_memory_limit(monk
     assert len(session.snapshot.prices) == J11_4_ROWS
     print(f"J11-4 peak {peak_mib:.0f} MiB")
     assert peak_mib < J11_4_PEAK_LIMIT_MIB
+
+
+def test_j11_5_chunked_records_digest_equals_the_whole_list_digest() -> None:
+    frame = pd.DataFrame({"etf_id": ["A", "Bé", "C", "D", "E", "F", "G"], "volume": [1.0, None, 3.5, 4.0, None, 6.0, 7.0],
+                          "date": ["2026-01-02", "2026-01-03", "2026-01-04", "2026-01-05", "2026-01-06", "2026-01-07", "2026-01-08"]})
+    frame["volume"] = frame["volume"].map(lambda value: None if pd.isna(value) else float(value))
+    whole = hashlib.sha256(json.dumps(frame.to_dict(orient="records"), sort_keys=True, separators=(",", ":"),
+                                      default=str).encode("utf-8")).hexdigest()
+    for rows in (1, 3, 7, 50_000):  # more chunks than rows, uneven, exactly one, default
+        assert json_records_sha256(frame, chunk_rows=rows) == whole
+    empty = frame.iloc[0:0]
+    assert json_records_sha256(empty) == hashlib.sha256(b"[]").hexdigest()
+    with pytest.raises(ValueError):
+        json_records_sha256(pd.DataFrame({"x": [1.0, float("nan")]}), allow_nan=False, chunk_rows=1)

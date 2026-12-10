@@ -21,7 +21,7 @@ import numpy as np
 import pandas as pd
 import yaml
 
-from etf_cockpit.core.frame_signature import columns_key
+from etf_cockpit.core.frame_signature import columns_key, json_records_sha256
 from etf_cockpit.core.paths import CONFIG_DIR
 
 from etf_cockpit.portfolio.benchmark_reference_contract import (
@@ -556,14 +556,7 @@ def _adjusted_price_snapshot_binding(prices: pd.DataFrame, window: dict[str, str
     if duplicate_values.gt(1).any():
         return None
     frame = frame.sort_values(["etf_id", "date"], kind="stable").drop_duplicates(["etf_id", "date"])
-    payload = json.dumps(
-        frame.to_dict(orient="records"),
-        sort_keys=True,
-        separators=(",", ":"),
-        allow_nan=False,
-        default=str,
-    ).encode("utf-8")
-    checksum = hashlib.sha256(payload).hexdigest()
+    checksum = json_records_sha256(frame, allow_nan=False)  # the digest of json.dumps(records), in chunks (T-J11b, X-18)
     return {
         "price_snapshot_checksum": checksum,
         "price_snapshot_revision": checksum,

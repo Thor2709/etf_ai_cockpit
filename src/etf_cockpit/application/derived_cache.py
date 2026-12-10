@@ -24,6 +24,7 @@ from etf_cockpit.backtest.metrics import (
     tail_event_diagnostics,
 )
 from etf_cockpit.core.config import AppConfig
+from etf_cockpit.core.frame_signature import json_records_sha256
 from etf_cockpit.core.atomic_io import (
     AtomicWriteRequest,
     atomic_write_group,
@@ -362,8 +363,7 @@ def _feature_cache_binding(
         frame["date"] = pd.to_datetime(frame["date"], errors="coerce", utc=True, format="mixed").map(pd.Timestamp.isoformat)
         frame["volume"] = pd.to_numeric(frame["volume"], errors="coerce").map(lambda value: None if pd.isna(value) else float(value))
         frame = frame.sort_values(["etf_id", "date", "volume"], kind="stable", na_position="last")
-        encoded = json.dumps(frame.to_dict(orient="records"), sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
-        volume = hashlib.sha256(encoded).hexdigest()
+        volume = json_records_sha256(frame)  # the digest of json.dumps(records), made in chunks (T-J11b, X-18)
     binding: dict[str, object] = {"feature_algorithm_version": FEATURE_ALGORITHM_VERSION, "volume_snapshot_checksum": volume}
     if fx_binding is not None:
         binding["currency_basis"] = str(fx_binding.get("currency_basis"))
