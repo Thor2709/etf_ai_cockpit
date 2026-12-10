@@ -1666,7 +1666,8 @@ class _Builder:
             band_low, band_high = round(min(lows, score), 2), round(max(highs, score), 2)
             stable = band_is_label_stable(band_low, band_high, self.label_boundaries())
             banded = sum(1 for s in used if s.band_low is not None)
-            basis = f"bootstrap p10/p90 of cohort percentiles for {banded} of {len(used)} inputs; the others are held at their point score"
+            basis = (f"peer-rank sensitivity: bootstrap p10/p90 of cohort percentiles for {banded} of {len(used)} inputs, added as if the inputs move together; "
+                     "the others are held at their point score; not accounting, forecast or return uncertainty; no coverage guarantee")
         if freshness == "stale":
             why = f"Stale: the newest reporting evidence is older than {self.stale_days} days, so it is shown but not scored. {why}"
         return Component(key, label, score, tuple(subs), source_id, as_of, freshness, why, band_low, band_high, stable, basis)

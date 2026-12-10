@@ -8,6 +8,7 @@ import math
 import random
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
+from statistics import NormalDist
 
 import pandas as pd
 import pytest
@@ -622,3 +623,42 @@ def test_b09_4_the_evidenced_ids_of_a_universe_without_banks_are_unchanged(monke
     assert [record.instrument_id for record in su.stock_records(rows + [_stock("D", "Banks")], CONFIG)] == ["A", "B", "C", "D"]  # the sector test moved
     evidence = _sector_universe(monkeypatch, rows, [], datetime(2026, 3, 1, tzinfo=UTC))
     assert set(evidence.evidence) == {"A", "B", "C"} and not evidence.excluded
+
+
+# ----- C-04, C-03: the uncertainty band is labelled; the peer P/E freshness rule and the shrinkage are pinned -------------
+
+def _band_cohorts() -> dict[str, dict[str, dict[str, float]]]:
+    return {"sector": {m: {f"P{i}": 0.05 + 0.02 * i for i in range(7)} for m in ("roe", "roic", "ebit_margin", "fcf_conversion", "revenue_cagr")}}
+
+
+def test_c04_1_the_band_basis_says_what_the_band_is_and_is_not() -> None:
+    quality = _evidence([_fixture_period(y) for y in (2022, 2023, 2024, 2025)], cohort_values=_band_cohorts()).components["stock_quality"]
+    assert quality.band_low is not None
+    assert "peer-rank sensitivity" in str(quality.band_basis) and "no coverage guarantee" in str(quality.band_basis)
+    assert "not accounting, forecast or return uncertainty" in str(quality.band_basis)
+
+
+def test_c04_2_oracle_of_the_band_width_of_two_independent_inputs() -> None:
+    # z(0.9) and the half-width of the mean of two independent unit-variance inputs (z / sqrt 2): the comonotonic sum is wider
+    z = NormalDist().inv_cdf(0.9)
+    assert z == pytest.approx(1.281552, abs=5e-7)
+    assert z / math.sqrt(2.0) == pytest.approx(0.906194, abs=5e-7)
+
+
+def test_c03_7_a_stale_own_pe_gives_no_peer_discount_without_a_cohort() -> None:
+    peers = {"pe": {"P1": 20.0, "P2": 22.0, "P3": 24.0}}
+    value = _evidence([_fixture_period(2023)], peer_values=peers).components["stock_value"]
+    sub = next(item for item in value.inputs if item.key == "pe_vs_peers_discount")
+    assert sub.score is None
+
+
+def test_c03_8_shrinkage_weight_is_n_over_n_plus_four() -> None:
+    cohorts = {"sector": {"roe": {f"P{i}": 0.10 + 0.01 * (i - 3) for i in range(7)}}}  # median 0.10
+    for years, weight in ((1, 0.2), (4, 0.5), (5, 5 / 9)):
+        periods = [_fixture_period(2025 - n, net_income_parent=100.0, equity_parent=500.0, minority_interest=0.0) for n in range(years)]
+        ev = _evidence(periods, cohort_values=cohorts)
+        roe = next(item for item in ev.components["stock_quality"].inputs if item.key == "roe")
+        assert roe.raw_value == pytest.approx(0.20, abs=1e-6)
+        assert roe.shrink_weight == pytest.approx(weight, abs=1e-6)
+        assert roe.shrunk_value == pytest.approx(weight * 0.20 + (1 - weight) * 0.10, abs=1e-6)
+
