@@ -332,8 +332,9 @@ def test_f10_1_uncertainty_scale_and_total_are_labelled() -> None:
     assert result["total_basis"] == "heuristic_scale_not_variance"
     from etf_cockpit.models import uncertainty
 
-    assert "orthogonal" not in (uncertainty.__doc__ or "")
-    assert "not a variance decomposition" in (uncertainty.__doc__ or "")
+    doc = " ".join((uncertainty.__doc__ or "").split())
+    assert "orthogonal" not in doc
+    assert "not a variance decomposition" in doc
 
 
 def test_f10_2_toto_multi_day_median_is_the_simulated_statistic() -> None:
