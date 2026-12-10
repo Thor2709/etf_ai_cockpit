@@ -1,11 +1,19 @@
 from __future__ import annotations
 
+import tracemalloc
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
+import pandas as pd
 import pytest
 
-from etf_cockpit.application import daily_paper
+from etf_cockpit.application import daily_paper, snapshot_builder
+from etf_cockpit.application.data_service import DataService
+from etf_cockpit.application.headless_session import HeadlessSession
+from etf_cockpit.core.config import UniverseConfig, load_config
+from etf_cockpit.core.paths import ROOT
+from etf_cockpit.data import duckdb_store
 
 
 def _allocate_too_much() -> None:
@@ -27,3 +35,56 @@ def test_j11_3_failed_stage_keeps_its_traceback(monkeypatch, tmp_path: Path) -> 
     assert result.stage == "rescore" and result.details["error"] == "MemoryError: x"
     assert "Traceback (most recent call last)" in result.details["traceback"]
     assert "_allocate_too_much" in result.details["traceback"]
+
+
+J11_4_ROWS = 2_000_000
+J11_4_SESSIONS = 5_000  # the live table: about 5,100 rows per instrument
+J11_4_PEAK_LIMIT_MIB = 0  # T-J11b: the limit that the PR records (tracemalloc peak of the stage, 2,000,000 rows)
+
+
+def _live_shaped_prices(ids: list[str]) -> pd.DataFrame:
+    """The 21 columns of the live price table (6 of them strings once read: date, etf_id, currency, provider_symbol,
+    source, calendar_identity); the name of the 21st column is not known without reading the live table."""
+
+    sessions = pd.bdate_range(end="2026-12-04", periods=J11_4_SESSIONS)
+    rows = len(ids) * J11_4_SESSIONS
+    close = np.abs(50 + np.random.default_rng(0).standard_normal(rows).cumsum() * 0.01) + 1.0
+    stamp = pd.Timestamp("2026-12-05", tz="UTC")
+    return pd.DataFrame({
+        "date": np.tile(sessions.date, len(ids)), "etf_id": np.repeat(np.array(ids, dtype=object), J11_4_SESSIONS),
+        "open": close, "high": close * 1.01, "low": close * 0.99, "close": close, "adjusted_close": close,
+        "volume": np.full(rows, 1000.0), "currency": "EUR",
+        "provider_symbol": np.repeat(np.array([f"{i}.DE" for i in ids], dtype=object), J11_4_SESSIONS),
+        "source": "yfinance", "is_adjusted": True, "dividends": np.zeros(rows), "stock_splits": np.zeros(rows),
+        "capital_gains": np.zeros(rows), "actions_evidenced": True, "ingested_at": stamp, "known_at": stamp,
+        "available_at": stamp, "calendar_identity": None, "extra_float": np.zeros(rows),
+    })
+
+
+def test_j11_4_rescore_of_a_live_shaped_store_stays_inside_the_memory_limit(monkeypatch, tmp_path: Path) -> None:
+    ids = [f"WPX{number:04d}" for number in range(J11_4_ROWS // J11_4_SESSIONS)]
+    config = load_config()
+    template = next(etf for etf in config.universe.etfs if etf.id in set(config.universe.enabled_ids))
+    config = config.model_copy(update={"universe": UniverseConfig(etfs=[
+        template.model_copy(update={"id": item, "ticker": item, "isin": None, "provider_symbol": None}) for item in ids
+    ])})
+    path = tmp_path / "prices_daily.parquet"
+    duckdb_store.write_prices(_live_shaped_prices(ids), path)
+    monkeypatch.setattr(duckdb_store, "PRICE_PARQUET", path)
+    monkeypatch.setattr(snapshot_builder, "load_config", lambda: config)
+    # The candidate analysis fetches a few candidates from Yahoo: it is not the memory site, so it is stubbed.
+    monkeypatch.setattr(DataService, "run_yfinance_candidate_analysis", lambda self, **_kw: "stub")
+    session = HeadlessSession(SimpleNamespace(config=config), root=ROOT)
+
+    tracemalloc.start()
+    try:
+        tracemalloc.reset_peak()
+        message = daily_paper._rescore(session)
+        peak_mib = tracemalloc.get_traced_memory()[1] / 2**20
+    finally:
+        tracemalloc.stop()
+
+    assert message == "stub"
+    assert len(session.snapshot.prices) == J11_4_ROWS
+    print(f"J11-4 peak {peak_mib:.0f} MiB")
+    assert peak_mib < J11_4_PEAK_LIMIT_MIB

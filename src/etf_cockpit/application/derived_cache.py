@@ -353,7 +353,10 @@ def _feature_cache_binding(
 
     volume = "unavailable"
     if {"date", "etf_id", "volume"}.issubset(prices.columns):
-        clipped = clip_to_decision_window(prices, **{key: str(calculation_window[key]) for key in ("start_date", "end_date", "decision_time")})
+        clipped = clip_to_decision_window(  # T-J11b (X-18): only the three columns, not a copy of the whole table
+            prices[["date", "etf_id", "volume"]],
+            **{key: str(calculation_window[key]) for key in ("start_date", "end_date", "decision_time")},
+        )
         frame = clipped[["date", "etf_id", "volume"]].copy()
         frame["etf_id"] = frame["etf_id"].astype(str).str.strip()
         frame["date"] = pd.to_datetime(frame["date"], errors="coerce", utc=True, format="mixed").map(pd.Timestamp.isoformat)

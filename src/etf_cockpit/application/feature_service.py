@@ -54,6 +54,10 @@ def relative_strength_anchor(context: object, available_ids: set[str]) -> str | 
         return str(canonical)
     return RELATIVE_STRENGTH_FALLBACK_ANCHOR if RELATIVE_STRENGTH_FALLBACK_ANCHOR in available_ids else None
 
+# Price columns that FeatureService.compute_features reads: ``source`` is the sample-FX gate of fx_rates_for_prices.
+_FEATURE_PRICE_COLUMNS = ("date", "etf_id", "adjusted_close", "close", "volume", "currency", "source")
+
+
 class FeatureService:
     def __init__(
         self,
@@ -102,7 +106,9 @@ class FeatureService:
         publish: bool = True,
     ) -> pd.DataFrame:
         settings_identity = current_settings_identity()
-        frame = (prices if prices is not None else load_prices(config=self.config)).copy()
+        source = prices if prices is not None else load_prices(config=self.config)
+        # T-J11b (X-18): only the columns that the features, the EUR basis, the FX gate and the cache binding read.
+        frame = source[[name for name in _FEATURE_PRICE_COLUMNS if name in source.columns]].copy()
         if "volume" not in frame.columns:
             frame["volume"] = float("nan")
         context = reference_context if reference_context is not None else self.reference_context

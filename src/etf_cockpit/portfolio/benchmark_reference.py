@@ -539,7 +539,8 @@ _BINDING_CACHE_SIZE = 16
 
 
 def _adjusted_price_snapshot_binding(prices: pd.DataFrame, window: dict[str, str]) -> dict[str, object] | None:
-    clipped = clip_to_decision_window(prices, **window)
+    # T-J11b (X-18): clip only the three columns that the identity reads, not a copy of the whole table.
+    clipped = clip_to_decision_window(prices[["date", "etf_id", "adjusted_close"]], **window)
     if clipped.empty:
         return None
     frame = clipped[["date", "etf_id", "adjusted_close"]].copy()
