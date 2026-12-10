@@ -510,3 +510,37 @@ def test_B14_3_an_entry_without_a_currency_takes_the_quote_currency_of_its_rows(
     usd = fx[fx["base_currency"] == "USD"]["rate"]
     assert column.notna().any()
     assert column.dropna().between(usd.min(), usd.max()).all()  # the USD/EUR rate, never 1.0
+
+
+# ---------------------------------------------------------------------------
+# T-B17: reference window on finite positive prices
+# ---------------------------------------------------------------------------
+
+
+def _reference_window_start(monkeypatch, first_close: float) -> str:
+    dates = pd.bdate_range("2025-01-01", periods=6)
+    rows = [
+        {"date": day, "etf_id": etf_id, "adjusted_close": first_close if (day == dates[0] and etf_id == "A") else 100.0}
+        for day in dates
+        for etf_id in ("A", "B")
+    ]
+    seen: dict[str, str] = {}
+    monkeypatch.setattr(
+        reference_context, "resolve_canonical_reference", lambda *_args, **kwargs: seen.update(start=kwargs["start_date"])
+    )
+    declaration = SimpleNamespace(
+        decision_time="2025-12-31T00:00:00+00:00", purpose="test", instrument_id="A", currency="EUR", reference_portfolio_ids=()
+    )
+    base = SimpleNamespace(registry=None, resolution=SimpleNamespace(declaration=declaration), instrument={"id": "A"})
+    config = SimpleNamespace(universe=SimpleNamespace(enabled_ids=["A", "B"]))
+    reference_context._backtest_calculation_context(config, base, pd.DataFrame(rows))
+    return seen["start"]
+
+
+@pytest.mark.parametrize("bad", [0.0, float("inf"), -5.0])
+def test_B17_1_the_reference_window_starts_where_every_price_is_usable(monkeypatch, bad) -> None:
+    assert _reference_window_start(monkeypatch, bad) == "2025-01-02"
+
+
+def test_B17_2_valid_prices_keep_the_window(monkeypatch) -> None:
+    assert _reference_window_start(monkeypatch, 100.0) == "2025-01-01"
