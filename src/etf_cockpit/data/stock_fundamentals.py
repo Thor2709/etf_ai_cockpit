@@ -628,41 +628,70 @@ def fx_rate(
     decision_time: datetime | None = None,
     max_age_days: int = 7,
 ) -> tuple[float | None, str | None]:
-    """Latest eligible snapshot close, then canonical close; direct pairs only.
+    """Latest eligible snapshot close, then canonical close; direct pairs first.
 
     Canonical ``available_at`` is carried as ``known_at`` by ``read_fx``. It needs
-    an explicit decision time and obeys the same seven-day freshness limit.
+    an explicit decision time and obeys the same seven-day freshness limit. With no
+    direct row, the canonical EUR pairs of one date and one cut-off answer the inverse
+    pair (1 / rate) and the cross of two EUR pairs (EUR/b divided by EUR/a).
     """
 
-    rows = fx[fx["pair"].astype(str) == pair]
+    def eligible(name: str) -> list[tuple[bool, date, datetime, float]]:
+        found = []
+        for _, row in fx[fx["pair"].astype(str) == name].iterrows():
+            canonical = bool(row.get("_canonical_fx", False))
+            if canonical and decision_time is None:
+                continue
+            when = as_utc(row.get("date"))
+            if when is None or pd.isna(when) or not 0 <= (on_date - when.date()).days <= max_age_days:
+                continue
+            known = as_utc(row.get("known_at"))
+            if decision_time is not None and (known is None or pd.isna(known) or known > decision_time):
+                continue
+            try:
+                rate = float(row["rate"])
+            except (TypeError, ValueError):
+                continue
+            if not math.isfinite(rate) or rate <= 0:
+                continue
+            found.append((not canonical, when.date(), known or datetime.min.replace(tzinfo=timezone.utc), rate))
+        return found
+
     best: tuple[bool, date, datetime, float] | None = None
     conflict = False
-    for _, row in rows.iterrows():
-        canonical = bool(row.get("_canonical_fx", False))
-        if canonical and decision_time is None:
-            continue
-        when = as_utc(row.get("date"))
-        if when is None or pd.isna(when) or not 0 <= (on_date - when.date()).days <= max_age_days:
-            continue
-        known = as_utc(row.get("known_at"))
-        if decision_time is not None and (known is None or pd.isna(known) or known > decision_time):
-            continue
-        try:
-            rate = float(row["rate"])
-        except (TypeError, ValueError):
-            continue
-        if not math.isfinite(rate) or rate <= 0:
-            continue
-        observed = known or datetime.min.replace(tzinfo=timezone.utc)
-        candidate = (not canonical, when.date(), observed, rate)
+    for candidate in eligible(pair):
         if best is None or candidate[:3] > best[:3]:
             best = candidate
             conflict = False
-        elif candidate[:3] == best[:3] and rate != best[3]:
+        elif candidate[:3] == best[:3] and candidate[3] != best[3]:
             conflict = True
-    if best is None or conflict:
+    if conflict:
         return None, None
-    return best[3], best[1].isoformat()
+    if best is not None:
+        return best[3], best[1].isoformat()
+    if len(pair) != 6:
+        return None, None
+
+    def canonical_leg(name: str) -> dict[tuple[date, datetime], float]:
+        # Keyed by (date, known_at); a key with two different rates is no evidence.
+        legs: dict[tuple[date, datetime], set[float]] = {}
+        for local, when, observed, rate in eligible(name):
+            if not local:
+                legs.setdefault((when, observed), set()).add(rate)
+        return {key: next(iter(rates)) for key, rates in legs.items() if len(rates) == 1}
+
+    left, right = pair[:3], pair[3:]
+    if right == "EUR":  # the inverse of the canonical EUR/left pair
+        numerator, denominator = None, canonical_leg(f"EUR{left}")
+    elif left != "EUR":  # EUR/right divided by EUR/left
+        numerator, denominator = canonical_leg(f"EUR{right}"), canonical_leg(f"EUR{left}")
+    else:
+        return None, None
+    shared = [key for key in denominator if numerator is None or key in numerator]
+    if not shared:
+        return None, None
+    key = max(shared)
+    return (1.0 if numerator is None else numerator[key]) / denominator[key], key[0].isoformat()
 
 
 # ---------------------------------------------------------------------------------------------

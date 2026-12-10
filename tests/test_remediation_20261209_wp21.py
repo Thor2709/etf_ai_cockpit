@@ -153,6 +153,34 @@ def test_k02_5_docstring_names_the_price_only_column() -> None:
 
 # --- T-K04b ----------------------------------------------------------------------------------
 
+_DECISION = datetime(2026, 3, 2, 12, 0, tzinfo=timezone.utc)
+
+
+def _canonical_fx(*rows: tuple[str, str, float, str]) -> pd.DataFrame:
+    return pd.DataFrame(
+        [{"pair": pair, "date": day, "rate": rate, "known_at": known, "_canonical_fx": True} for pair, day, rate, known in rows]
+    )
+
+
+def test_k04_2_canonical_rows_answer_the_inverse_and_the_eur_cross() -> None:
+    fx = _canonical_fx(
+        ("EURUSD", "2026-02-27", 1.25, "2026-02-27T15:00:00Z"),
+        ("EURNOK", "2026-02-27", 11.0, "2026-02-27T15:00:00Z"),
+    )
+    on = date(2026, 2, 27)
+
+    assert store.fx_rate("USDEUR", on, fx, decision_time=_DECISION)[0] == pytest.approx(0.8, rel=1e-12, abs=1e-12)
+    assert store.fx_rate("USDNOK", on, fx, decision_time=_DECISION)[0] == pytest.approx(8.8, rel=1e-12, abs=1e-12)
+    assert store.fx_rate("EURUSD", on, fx, decision_time=_DECISION)[0] == pytest.approx(1.25, rel=1e-12, abs=1e-12)
+    # No cross from two legs of different dates, and none without a decision time.
+    split = _canonical_fx(
+        ("EURUSD", "2026-02-27", 1.25, "2026-02-27T15:00:00Z"),
+        ("EURNOK", "2026-02-26", 11.0, "2026-02-26T15:00:00Z"),
+    )
+    assert store.fx_rate("USDNOK", on, split, decision_time=_DECISION) == (None, None)
+    assert store.fx_rate("USDNOK", on, fx) == (None, None)
+
+
 def _period_row(**values: object) -> pd.DataFrame:
     row = {
         "instrument_id": "T", "period_end": "2025-12-31", "period_type": "FY", "currency": "USD",
