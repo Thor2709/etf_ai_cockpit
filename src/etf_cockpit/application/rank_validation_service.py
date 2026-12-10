@@ -23,15 +23,18 @@ import hashlib
 import json
 import math
 import os
+import time
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import replace
-from datetime import date, datetime, timezone
+from dataclasses import dataclass, replace
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Sequence
 
 import numpy as np
 import pandas as pd
 import pyarrow.parquet
+import yaml
 
 from etf_cockpit.analysis.decision.rank_validation import (
     LICENSED_INTERVALS,
@@ -52,7 +55,12 @@ from etf_cockpit.analysis.decision.rank_validation import (
     window_coverage,
     window_decision_times,
 )
+from etf_cockpit.analysis.stock_evidence import metric_freshness_reason
+from etf_cockpit.analysis.stock_labels import sector_label
+from etf_cockpit.analysis.stock_universe import StockRecord, build_universe_evidence
 from etf_cockpit.core.code_digest import code_digest
+from etf_cockpit.core.paths import CONFIG_DIR
+from etf_cockpit.data.ecb_cash import CASH_RATES_FILE, forward_cash_returns
 from etf_cockpit.data.fx_data import EurRateBook, load_fx_rates, major_currency
 from etf_cockpit.data.import_pipeline import reconstructed_price_availability
 from etf_cockpit.data.provenance import sha256_dataframe
@@ -88,6 +96,13 @@ _SHADOW_VALUATION_BASIS = {
 _SHADOW_COMPONENTS = tuple(column for _, column, _ in _SHADOW_METRICS) + ("asset_growth_neg",)
 _SHADOW_COLUMNS = ["instrument_id", "effective_at", "known_at", *_SHADOW_COMPONENTS,
                    *(f"{column}_as_of" for column in _SHADOW_COMPONENTS)]
+_S01_VERSION = "s01-value-quality-v1"
+_S01_CONFIG_PATH = CONFIG_DIR / "target_strategy_s01_v1.yaml"
+_S01_CACHE_RELATIVE = Path("data") / "derived" / "cache" / "rank_validation_s01"
+_S01_ROW_COLUMNS = ("instrument_id", "effective_at", "known_at", "s01_pe", "s01_pb", "s01_quality", "s01_sector_known",
+                    "quality_score", "value_score", "momentum_score", "v3_score")
+_S01_PROJECTION_SAMPLE = 12  # decision times measured before the run is projected
+_S01_PROJECTION_LIMIT_SECONDS = 3600.0
 # every price column a reader of the report reads (replay, comparators, shadow market inputs, VWCE splice); the rest stay unread
 _PRICE_COLUMNS = frozenset({
     "instrument_id", "etf_id", "date", "known_at", "adjusted_close", "delisted", "delisting_return",
@@ -310,6 +325,241 @@ def _shadow_rows(root: Path, prices: pd.DataFrame, *, reconstructed: bool = Fals
     return result
 
 
+@dataclass(frozen=True)
+class S01Config:
+    """The frozen parameters of the target strategy S-01 (``configs/target_strategy_s01_v1.yaml``)."""
+
+    version: str
+    pe_percentile_max: float
+    quality_score_min: float
+    minimum_eligible: int
+    sector_basis: str
+    top_n: tuple[int, ...]
+    holding_period_sessions: tuple[int, ...]
+    benchmarks: tuple[str, ...]
+    forward_mode: str
+    max_consensus_age_days: int
+    sha256: str  # of the file bytes
+
+
+def _exact_keys(value: object, keys: Sequence[str], name: str) -> Mapping[str, object]:
+    if not isinstance(value, Mapping) or set(value) != set(keys):
+        raise ValueError(f"{name} must have exactly the keys {sorted(keys)}")
+    return value
+
+
+def _positive_ints(value: object, name: str) -> tuple[int, ...]:
+    if not isinstance(value, list) or not value or any(isinstance(item, bool) or not isinstance(item, int) or item <= 0 for item in value):
+        raise ValueError(f"{name} must be a non-empty list of positive integers")
+    return tuple(value)
+
+
+def _number(value: object, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+        raise ValueError(f"{name} must be a finite number")
+    return float(value)
+
+
+def load_s01_config(path: str | Path = _S01_CONFIG_PATH) -> S01Config:
+    """Load S-01; an unknown or missing key and an invalid value are rejected."""
+
+    content = Path(path).read_bytes()
+    parsed = _exact_keys(
+        yaml.safe_load(content.decode("utf-8")),
+        ("schema_version", "version", "eligibility", "selection", "holding_period_sessions", "benchmarks", "forward_leg"),
+        "target strategy S-01",
+    )
+    if parsed["schema_version"] != 1 or not str(parsed["version"]).strip():
+        raise ValueError("target strategy S-01 requires schema_version 1 and a version")
+    eligibility = _exact_keys(
+        parsed["eligibility"], ("pe_percentile_max", "quality_score_min", "minimum_eligible", "sector_basis"), "eligibility",
+    )
+    selection = _exact_keys(parsed["selection"], ("top_n",), "selection")
+    forward = _exact_keys(parsed["forward_leg"], ("mode", "max_consensus_age_days"), "forward_leg")
+    top_n = _positive_ints(selection["top_n"], "top_n")
+    holdings = _positive_ints(parsed["holding_period_sessions"], "holding_period_sessions")
+    percentile = _number(eligibility["pe_percentile_max"], "pe_percentile_max")
+    minimum = eligibility["minimum_eligible"]
+    benchmarks = parsed["benchmarks"]
+    if not 0.0 < percentile <= 1.0:
+        raise ValueError("pe_percentile_max must be in (0, 1]")
+    if eligibility["sector_basis"] not in {"point_in_time", "latest_label"}:
+        raise ValueError("sector_basis must be point_in_time or latest_label")
+    if isinstance(minimum, bool) or not isinstance(minimum, int) or minimum < 2 * max(top_n):
+        raise ValueError("minimum_eligible must be an integer of at least twice the largest top_n")
+    if not isinstance(benchmarks, list) or not benchmarks or any(not isinstance(item, str) or not item.strip() for item in benchmarks):
+        raise ValueError("benchmarks must be a non-empty list of instrument ids")
+    if forward["mode"] != "prospective_only":
+        raise ValueError("forward_leg.mode must be prospective_only")
+    (age,) = _positive_ints([forward["max_consensus_age_days"]], "max_consensus_age_days")
+    return S01Config(
+        version=str(parsed["version"]).strip(), pe_percentile_max=percentile,
+        quality_score_min=_number(eligibility["quality_score_min"], "quality_score_min"), minimum_eligible=minimum,
+        sector_basis=str(eligibility["sector_basis"]), top_n=top_n, holding_period_sessions=holdings,
+        benchmarks=tuple(item.strip() for item in benchmarks), forward_mode=str(forward["mode"]),
+        max_consensus_age_days=age, sha256=hashlib.sha256(content).hexdigest(),
+    )
+
+
+def s01_scores(frame: pd.DataFrame, config: S01Config) -> pd.DataFrame:
+    """Columns ``s01_score`` (NaN = no score) and ``s01_eligible``. ``frame``: the members of one decision time."""
+
+    pe, pb, quality = frame["s01_pe"], frame["s01_pb"], frame["s01_quality"]
+    has_pe = pe.notna() & (pe > 0)
+    pe_percentile = pe.where(has_pe).rank(pct=True)  # average rank / count of positive P/E
+    eligible = (
+        frame["s01_sector_known"].astype(bool) & has_pe & (pe_percentile <= config.pe_percentile_max)
+        & pb.notna() & (pb > 0) & quality.notna() & (quality >= config.quality_score_min)
+    )
+    if int(eligible.sum()) < config.minimum_eligible:
+        eligible = eligible & False
+    chosen = frame.loc[eligible]
+    ranks = pd.concat([
+        (1.0 / chosen["s01_pe"]).rank(pct=True),  # earnings yield
+        (1.0 / chosen["s01_pb"]).rank(pct=True),  # book yield
+        chosen["s01_quality"].rank(pct=True),
+    ], axis=1)
+    return pd.DataFrame({"s01_score": ranks.mean(axis=1).reindex(frame.index), "s01_eligible": eligible})
+
+
+def s01_forward_eligible(
+    *, close: float, trailing_pe: float, eps_current: float | None, consensus_known_at: datetime | None,
+    cutoff: datetime, quote_currency: str, financial_currency: str, split_dates: Sequence[date], max_age_days: int,
+) -> bool:
+    """The forward leg of S-01 (prospective only): any missing part makes the member not eligible."""
+
+    if consensus_known_at is None or consensus_known_at > cutoff or cutoff - consensus_known_at > timedelta(days=max_age_days):
+        return False
+    if eps_current is None or not math.isfinite(eps_current) or eps_current <= 0:
+        return False
+    if not quote_currency or quote_currency != financial_currency:
+        return False
+    if any(consensus_known_at.date() <= day <= cutoff.date() for day in split_dates):
+        return False
+    return close / eps_current < trailing_pe
+
+
+def _s01_metric(evidence: object, key: str, cutoff: datetime, stale_days: int) -> float:
+    """A metric counts only when it is available and fresh at the cut-off (the rule of the stock pages); else NaN."""
+
+    metric = None if evidence is None else evidence.metrics.get(key)
+    if metric is None or not metric.available or metric_freshness_reason(metric, cutoff, stale_days) is not None:
+        return float("nan")
+    return float(metric.value) if metric.value is not None and math.isfinite(float(metric.value)) else float("nan")
+
+
+def _s01_rows(
+    root: Path, prices: pd.DataFrame, inputs: ReplayInputs, decision_times: Sequence[str], policy, config: S01Config,
+    *, cache: bool = True,
+) -> tuple[pd.DataFrame | None, dict[str, object]]:
+    """One row per point-in-time member and decision time: the S-01 inputs as known at the cut-off, then the scores.
+
+    The values come from ``build_universe_evidence`` (the builder of the stock pages). Returns the rows (None when
+    the projected run exceeds 60 minutes) and ``{"seconds_per_decision_time", "cache", "no_members", ...}``.
+    """
+
+    from etf_cockpit.data import stock_fundamentals as store
+
+    times = sorted(set(decision_times))
+    stock_config = store.load_stock_config(root)
+    stale_days = int((stock_config.get("reporting", {}) or {}).get("max_balance_staleness_days", 400))
+    path = None
+    if cache:
+        periods = store.read_periods(root)
+        ids = set(periods["instrument_id"].astype(str)) if not periods.empty else set()
+        used = prices.loc[prices["instrument_id"].astype(str).isin(ids)]
+        parts = [sha256_dataframe(item) for item in (periods, store.read_snapshots(root), store.read_fx(root), used, inputs.memberships)]
+        parts += [json.dumps(stock_config, sort_keys=True, default=str), _code_version(), policy.minimum_universe_support,
+                  times, config.sha256, _S01_VERSION]
+        path = root / _S01_CACHE_RELATIVE / f"{hashlib.sha256(json.dumps(parts, default=str).encode('utf-8')).hexdigest()}.parquet"
+        if path.is_file():
+            rows = pd.read_parquet(path)
+            seen = set(rows["known_at"].astype(str))
+            return rows, {"seconds_per_decision_time": None, "cache": "hit",
+                          "no_members": {text: "no_rows_in_cache" for text in times if text not in seen}}
+    latest_sector: dict[str, str] = {}
+    if config.sector_basis == "latest_label":  # labelled look-ahead: the latest stored label for every date
+        snapshots = store.read_snapshots(root)
+        snapshot_rows = store.group_rows(snapshots)
+        far = datetime(9999, 12, 31, tzinfo=timezone.utc)
+        latest_sector = {
+            str(item): str((store.latest_snapshot(str(item), snapshot_rows(str(item)), far) or {}).get("sector") or "")
+            for item in snapshots["instrument_id"].astype(str).unique()
+        } if not snapshots.empty else {}
+    traded = prices.rename(columns={"instrument_id": "etf_id"})
+    frames: list[pd.DataFrame] = []
+    no_members: dict[str, str] = {}
+    started = time.perf_counter()
+    built = 0
+    for text in times:
+        cutoff = pd.Timestamp(text)
+        active = active_members(inputs, cutoff, policy.minimum_universe_support)
+        if isinstance(active, str):
+            no_members[text] = active
+            continue
+        names = sorted(active["instrument_id"].astype(str))
+        records = [StockRecord(name, name, name, "", "", latest_sector.get(name, "")) for name in names]
+        moment = cutoff.to_pydatetime()
+        universe = build_universe_evidence(records, traded, moment, root=root, config=stock_config)
+        rows = []
+        for name in names:
+            evidence = universe.evidence.get(name)
+            quality = None if evidence is None else evidence.components.get("stock_quality")
+            score = None if quality is None else quality.score_10
+            rows.append({
+                "instrument_id": name, "effective_at": text, "known_at": text,
+                "s01_pe": _s01_metric(evidence, "pe", moment, stale_days), "s01_pb": _s01_metric(evidence, "pb", moment, stale_days),
+                "s01_quality": float(score) if score is not None and math.isfinite(float(score)) else float("nan"),
+                "s01_sector_known": bool(sector_label(getattr(universe.profiles.get(name), "sector", None))),
+                "quality_score": float("nan"), "value_score": float("nan"), "momentum_score": float("nan"), "v3_score": float("nan"),
+            })
+        frame = pd.DataFrame(rows)
+        frames.append(frame.join(s01_scores(frame, config)))
+        built += 1
+        if built == _S01_PROJECTION_SAMPLE:
+            projected = (time.perf_counter() - started) / built * len(times)
+            if projected > _S01_PROJECTION_LIMIT_SECONDS:
+                return None, {"projected_seconds": projected, "sample_decision_times": built}
+    seconds = (time.perf_counter() - started) / built if built else None
+    result = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(
+        columns=[*_S01_ROW_COLUMNS, "s01_score", "s01_eligible"])
+    if path is not None and frames:
+        temp = path.with_name(f"{path.stem}.{os.getpid()}.tmp")
+        try:  # a cache that cannot be written (read-only root) only costs the next run its reuse
+            path.parent.mkdir(parents=True, exist_ok=True)
+            result.to_parquet(temp)
+            os.replace(temp, path)
+        except OSError:
+            temp.unlink(missing_ok=True)
+    return result, {"seconds_per_decision_time": seconds, "cache": "miss" if cache else "off", "no_members": no_members}
+
+
+def _cash_frame(root: Path, sessions: Sequence[date], holding: int, delay: int) -> pd.DataFrame | None:
+    """The forward cash returns of ``holding`` sessions from the stored ECB overnight rates; None without the file."""
+
+    path = root / "data" / "reference" / f"{CASH_RATES_FILE}.parquet"
+    if not path.is_file():
+        return None
+    return forward_cash_returns(pd.read_parquet(path), list(sessions), holding, delay)
+
+
+def _s01_eligibility(rows: pd.DataFrame, times: Sequence[str]) -> list[dict[str, object]]:
+    """Per decision time: the members, those with a known sector, with a positive P/E, and the eligible ones."""
+
+    by_time = {text: frame for text, frame in rows.groupby(rows["known_at"].astype(str))} if not rows.empty else {}
+    entries = []
+    for text in sorted(times):
+        frame = by_time.get(text)
+        entries.append({
+            "decision_time": text,
+            "members": 0 if frame is None else int(len(frame)),
+            "sector_known": 0 if frame is None else int(frame["s01_sector_known"].astype(bool).sum()),
+            "positive_pe": 0 if frame is None else int((frame["s01_pe"] > 0).sum()),
+            "eligible": 0 if frame is None else int(frame["s01_eligible"].astype(bool).sum()),
+        })
+    return entries
+
+
 def _eur_price_multiplier(fx: pd.DataFrame) -> PriceMultiplier:
     @functools.lru_cache(maxsize=4)
     def book(cutoff: pd.Timestamp) -> EurRateBook:
@@ -327,6 +577,41 @@ def _eur_price_multiplier(fx: pd.DataFrame) -> PriceMultiplier:
         return rate(major, day, cutoff) if major else None
 
     return multiplier
+
+
+def _s01_prepare(
+    root: Path, full_prices: pd.DataFrame, inputs: ReplayInputs, prices: pd.DataFrame, years: Sequence[int], policy,
+) -> dict[str, object]:
+    """Everything S-01 needs from the whole report, or ``{"status": "unavailable", "reason": ...}``."""
+
+    from etf_cockpit.data import stock_fundamentals as store
+
+    config = load_s01_config()
+    if not (root / "data" / "reference" / f"{CASH_RATES_FILE}.parquet").is_file():
+        return {"status": "unavailable", "reason": "ecb_cash_rates_missing"}
+    periods = store.read_periods(root)
+    if periods.empty:
+        return {"status": "unavailable", "reason": "stock_fundamentals_store_empty"}
+    steps: dict[int, dict[int, tuple[tuple[str, ...], dict[str, str]]]] = {}
+    for window_years in years:
+        if window_coverage(prices, window_years)["sufficient"]:
+            steps[window_years] = {
+                holding: window_decision_times(
+                    prices, window_years, step_sessions=holding, holding_period_sessions=holding,
+                    execution_delay_sessions=policy.execution_delay_sessions,
+                ) for holding in config.holding_period_sessions
+            }
+    times = sorted({text for window in steps.values() for found, _ in window.values() for text in found})
+    if not times:
+        return {"status": "unavailable", "reason": "no_decision_times"}
+    rows, info = _s01_rows(root, full_prices, inputs, times, policy, config)
+    if rows is None:
+        return {"status": "unavailable", "reason": "s01_evidence_projected_above_60_minutes", **info}
+    analyst = periods.loc[periods["period_type"].astype(str).eq("ANALYST") & periods["eps_current"].notna()] if "eps_current" in periods else periods.iloc[0:0]
+    return {
+        "status": "built", "config": config, "rows": rows, "info": info, "steps": steps,
+        "first_consensus_known_at": None if analyst.empty else str(pd.to_datetime(analyst["known_at"], utc=True).min().isoformat()),
+    }
 
 
 def build_rank_validation_report(
@@ -428,16 +713,19 @@ def build_rank_validation_report(
     shadow_rows = _shadow_rows(resolved_root, prices, reconstructed=reconstructed_pit, cache=shadow_cache)
     shadow_components = [name for name in _SHADOW_COMPONENTS if shadow_rows[name].notna().any()]
     spliced = None
-    if benchmark_id == _VWCE_ID and reconstructed_pit:  # the proxy rows carry reconstructed stamps only
+    s01_possible = (resolved_root / "data" / "reference" / f"{CASH_RATES_FILE}.parquet").is_file()
+    if reconstructed_pit and (benchmark_id == _VWCE_ID or s01_possible):  # reconstructed stamps only; S-01 compares with VWCE too
         spliced, proxy_reason = _vwce_comparator_prices(resolved_root, prices)
-        report["benchmark_proxy"] = {
-            "status": "unavailable" if spliced is None else "used", "reason": proxy_reason,
-            "proxy_source_id": VWCE_PROXY_SYMBOL, "pit_basis": "reconstructed",
-        }
+        if benchmark_id == _VWCE_ID:
+            report["benchmark_proxy"] = {
+                "status": "unavailable" if spliced is None else "used", "reason": proxy_reason,
+                "proxy_source_id": VWCE_PROXY_SYMBOL, "pit_basis": "reconstructed",
+            }
     elif benchmark_id == _VWCE_ID:
         report["benchmark_proxy"] = {
             "status": "unavailable", "reason": "proxy_requires_reconstructed_pit", "proxy_source_id": VWCE_PROXY_SYMBOL,
         }
+    full_prices = prices  # S-01 reads the close and split columns of the stock pages' builder
     prices = prices[[name for name in prices.columns if name in _WINDOW_COLUMNS]]
     fx_path = resolved_root / _FX_RELATIVE
     try:
@@ -449,6 +737,8 @@ def build_rank_validation_report(
     inputs = ReplayInputs(
         memberships, prices, costs, licensed_intervals=licensed_intervals, price_multiplier=price_multiplier,
     )
+    s01 = _s01_prepare(resolved_root, full_prices, inputs, prices, selected_years, base_policy)
+    del full_prices
 
     def run_window(window_years: int) -> dict[str, object]:
         coverage = window_coverage(prices, window_years)
@@ -470,12 +760,26 @@ def build_rank_validation_report(
             if not isinstance(active := active_members(inputs, pd.Timestamp(text), base_policy.minimum_universe_support), str)
         } if _MEMBERSHIP_COLUMNS <= set(memberships.columns) else None  # no dated membership: the replay is insufficient anyway
         evidence, skipped = price_momentum_risk_evidence(prices, times, population=population)
-        benchmark = (
-            forward_comparator_frame(
-                prices, benchmark_id, times, base_policy.holding_period_sessions,
+
+        def comparator_frame(instrument_id: str, decision_times: Sequence[str], holding: int) -> tuple[pd.DataFrame, int]:
+            """Forward returns of one stored instrument for ``decision_times``, and the rows taken from the VWCE splice."""
+
+            frame = forward_comparator_frame(
+                prices, instrument_id, decision_times, holding,
                 execution_delay_sessions=base_policy.execution_delay_sessions, price_multiplier=price_multiplier,
             )
-            if benchmark_id else pd.DataFrame()
+            if spliced is None or instrument_id != _VWCE_ID:
+                return frame, 0
+            splice = VWCE_SPLICE_DATE.isoformat()  # only dates before the splice use the spliced series: their entry row is a proxy row
+            proxied = forward_comparator_frame(
+                spliced, instrument_id, [text for text in decision_times if text[:10] < splice], holding,
+                execution_delay_sessions=base_policy.execution_delay_sessions, price_multiplier=price_multiplier,
+            )
+            parts = [item for item in (proxied, frame.loc[frame["decision_date"].ge(splice)]) if not item.empty]
+            return (pd.concat(parts, ignore_index=True) if parts else proxied), len(proxied)
+
+        benchmark, proxied_rows = (
+            comparator_frame(benchmark_id, times, base_policy.holding_period_sessions) if benchmark_id else (pd.DataFrame(), 0)
         )
         window: dict[str, object] = {
             "requested_years": window_years, "status": "evaluated", "coverage": coverage,
@@ -483,31 +787,69 @@ def build_rank_validation_report(
             "decision_times": len(times), "excluded_decision_times": len(excluded),
             "instrument_skips": {key: len(value) for key, value in skipped.items()},
         }
-        if spliced is not None:  # only dates before the splice use the spliced series: their entry row is a proxy row
-            splice = VWCE_SPLICE_DATE.isoformat()
-            proxied = forward_comparator_frame(
-                spliced, benchmark_id, [text for text in times if text[:10] < splice], base_policy.holding_period_sessions,
-                execution_delay_sessions=base_policy.execution_delay_sessions, price_multiplier=price_multiplier,
-            )
-            parts = [frame for frame in (proxied, benchmark.loc[benchmark["decision_date"].ge(splice)]) if not frame.empty]
-            benchmark = pd.concat(parts, ignore_index=True) if parts else proxied
+        if spliced is not None and benchmark_id == _VWCE_ID:
             window["benchmark_proxy"] = {
-                "proxy_source_id": VWCE_PROXY_SYMBOL, "proxy_decision_dates": len(proxied), "pit_basis": "reconstructed",
+                "proxy_source_id": VWCE_PROXY_SYMBOL, "proxy_decision_dates": proxied_rows, "pit_basis": "reconstructed",
             }
         sections: dict[str, object] = {}
 
-        def replay_section(label: str, policy, run_evidence: pd.DataFrame) -> dict[str, object]:
+        def replay_section(
+            label: str, policy, run_evidence: pd.DataFrame, *, benchmark_frame: pd.DataFrame | None = None,
+            cash_frame: pd.DataFrame | None = None, decision_times: Sequence[str] | None = None,
+            excluded_times: Mapping[str, str] | None = None,
+        ) -> dict[str, object]:
+            requested = times if decision_times is None else decision_times
+            skipped_times = excluded if excluded_times is None else excluded_times
             replay, validation = run_stored_rank_validation(
-                run_evidence, memberships, prices, costs, benchmark, cash, times, policy=policy, inputs=inputs
+                run_evidence, memberships, prices, costs, benchmark if benchmark_frame is None else benchmark_frame,
+                cash if cash_frame is None else cash_frame, requested, policy=policy, inputs=inputs,
             )
             section = rank_validation_report_dict(
                 replay, validation, label=label,
-                requested_decision_times=times, excluded_decision_times=excluded,
+                requested_decision_times=requested, excluded_decision_times=skipped_times,
             )
             conflicts = run_evidence.attrs.get("fundamental_conflicts")
             if conflicts:
                 section["fundamental_conflicts"] = conflicts
             return section
+
+        def s01_section() -> dict[str, object]:
+            if s01["status"] != "built":
+                return {key: value for key, value in s01.items() if key in {"status", "reason", "projected_seconds", "sample_decision_times"}}
+            config, rows, steps = s01["config"], s01["rows"], s01["steps"][window_years]
+            sessions = inputs.sessions()
+            variants: dict[str, object] = {}
+            for holding, (times_h, excluded_h) in steps.items():
+                cash_h = _cash_frame(resolved_root, sessions, holding, base_policy.execution_delay_sessions)
+                rows_h = rows.loc[rows["known_at"].isin(times_h)]
+                frames = {name: comparator_frame(name, times_h, holding)[0] for name in config.benchmarks}
+                for top_n in config.top_n:
+                    policy_v = replace(
+                        base_policy, holding_period_sessions=holding, top_n=top_n, bottom_n=top_n,
+                        checksum=hashlib.sha256(f"{base_policy.checksum}|{config.sha256}|n={top_n}|h={holding}".encode()).hexdigest(),
+                        rankers={"s01": RankerSpec(_S01_VERSION, {}, "s01_score", "s01_eligible")},
+                    )
+                    variants[f"s01_n{top_n}_h{holding}"] = {
+                        "top_n": top_n, "holding_period_sessions": holding,
+                        "benchmarks": {
+                            name: replay_section(
+                                f"s01_n{top_n}_h{holding}_{name}_{window_years}y", policy_v, rows_h, benchmark_frame=frames[name],
+                                cash_frame=cash_h, decision_times=times_h, excluded_times=excluded_h,
+                            ) for name in config.benchmarks
+                        },
+                    }
+            eligibility = _s01_eligibility(rows, sorted({text for found, _ in steps.values() for text in found}))
+            funded = [item["decision_time"][:10] for item in eligibility if item["eligible"] > 0]
+            return {
+                "status": "evaluated", "version": _S01_VERSION, "config_sha256": config.sha256, "sector_basis": config.sector_basis,
+                "variants": variants, "eligibility": eligibility,
+                "dates_without_portfolio": sum(1 for item in eligibility if item["eligible"] == 0),
+                "first_date_with_portfolio": funded[0] if funded else None,
+                "seconds_per_decision_time": s01["info"]["seconds_per_decision_time"],
+                "forward_leg": {"status": "prospective_only", "first_consensus_known_at": s01["first_consensus_known_at"]},
+                "cost_basis": "round_trip_cost_on_every_position_every_period", "cross_section": "eligible_members",
+                "promotion_applied": False, "rank_authority": False, "execution_allowed": False,
+            }
 
         runs = [("price_factors", research_policy(base_policy, fundamentals=False), evidence)]
         if fundamentals.empty:
@@ -564,6 +906,7 @@ def build_rank_validation_report(
             }
         for label, policy, run_evidence in runs:
             sections[label] = replay_section(f"{label}_{window_years}y", policy, run_evidence)
+        sections["target_strategy_s01"] = s01_section()
         window["sections"] = sections
         return window
 

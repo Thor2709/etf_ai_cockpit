@@ -83,6 +83,7 @@ class RankerSpec:
     version: str
     weights: Mapping[str, float] = field(default_factory=dict)
     score_column: str | None = None
+    eligibility_column: str | None = None  # a member whose value here is not true is not in this ranker's cross-section
 
 
 @dataclass(frozen=True)
@@ -498,6 +499,8 @@ def replay_rank_panel(
         score_rows: list[dict[str, object]] = []
         for item in latest.to_dict("records"):
             for ranker, spec in active_policy.rankers.items():
+                if spec.eligibility_column and not _true_flag(item.get(spec.eligibility_column)):
+                    continue  # not in the cross-section of this ranker (S-01): no score is read
                 score = (
                     _float_or_none(item.get(spec.score_column))
                     if spec.score_column
@@ -528,6 +531,11 @@ def replay_rank_panel(
                 )
             if cutoff_text in insufficient:
                 break
+        if cutoff_text not in insufficient:
+            scored = {row["ranker"] for row in score_rows}
+            empty = next((name for name, spec in active_policy.rankers.items() if spec.eligibility_column and name not in scored), None)
+            if empty is not None:  # an eligibility ranker without a member makes the date insufficient
+                insufficient[cutoff_text] = f"no_eligible_members:{empty}"
         if cutoff_text in insufficient:
             continue
         date_rows = pd.DataFrame(score_rows)
