@@ -256,6 +256,7 @@ def test_b15_5_the_run_memo_and_a_fresh_book_give_equal_rates() -> None:
 def test_k04_1_the_snapshot_day_is_the_day_of_the_requested_currency() -> None:
     day, previous = date(2026, 11, 4), date(2026, 11, 3)
     frame = _quotes([(day, "USD/EUR", 0.90), (previous, "USD/EUR", 0.89), (previous, "NOK/EUR", 0.085)])
+    frame["ingested_at"] = pd.Timestamp("2026-11-04T23:00Z")  # not before the quote day
 
     today = build_fx_rate_snapshot(frame, decision_time=date(2026, 11, 5))
     nok = build_fx_rate_snapshot(frame, decision_time=date(2026, 11, 5), currency="NOK")
