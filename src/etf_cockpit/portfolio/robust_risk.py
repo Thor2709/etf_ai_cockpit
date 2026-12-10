@@ -414,6 +414,12 @@ def _oas_covariance(returns: pd.DataFrame) -> pd.DataFrame:
 
 
 def _ewma_covariance(returns: pd.DataFrame, lambda_: float) -> pd.DataFrame:
+    """EWMA covariance: weights that sum to 1, the weighted mean removed, no factor 1 / (1 - sum w^2).
+
+    This is the usual EWMA definition. At lambda 0.94 and 252 rows the unbiased factor would be 1.0319
+    (effective rows 32.3), so the variance is 3.1 % below it; a change moves every stored risk value.
+    """
+
     value = float(np.clip(lambda_, 0.0, 0.9999))
     observations = len(returns)
     if observations == 0:
