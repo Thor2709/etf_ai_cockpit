@@ -3,7 +3,7 @@
   "outputs": [
     {
       "path": ".github/status-transition-guard-manifest.json",
-      "sha256": "881c1a02b9f8f006625c301f18d690385f66b80bb3ef42423911a5b5485bb18c"
+      "sha256": "b4ef5acf8b93af765a616c93b1c3fa5db386eb6b60cc307f7fa15dc5bf6ce4f6"
     },
     {
       "path": "CHANGELOG.md",

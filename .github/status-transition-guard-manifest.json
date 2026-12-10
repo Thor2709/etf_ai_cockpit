@@ -2,7 +2,7 @@
   "allow_downgrades": false,
   "allow_other_status_changes": false,
   "allowed_status_transitions": [],
-  "base_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
+  "base_commit": "0b50a00e9793071b7cf39719e4ba2e6a13351c6d",
   "branch": "remediation/intake",
   "issue_ids": [],
   "registry_migration": {
