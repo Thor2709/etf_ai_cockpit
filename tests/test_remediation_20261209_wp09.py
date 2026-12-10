@@ -798,3 +798,206 @@ def test_f04_3_the_psd_boundary_is_relative_to_the_largest_entry(scale: float) -
     _scaled_equilibrium(scale, 1.0 + 5e-9)
     with pytest.raises(ValueError, match="positive semidefinite"):
         _scaled_equilibrium(scale, 1.0 + 2e-8)
+
+
+# ---- T-F07a ----------------------------------------------------------------------------------------------------
+
+from etf_cockpit.portfolio.risk_analytics import _limit_row, exposure_limit_report, underlying_holdings_exposure  # noqa: E402
+
+
+def _lookthrough_rows(etf: str, date: str, parts: list[tuple[object, object, str]]) -> list[dict[str, object]]:
+    return [{"etf_id": etf, "as_of_date": date, "holding_id": hid, "weight": weight, "sector": sector} for hid, weight, sector in parts]
+
+
+def test_f07_1_an_exact_repeat_of_one_constituent_row_counts_once() -> None:
+    holdings = pd.DataFrame(_lookthrough_rows("A", "2025-02-01", [("X", 0.2, "Tech"), ("X", 0.2, "Tech")]))
+    allocation = pd.DataFrame({"etf_id": ["A"], "current_weight": [0.5], "target_weight": [0.5]})
+    result = underlying_holdings_exposure(allocation, holdings, "sector")
+    assert float(result.loc[result["sector"] == "Tech", "current_weight"].iloc[0]) == pytest.approx(0.1, abs=1e-12)
+    assert factor_risk._lookthrough_map(holdings)["A"]["industry"]["Tech"] == pytest.approx(0.2, abs=1e-12)
+
+
+def test_f07_2_a_snapshot_with_an_invalid_weight_or_duplicate_is_rejected_not_repaired() -> None:
+    rows = (
+        _lookthrough_rows("F", "2025-02-01", [("X", 0.2, "FSec"), ("X", 0.3, "FSec")])
+        + _lookthrough_rows("G", "2025-02-01", [("Y", float("nan"), "GSec"), ("Z", 0.2, "GSec")])
+        + _lookthrough_rows("H", "2025-02-01", [("P", 0.7, "HSec"), ("Q", 0.4, "HSec")])
+        + _lookthrough_rows("K", "2025-01-01", [("O", 0.6, "OldSec")])
+        + _lookthrough_rows("K", "2025-02-01", [("N", 0.5, "NewSec")])
+    )
+    holdings = pd.DataFrame(rows)
+    kept, rejected = factor_risk.validated_lookthrough(holdings)
+    assert rejected == {
+        "F": "conflicting_duplicate_constituent",
+        "G": "invalid_weight",
+        "H": "weights_exceed_100_percent",
+    }
+    assert set(kept["etf_id"]) == {"K"}
+    assert set(kept["sector"]) == {"NewSec"}
+    allocation = pd.DataFrame({"etf_id": list("FGHK"), "current_weight": [0.25] * 4, "target_weight": [0.25] * 4})
+    exposure = underlying_holdings_exposure(allocation, holdings, "sector")
+    assert list(exposure["sector"]) == ["NewSec"]
+    assert set(factor_risk._lookthrough_map(holdings)) == {"K"}
+
+
+@pytest.mark.parametrize(
+    ("current", "limit", "status"),
+    [
+        (float("nan"), 0.3, "unavailable"),
+        (0.5, float("nan"), "unavailable"),
+        (-0.1, 0.3, "unavailable"),
+        (0.31, 0.3, "breach"),
+        (0.28, 0.3, "watch"),
+        (0.2, 0.3, "ok"),
+        (0.2, None, "info"),
+        (float("nan"), None, "unavailable"),
+    ],
+)
+def test_f07_3_a_limit_row_with_an_invalid_input_is_unavailable(current: float, limit: float | None, status: str) -> None:
+    assert _limit_row("etf", "A", current, limit)["status"] == status
+
+
+def test_f07_4_a_missing_weight_makes_its_limit_rows_unavailable_and_they_sort_first() -> None:
+    allocation = pd.DataFrame(
+        {
+            "etf_id": ["A", "B", "C", "D"],
+            "current_weight": [None, 0.1, 0.2, float("nan")],
+            "max_weight": [0.5, 0.5, 0.5, 0.5],
+            "sector": ["S0", "S1", "S2", "S2"],
+        }
+    )
+    report = exposure_limit_report(load_config(), allocation)
+    etf = report[report["risk_type"] == "etf"].set_index("bucket")
+    assert etf.loc["A", "status"] == "unavailable"
+    assert etf.loc["D", "status"] == "unavailable"
+    assert etf.loc["B", "status"] == "ok"
+    sector = report[report["risk_type"] == "sector"].set_index("bucket")
+    assert sector.loc["S2", "status"] == "unavailable"  # members 0.2 and NaN
+    assert sector.loc["S1", "status"] == "ok"
+    unavailable = int((report["status"] == "unavailable").sum())
+    assert list(report["status"].iloc[:unavailable]) == ["unavailable"] * unavailable
+
+
+# ---- T-G01 ----------------------------------------------------------------------------------------------------
+
+from etf_cockpit.portfolio.benchmark_relative_diagnostics import (  # noqa: E402
+    canonical_report_hash,
+    verify_benchmark_relative_report_against_evidence,
+)
+
+
+def _sealed(report, **changes):
+    changed = replace(report, **changes)
+    return replace(changed, report_hash=canonical_report_hash(changed))
+
+
+def _partial_country():
+    return _build([*_complete()[:3], _evidence("country", "US", 0.008, coverage=0.5), *_complete()[4:]])
+
+
+def _with_dimension(report, name: str, **changes):
+    dimensions = tuple(replace(item, **changes) if item.dimension == name else item for item in report.dimensions)
+    return replace(report, dimensions=dimensions)
+
+
+def test_g01_1_a_forged_status_confidence_or_coverage_with_a_new_hash_is_rejected() -> None:
+    report = _partial_country()
+    assert (report.status, report.confidence) == ("partial", "limited")
+    assert report.coverage == pytest.approx((5 + 0.5) / 6)
+    forged = _with_dimension(report, "country", status="available", coverage=1.0)
+    forged = _sealed(
+        forged,
+        status="available",
+        confidence="high",
+        coverage=1.0,
+        limitations=tuple(item for item in report.limitations if item != "country_coverage_partial"),
+    )
+    with pytest.raises(BenchmarkDiagnosticsError):
+        verify_benchmark_relative_report(forged)
+    for field, value in (
+        ("status", "available"),
+        ("confidence", "high"),
+        ("coverage", 1.0),
+        ("limitations", tuple(item for item in report.limitations if item != "country_coverage_partial")),
+        ("uncertainty", ("forged",)),
+    ):
+        with pytest.raises(BenchmarkDiagnosticsError, match="derived field"):
+            verify_benchmark_relative_report(_sealed(report, **{field: value}))
+
+
+@pytest.mark.parametrize("change", [{"status": "available"}, {"unresolved_weight": 0.3}, {"limitations": ("forged",)}])
+def test_g01_2_a_dimension_that_does_not_follow_from_its_contributions_is_rejected(change: dict[str, object]) -> None:
+    forged = _sealed(_with_dimension(_partial_country(), "country", **change))
+    with pytest.raises(BenchmarkDiagnosticsError, match="dimension status"):
+        verify_benchmark_relative_report(forged)
+
+
+@pytest.mark.parametrize("field", ["known_at", "effective_at"])
+def test_g01_3_nested_evidence_after_the_cutoff_is_rejected(field: str) -> None:
+    report = _build()
+    first = report.dimensions[0]
+    late = replace(first.contributions[0], **{field: "2025-02-05T00:00:01Z"})
+    forged = _sealed(_with_dimension(report, first.dimension, contributions=(late, *first.contributions[1:])))
+    with pytest.raises(BenchmarkDiagnosticsError, match="later than the cut-off"):
+        verify_benchmark_relative_report(forged)
+    row = {**dict(report.source_evidence[0]), field: "2025-02-05T00:00:01Z"}
+    forged = _sealed(report, source_evidence=(row, *report.source_evidence[1:]))
+    with pytest.raises(BenchmarkDiagnosticsError, match="later than the cut-off"):
+        verify_benchmark_relative_report(forged)
+
+
+def test_g01_4_the_residual_has_exactly_one_source_row() -> None:
+    report = _build()
+    assert report.residual == pytest.approx(0.002)
+    without = tuple(row for row in report.source_evidence if row["dimension"] != "residual")
+    with pytest.raises(BenchmarkDiagnosticsError, match="exactly one source row"):
+        verify_benchmark_relative_report(_sealed(report, source_evidence=without))
+    no_residual = _build([row for row in _complete() if row.dimension != "residual"])
+    assert no_residual.residual is None
+    residual_row = next(row for row in report.source_evidence if row["dimension"] == "residual")
+    with pytest.raises(BenchmarkDiagnosticsError, match="exactly one source row"):
+        verify_benchmark_relative_report(_sealed(no_residual, source_evidence=(*no_residual.source_evidence, residual_row)))
+
+
+def test_g01_5_the_report_tolerance_is_in_range() -> None:
+    report = _build()
+    for tolerance in (1.0, 0.0):
+        with pytest.raises(BenchmarkDiagnosticsError, match="tolerance"):
+            verify_benchmark_relative_report(_sealed(report, reconciliation_tolerance=tolerance))
+    edge = build_benchmark_relative_report(
+        portfolio_id="P1",
+        benchmark_id="B1",
+        cutoff_at=CUTOFF,
+        returns=[_return("portfolio", "P1", 0.04), _return("benchmark", "B1", 0.03)],
+        evidence=_complete(),
+        tolerance=1e-8,
+    )
+    assert verify_benchmark_relative_report(edge) is True
+
+
+def test_g01_6_the_evidence_verifier_rebuilds_the_report_from_the_supplied_evidence() -> None:
+    returns = [_return("portfolio", "P1", 0.04), _return("benchmark", "B1", 0.03)]
+    report = _build(returns=returns)
+    assert report.model_version == "benchmark-relative-diagnostics-v2"
+    assert verify_benchmark_relative_report_against_evidence(report, returns=returns, evidence=_complete()) is True
+    changed = _complete()
+    changed[0] = replace(changed[0], contribution=changed[0].contribution + 1e-6)
+    with pytest.raises(BenchmarkDiagnosticsError, match="rebuild"):
+        verify_benchmark_relative_report_against_evidence(report, returns=returns, evidence=changed)
+    half = [_return("portfolio", "P1", 0.04, coverage=0.5), _return("benchmark", "B1", 0.03)]
+    with pytest.raises(BenchmarkDiagnosticsError, match="rebuild"):
+        verify_benchmark_relative_report_against_evidence(report, returns=half, evidence=_complete())
+
+
+def test_g01_7_every_report_that_the_builder_makes_passes_the_verifier() -> None:
+    not_reconciled = [*_complete()[:5], _evidence("factor", "Momentum", 0.006), _complete()[6]]
+    reports = [
+        _build(),
+        _partial_country(),
+        _build([row for row in _complete() if row.dimension != "residual"]),
+        _build(not_reconciled),
+    ]
+    assert [report.status for report in reports] == ["available", "partial", "partial", "partial"]
+    assert "contributions_do_not_reconcile" in reports[3].limitations
+    for report in reports:
+        assert verify_benchmark_relative_report(report) is True

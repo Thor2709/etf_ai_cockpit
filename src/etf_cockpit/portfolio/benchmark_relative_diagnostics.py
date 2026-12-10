@@ -214,11 +214,6 @@ def build_benchmark_relative_report(
     reconciliation_gap = relative_return - component_sum - (residual or 0.0)
 
     diagnostics: list[DimensionDiagnostic] = []
-    limitations: list[str] = [
-        "attribution_is_supplied_evidence_not_causal_truth",
-        "confidence_is_completeness_and_reconciliation_not_estimation_reliability",
-    ]
-    uncertainties: set[str] = set()
     for dimension in DIMENSIONS:
         rows = sorted(
             (row for row in selected if row.dimension == dimension),
@@ -228,59 +223,18 @@ def build_benchmark_relative_report(
                 row.source_id,
             ),
         )
-        contributions = tuple(_contribution(row) for row in rows)
-        if not rows:
-            status: Literal["available", "partial", "unavailable"] = "unavailable"
-            coverage = 0.0
-            unresolved = 0.0
-            dimension_limits = (f"{dimension}_evidence_unavailable",)
-            limitations.extend(dimension_limits)
-        else:
-            coverage = min(row.coverage for row in rows)
-            unresolved = math.fsum(row.unresolved_weight for row in rows)
-            partial = (
-                coverage < 1.0
-                or unresolved > tolerance
-                or any(row.limitations for row in rows)
-            )
-            status = "partial" if partial else "available"
-            dimension_limits = tuple(
-                sorted({item for row in rows for item in row.limitations})
-            )
-            if partial:
-                limitations.append(f"{dimension}_coverage_partial")
-            uncertainties.update(row.uncertainty for row in rows if row.uncertainty)
         diagnostics.append(
-            DimensionDiagnostic(
-                dimension=dimension,
-                status=status,
-                coverage=coverage,
-                unresolved_weight=unresolved,
-                contributions=contributions,
-                limitations=dimension_limits,
+            _dimension_diagnostic(
+                dimension, tuple(_contribution(row) for row in rows), tolerance
             )
         )
-
-    reconciled = abs(reconciliation_gap) <= tolerance
-    if not reconciled:
-        limitations.append("contributions_do_not_reconcile")
-    missing = any(item.status == "unavailable" for item in diagnostics)
     return_coverage = min(portfolio.coverage, benchmark.coverage)
-    if return_coverage < 1.0:
-        limitations.append("return_coverage_partial")
-    partial = (
-        missing
-        or any(item.status == "partial" for item in diagnostics)
-        or not reconciled
-        or residual is None
-        or return_coverage < 1.0
-    )
-    if residual is None:
-        limitations.append("explicit_residual_unavailable")
-    status = "partial" if partial else "available"
-    coverage = math.fsum(item.coverage for item in diagnostics) / len(DIMENSIONS)
-    confidence: Literal["high", "limited", "unavailable"] = (
-        "high" if status == "available" else "limited"
+    summary = _derived_summary(
+        diagnostics,
+        reconciliation_gap=reconciliation_gap,
+        residual=residual,
+        tolerance=tolerance,
+        return_coverage=return_coverage,
     )
 
     source_evidence = tuple(
@@ -307,7 +261,7 @@ def build_benchmark_relative_report(
     )
     report = BenchmarkRelativeReport(
         model_version=MODEL_VERSION,
-        status=status,
+        status=summary["status"],  # type: ignore[arg-type]
         portfolio_id=portfolio_id,
         benchmark_id=benchmark_id,
         currency=portfolio.currency,
@@ -324,16 +278,95 @@ def build_benchmark_relative_report(
         reconciliation_gap=reconciliation_gap,
         reconciliation_tolerance=tolerance,
         dimensions=tuple(diagnostics),
-        coverage=coverage,
+        coverage=summary["coverage"],  # type: ignore[arg-type]
         return_coverage=return_coverage,
-        confidence=confidence,
-        uncertainty=tuple(sorted(uncertainties)),
-        limitations=tuple(sorted(set(limitations))),
+        confidence=summary["confidence"],  # type: ignore[arg-type]
+        uncertainty=summary["uncertainty"],  # type: ignore[arg-type]
+        limitations=summary["limitations"],  # type: ignore[arg-type]
         source_evidence=source_evidence,
         execution_allowed=False,
         report_hash="",
     )
     return replace(report, report_hash=canonical_report_hash(report))
+
+
+def _dimension_diagnostic(
+    dimension: str, contributions: tuple[Contribution, ...], tolerance: float
+) -> DimensionDiagnostic:
+    """The one rule for the status of a dimension; the builder and the verifier both call it."""
+
+    if not contributions:
+        return DimensionDiagnostic(
+            dimension, "unavailable", 0.0, 0.0, (), (f"{dimension}_evidence_unavailable",)
+        )
+    coverage = min(item.coverage for item in contributions)
+    unresolved = math.fsum(item.unresolved_weight for item in contributions)
+    partial = (
+        coverage < 1.0
+        or unresolved > tolerance
+        or any(item.limitations for item in contributions)
+    )
+    limits = tuple(sorted({text for item in contributions for text in item.limitations}))
+    return DimensionDiagnostic(
+        dimension,
+        "partial" if partial else "available",
+        coverage,
+        unresolved,
+        contributions,
+        limits,
+    )
+
+
+def _derived_summary(
+    diagnostics: Iterable[DimensionDiagnostic],
+    *,
+    reconciliation_gap: float,
+    residual: float | None,
+    tolerance: float,
+    return_coverage: float,
+) -> dict[str, object]:
+    """The five report fields that follow from the dimensions; the builder and the verifier both call it."""
+
+    diagnostics = tuple(diagnostics)
+    limitations = {
+        "attribution_is_supplied_evidence_not_causal_truth",
+        "confidence_is_completeness_and_reconciliation_not_estimation_reliability",
+    }
+    for item in diagnostics:
+        if item.status != "available":
+            limitations.add(
+                f"{item.dimension}_"
+                f"{'evidence_unavailable' if item.status == 'unavailable' else 'coverage_partial'}"
+            )
+    reconciled = abs(reconciliation_gap) <= tolerance
+    if not reconciled:
+        limitations.add("contributions_do_not_reconcile")
+    if residual is None:
+        limitations.add("explicit_residual_unavailable")
+    if return_coverage < 1.0:
+        limitations.add("return_coverage_partial")
+    available = (
+        reconciled
+        and residual is not None
+        and return_coverage >= 1.0
+        and all(item.status == "available" for item in diagnostics)
+    )
+    return {
+        "status": "available" if available else "partial",
+        "confidence": "high" if available else "limited",
+        "coverage": math.fsum(item.coverage for item in diagnostics) / len(DIMENSIONS),
+        "limitations": tuple(sorted(limitations)),
+        "uncertainty": tuple(
+            sorted(
+                {
+                    c.uncertainty
+                    for item in diagnostics
+                    for c in item.contributions
+                    if c.uncertainty
+                }
+            )
+        ),
+    }
 
 
 def canonical_report_hash(report: BenchmarkRelativeReport) -> str:
@@ -346,7 +379,11 @@ def canonical_report_hash(report: BenchmarkRelativeReport) -> str:
 
 
 def verify_benchmark_relative_report(report: BenchmarkRelativeReport) -> bool:
-    """Strictly verify nested structure, authority, identity, arithmetic and hash."""
+    """Strictly verify nested structure, authority, identity, arithmetic, derived fields and hash.
+
+    Proves internal consistency and hash integrity. A forged report with consistent content passes; use
+    ``verify_benchmark_relative_report_against_evidence`` for authenticity.
+    """
 
     if not isinstance(report, BenchmarkRelativeReport):
         raise BenchmarkDiagnosticsError("report must be a BenchmarkRelativeReport")
@@ -424,11 +461,74 @@ def verify_benchmark_relative_report(report: BenchmarkRelativeReport) -> bool:
             raise BenchmarkDiagnosticsError("nested source identity mismatch")
         _authority(source.get("source_authority"), "source_authority")
         _checksum(source.get("source_checksum"))
+    tolerance = report.reconciliation_tolerance
+    if not 0 < tolerance <= 1e-8:
+        raise BenchmarkDiagnosticsError("report tolerance is out of range")
+    cutoff = _timestamp(report.cutoff_at, "cutoff_at")
+    stamped = [c for d in report.dimensions for c in d.contributions]
+    if any(
+        _timestamp(c.known_at, "known_at") > cutoff
+        or _timestamp(c.effective_at, "effective_at") > cutoff
+        for c in stamped
+    ) or any(
+        _timestamp(s.get(k), k) > cutoff
+        for s in report.source_evidence
+        for k in ("known_at", "effective_at")
+    ):
+        raise BenchmarkDiagnosticsError("nested evidence is later than the cut-off")
+    for dimension in report.dimensions:
+        if dimension != _dimension_diagnostic(
+            dimension.dimension, dimension.contributions, tolerance
+        ):
+            raise BenchmarkDiagnosticsError(
+                "dimension status does not match its contributions"
+            )
+    residual_rows = sum(
+        1 for s in report.source_evidence if s.get("dimension") == "residual"
+    )
+    if residual_rows != (0 if report.residual is None else 1):
+        raise BenchmarkDiagnosticsError("residual must have exactly one source row")
+    summary = _derived_summary(
+        report.dimensions,
+        reconciliation_gap=report.reconciliation_gap,
+        residual=report.residual,
+        tolerance=tolerance,
+        return_coverage=report.return_coverage,
+    )
+    for name, value in summary.items():
+        if getattr(report, name) != value:
+            raise BenchmarkDiagnosticsError(
+                f"derived field {name} does not match the report content"
+            )
     if (
         not _SHA256.fullmatch(report.report_hash)
         or canonical_report_hash(report) != report.report_hash
     ):
         raise BenchmarkDiagnosticsError("report hash verification failed")
+    return True
+
+
+def verify_benchmark_relative_report_against_evidence(
+    report: BenchmarkRelativeReport,
+    *,
+    returns: Iterable[ReturnObservation],
+    evidence: Iterable[AttributionEvidence],
+) -> bool:
+    """Prove that the report is what the builder makes from this evidence."""
+
+    verify_benchmark_relative_report(report)
+    rebuilt = build_benchmark_relative_report(
+        portfolio_id=report.portfolio_id,
+        benchmark_id=report.benchmark_id,
+        cutoff_at=report.cutoff_at,
+        returns=returns,
+        evidence=evidence,
+        tolerance=report.reconciliation_tolerance,
+    )
+    if _plain(rebuilt) != _plain(report):
+        raise BenchmarkDiagnosticsError(
+            "report does not match a rebuild from the supplied evidence"
+        )
     return True
 
 
@@ -930,4 +1030,5 @@ __all__ = [
     "build_relative_performance",
     "canonical_report_hash",
     "verify_benchmark_relative_report",
+    "verify_benchmark_relative_report_against_evidence",
 ]

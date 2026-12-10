@@ -12,6 +12,7 @@ import pytest
 from etf_cockpit.analysis.fixed_income_risk import calculate_fixed_income_risk
 from etf_cockpit.portfolio.benchmark_relative_diagnostics import (
     BenchmarkDiagnosticsError,
+    _derived_summary,
     canonical_report_hash,
     verify_benchmark_relative_report,
 )
@@ -196,6 +197,17 @@ def test_c_c2_s12_n003_verifier_sums_contributions_exactly_like_the_builder() ->
         component_sum=total,
         reconciliation_gap=gap,
         report_hash="",
+    )
+    # T-G01 (REAUDIT-021): the verifier now recomputes the derived fields; the forged gap gets consistent derived fields.
+    rebuilt = replace(
+        rebuilt,
+        **_derived_summary(
+            rebuilt.dimensions,
+            reconciliation_gap=gap,
+            residual=rebuilt.residual,
+            tolerance=rebuilt.reconciliation_tolerance,
+            return_coverage=rebuilt.return_coverage,
+        ),
     )
     rebuilt = replace(rebuilt, report_hash=canonical_report_hash(rebuilt))
     verify_benchmark_relative_report(rebuilt)  # must not reject on summation order alone
