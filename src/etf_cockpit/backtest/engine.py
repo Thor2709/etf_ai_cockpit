@@ -2719,7 +2719,9 @@ def run_backtest(
     for name in strategies:
         assert_long_only(weights[name])
     for name in strategies:
-        metrics = performance_metrics(equity_curves[name], benchmark=benchmark, turnover=turnover[name], cost_drag=cost_drag[name])
+        metrics = performance_metrics(
+            equity_curves[name], benchmark=benchmark, turnover=turnover[name], cost_drag=cost_drag[name], sessions=selected_raw.index
+        )
         metrics["benchmark_id"] = canonical_benchmark_id
         metrics["benchmark_status"] = "available" if canonical_benchmark_id else "unavailable"
         if canonical_benchmark_id is None:

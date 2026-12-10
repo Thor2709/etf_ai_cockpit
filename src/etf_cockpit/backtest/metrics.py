@@ -27,8 +27,12 @@ def tail_event_diagnostics(
     *,
     volatility: pd.Series | None = None,
     regime: pd.Series | None = None,
+    sessions: pd.DatetimeIndex | None = None,
 ) -> dict[str, object]:
     """Return deterministic, descriptive tail and loss-cluster evidence.
+
+    ``sessions`` is the session grid of the market: with it a return over a skipped session is not a one-session return
+    (``multi_session_return_count`` counts those pairs); drawdown and the end values read the series as given.
 
     ``benchmark`` is retained for API compatibility but is not used: benchmark
     tail dependence is outside this slice. Optional volatility and regime
@@ -40,10 +44,11 @@ def tail_event_diagnostics(
     raw = _normalise_series(equity)
     if raw.index.has_duplicates:
         return _empty_tail_diagnostics()
-    observed_returns = _observed_returns(raw)
+    multi_session = _multi_session_return_count(raw, sessions)
+    observed_returns = _observed_returns(raw, sessions)
     returns = observed_returns.dropna()
     if returns.empty:
-        return _empty_tail_diagnostics()
+        return _empty_tail_diagnostics(multi_session)
 
     drawdown_start, drawdown_end, drawdown_duration = _worst_drawdown_window(raw)
     longest_cluster = 0
@@ -78,6 +83,7 @@ def tail_event_diagnostics(
         ),
         "worst_drawdown_duration_sessions": drawdown_duration,
         "observed_session_count": int((raw.notna() & (raw > 0)).sum()),
+        "multi_session_return_count": multi_session,
         "loss_cluster_max_days": longest_cluster,
         "largest_negative_period_return": float(returns.min()) if not negative_returns.empty else None,
         "largest_negative_period_date": _as_date(largest_negative_date) if not negative_returns.empty else None,
@@ -108,11 +114,29 @@ def _normalise_series(values: pd.Series | None) -> pd.Series:
     return pd.to_numeric(values, errors="coerce").replace([np.inf, -np.inf], np.nan).sort_index(kind="mergesort")
 
 
-def _observed_returns(values: pd.Series) -> pd.Series:
+def _on_sessions(values: pd.Series, sessions: pd.DatetimeIndex | None) -> pd.Series:
+    """The series on the session grid (a skipped session is a NaN row); without a grid, as given."""
+
+    return values if sessions is None else values.reindex(sessions.union(values.index))
+
+
+def _usable_returns(values: pd.Series) -> pd.Series:
     # A fall to zero is a -100 % return; a negative value stays invalid and a value after zero has no return.
     previous = values.shift(1)
-    usable = values.notna() & (values >= 0) & previous.notna() & (previous > 0)
-    return values.pct_change(fill_method=None).where(usable).replace([np.inf, -np.inf], np.nan)
+    return values.notna() & (values >= 0) & previous.notna() & (previous > 0)
+
+
+def _observed_returns(values: pd.Series, sessions: pd.DatetimeIndex | None = None) -> pd.Series:
+    values = _on_sessions(values, sessions)
+    return values.pct_change(fill_method=None).where(_usable_returns(values)).replace([np.inf, -np.inf], np.nan)
+
+
+def _multi_session_return_count(values: pd.Series, sessions: pd.DatetimeIndex | None) -> int:
+    """Valid neighbour pairs of the series that are not neighbours on the session grid."""
+
+    if sessions is None:
+        return 0
+    return int(_usable_returns(values).sum() - _usable_returns(_on_sessions(values, sessions)).sum())
 
 
 def _valid_segments(values: pd.Series) -> list[pd.Series]:
@@ -175,7 +199,7 @@ def _window_return(returns: pd.Series, window: int) -> float | None:
     return float(values.min()) if values.notna().any() else None
 
 
-def _empty_tail_diagnostics() -> dict[str, object]:
+def _empty_tail_diagnostics(multi_session_return_count: int = 0) -> dict[str, object]:
     return {
         "diagnostic_method": "historical_tail_diagnostics.v2",
         "diagnostic_status": "unavailable",
@@ -188,6 +212,7 @@ def _empty_tail_diagnostics() -> dict[str, object]:
         "worst_drawdown_duration_days": None,
         "worst_drawdown_duration_sessions": None,
         "observed_session_count": 0,
+        "multi_session_return_count": multi_session_return_count,
         "loss_cluster_max_days": 0,
         "largest_negative_period_return": None,
         "largest_negative_period_date": None,
@@ -485,6 +510,7 @@ def performance_metrics(
     cost_drag: float = 0.0,
     *,
     periods_per_year: float | None = None,
+    sessions: pd.DatetimeIndex | None = None,
 ) -> dict[str, object]:
     """Return and risk metrics of one equity curve; an unavailable value is ``None`` with a reason, never 0.0.
 
@@ -501,14 +527,14 @@ def performance_metrics(
 
     # Detect insolvency / total loss before positive-only filtering can erase ruin.
     if len(observed) >= 2 and float(observed.iloc[0]) > 0.0 and bool((observed <= 0.0).any()):
-        return _ruin_metrics(raw_equity, benchmark, turnover, cost_drag)
+        return _ruin_metrics(raw_equity, benchmark, turnover, cost_drag, sessions)
 
     equity = _clean_series(raw_equity)
     if len(equity) < 3:
-        return _unavailable_metrics(raw_equity, benchmark, turnover, cost_drag, "fewer_than_three_valid_observations")
-    returns = _adjacent_log_returns(raw_equity)
+        return _unavailable_metrics(raw_equity, benchmark, turnover, cost_drag, "fewer_than_three_valid_observations", sessions)
+    returns = _adjacent_log_returns(raw_equity, sessions)
     if len(returns) < 2:
-        return _unavailable_metrics(raw_equity, benchmark, turnover, cost_drag, "fewer_than_two_adjacent_returns")
+        return _unavailable_metrics(raw_equity, benchmark, turnover, cost_drag, "fewer_than_two_adjacent_returns", sessions)
     # The annualisation span covers the elapsed sessions, gaps included.
     valid_positions = np.flatnonzero((raw_equity.notna() & (raw_equity > 0)).to_numpy())
     inferred_periods, _ = _infer_periods_per_year(
@@ -558,7 +584,7 @@ def performance_metrics(
             bench_raw = _normalise_series(benchmark)
             if not bench_raw.index.has_duplicates:
                 # Both series are measured over the same start and end dates (the benchmark on the equity grid).
-                bench_returns = _adjacent_log_returns(bench_raw.reindex(raw_equity.index))
+                bench_returns = _adjacent_log_returns(bench_raw.reindex(raw_equity.index), sessions)
                 aligned = pd.concat([returns, bench_returns], axis=1, sort=False).dropna()
                 if len(aligned) >= 2:
                     active = aligned.iloc[:, 0] - aligned.iloc[:, 1]
@@ -579,7 +605,7 @@ def performance_metrics(
         "unavailable_reason": None,
         "ratio_unavailable_reasons": ";".join(sorted(unavailable_ratios)),
         **_payoff_diagnostics(returns),
-        **tail_event_diagnostics(raw_equity, benchmark=benchmark),
+        **tail_event_diagnostics(raw_equity, benchmark=benchmark, sessions=sessions),
     }
 
 
@@ -588,6 +614,7 @@ def _ruin_metrics(
     benchmark: pd.Series | None,
     turnover: float,
     cost_drag: float,
+    sessions: pd.DatetimeIndex | None = None,
 ) -> dict[str, object]:
     return {
         "cagr": -1.0,
@@ -603,7 +630,7 @@ def _ruin_metrics(
         "unavailable_reason": None,
         "ratio_unavailable_reasons": "sharpe:ruin;sortino:ruin",
         **_payoff_diagnostics(pd.Series(dtype=float)),
-        **tail_event_diagnostics(raw_equity, benchmark=benchmark),
+        **tail_event_diagnostics(raw_equity, benchmark=benchmark, sessions=sessions),
     }
 
 
@@ -613,6 +640,7 @@ def _unavailable_metrics(
     turnover: float,
     cost_drag: float,
     reason: str,
+    sessions: pd.DatetimeIndex | None = None,
 ) -> dict[str, object]:
     """Too little evidence for a return metric: each one is None with the reason; never 0.0."""
 
@@ -633,13 +661,14 @@ def _unavailable_metrics(
         "unavailable_reason": reason,
         "ratio_unavailable_reasons": "",
         **_payoff_diagnostics(pd.Series(dtype=float)),
-        **(_empty_tail_diagnostics() if duplicates else tail_event_diagnostics(raw_equity, benchmark=benchmark)),
+        **(_empty_tail_diagnostics() if duplicates else tail_event_diagnostics(raw_equity, benchmark=benchmark, sessions=sessions)),
     }
 
 
-def _adjacent_log_returns(values: pd.Series) -> pd.Series:
-    """Log returns between consecutive observations that are both valid; a gap is never bridged."""
+def _adjacent_log_returns(values: pd.Series, sessions: pd.DatetimeIndex | None = None) -> pd.Series:
+    """Log returns between consecutive observations that are both valid; a gap is never bridged, a skipped session is a gap."""
 
+    values = _on_sessions(values, sessions)
     valid = values.notna() & (values > 0)
     adjacent = valid & valid.shift(1, fill_value=False)
     clean = values.where(valid)
@@ -655,6 +684,12 @@ def _payoff_diagnostics(returns: pd.Series) -> dict[str, object]:
     )
     clean = returns.replace([np.inf, -np.inf], np.nan).dropna().astype(float)
     nonzero = clean[clean != 0]
+    # The payoff statistics read the active periods (zero returns removed); the mean of all periods and the active share say what that leaves out.
+    basis = {
+        "payoff_basis": "active_periods",
+        "active_period_fraction": float(len(nonzero) / len(clean)) if len(clean) else None,
+        "expected_value_all_periods": float(clean.mean()) if len(clean) else None,
+    }
     if nonzero.empty:
         return {
             "return_hit_rate": None,
@@ -662,6 +697,7 @@ def _payoff_diagnostics(returns: pd.Series) -> dict[str, object]:
             "average_loss_return": None,
             "payoff_ratio": None,
             "expected_value_per_period": None,
+            **basis,
             "payoff_asymmetry_warning": "insufficient_return_distribution",
             "skew": None,
             "payoff_profile": "insufficient data",
@@ -733,6 +769,7 @@ def _payoff_diagnostics(returns: pd.Series) -> dict[str, object]:
         "average_loss_return": None if average_loss is None else round(average_loss, 6),
         "payoff_ratio": None if payoff_ratio is None else round(payoff_ratio, 4),
         "expected_value_per_period": None if expected_value is None else round(expected_value, 6),
+        **basis,
         "payoff_asymmetry_warning": warning,
         "skew": None if skew is None else round(skew, 6),
         "payoff_profile": payoff_profile,
