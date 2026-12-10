@@ -4,6 +4,8 @@ version: decision-cutover-v1.0.0
 # Conservative typed defaults; see rank_validation.py for the cited rule.
 replay:
   holding_period_sessions: 21
+  # the replay trades at the close of the first session after the cut-off (REAUDIT-033)
+  execution_delay_sessions: 1
   minimum_universe_support: 20
 
 validation:

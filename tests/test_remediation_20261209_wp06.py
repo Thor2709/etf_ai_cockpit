@@ -432,3 +432,168 @@ def test_d01_4_a_neutral_group_whose_top_row_has_no_outcome_gives_no_spread_for_
     policy = _metric_policy(top_n=1, bottom_n=1, minimum_universe_support=4, minimum_group_support=2)
     neutral = rv._neutral_metrics(panel, "sector", policy)
     assert neutral["top_minus_bottom_mean"] == pytest.approx(0.3, abs=1e-12)  # the second date only; present: a replacement top
+
+
+# ---------------------------------------------------------------- T-D02
+
+_DAYS = [date(2024, 1, 2), date(2024, 1, 3), date(2024, 1, 4), date(2024, 1, 5), date(2024, 1, 8)]  # D-1, D, D+1, D+2, D+3
+_CUT = pd.Timestamp("2024-01-03T23:59:59Z")  # the decision cut-off of day D
+
+
+def _stamp(day: date, hour: int = 22) -> pd.Timestamp:
+    return pd.Timestamp(f"{day.isoformat()}T{hour:02d}:00:00Z")
+
+
+def _closes(closes, known=None, **extra) -> pd.DataFrame:
+    stamps = known or [_stamp(day) for day in _DAYS[: len(closes)]]
+    return pd.DataFrame({"instrument_id": "A", "date": _DAYS[: len(closes)], "known_at": stamps,
+                         "adjusted_close": closes, **extra})
+
+
+def _both_paths(frame: pd.DataFrame):
+    """The batch path (unique dates) and the revision path (a repeated date with the same value)."""
+
+    return [frame, pd.concat([frame, frame.iloc[[0]].assign(known_at=_stamp(frame["date"].iloc[0], 23))], ignore_index=True)]
+
+
+def test_d02_1_the_entry_is_the_close_of_the_first_session_after_the_cutoff() -> None:
+    frame = _closes([100.0, 150.0, 150.0, 150.0, 150.0], known=[_stamp(_DAYS[0]), _stamp(_DAYS[1], 23) + pd.Timedelta(hours=2)]
+                    + [_stamp(day) for day in _DAYS[2:]])  # the close of D is stamped after the cut-off
+    entry, target = rv._window_sessions(_DAYS, _CUT, 1, 2)
+    assert (entry, target) == (_DAYS[2], _DAYS[4])
+    for variant in _both_paths(frame):
+        assert rv._forward_returns(variant, [_CUT], [target], entries=[entry]) == [(0.0, "available")]
+    assert rv._forward_returns(frame, [_CUT], [_DAYS[3]])[0][0] == pytest.approx(0.5)  # entries=None keeps the present rule
+
+
+def test_d02_2_a_reconstructed_stamp_does_not_move_the_entry_to_the_decision_day() -> None:
+    frame = _closes([100.0, 100.0, 110.0, 115.0, 121.0])
+    entry, target = rv._window_sessions(_DAYS, _CUT, 1, 2)
+    for variant in _both_paths(frame):
+        assert rv._forward_returns(variant, [_CUT], [target], entries=[entry])[0] == (pytest.approx(121.0 / 110.0 - 1.0, abs=1e-12), "available")
+
+
+def test_d02_3_no_row_on_the_entry_session_has_no_outcome_and_no_older_close_stands_in() -> None:
+    frame = _closes([100.0, 100.0, 110.0, 115.0, 121.0]).drop(index=2)
+    for variant in _both_paths(frame.reset_index(drop=True)):
+        assert rv._forward_returns(variant, [_CUT], [_DAYS[4]], entries=[_DAYS[2]]) == [(None, "entry_session_price_unavailable")]
+
+
+def test_d02_4_the_later_known_revision_of_the_entry_close_is_used() -> None:
+    frame = pd.DataFrame({
+        "instrument_id": "A", "date": [_DAYS[1], _DAYS[2], _DAYS[2], _DAYS[3]],
+        "known_at": [_stamp(_DAYS[1]), _stamp(_DAYS[2]), _stamp(date(2024, 1, 8)), _stamp(_DAYS[3])],
+        "adjusted_close": [100.0, 110.0, 120.0, 121.0],
+    })
+    revised = rv._forward_returns(frame, [_CUT], [_DAYS[3]], entries=[_DAYS[2]])
+    assert revised[0] == (pytest.approx(121.0 / 120.0 - 1.0, abs=1e-12), "available")
+    first = rv._forward_returns(frame, [_CUT], [_DAYS[3]], entries=[_DAYS[2]], outcome_known_by=_stamp(date(2024, 1, 6)))
+    assert first[0] == (pytest.approx(121.0 / 110.0 - 1.0, abs=1e-12), "available")
+
+
+def test_d02_5_a_delisting_row_on_the_entry_session_gives_the_delisting_payoff() -> None:
+    frame = _closes([100.0, 100.0, 40.0, 40.0, 40.0], delisted=[False, False, True, False, False],
+                    delisting_return=[np.nan, np.nan, -1.0, np.nan, np.nan])
+    for variant in _both_paths(frame):
+        assert rv._forward_returns(variant, [_CUT], [_DAYS[4]], entries=[_DAYS[2]]) == [(-1.0, "available_delisting_return")]
+
+
+def test_d02_6_the_policy_requires_a_positive_execution_delay(tmp_path) -> None:
+    text = (rv._DEFAULT_POLICY_PATH).read_text(encoding="utf-8")
+    assert rv.load_rank_validation_policy().execution_delay_sessions == 1
+    for name, content in (("missing", text.replace("  execution_delay_sessions: 1\n", "")),
+                          ("zero", text.replace("execution_delay_sessions: 1", "execution_delay_sessions: 0"))):
+        path = tmp_path / f"{name}.yaml"
+        path.write_text(content, encoding="utf-8")
+        assert content != text
+        with pytest.raises(ValueError):
+            rv.load_rank_validation_policy(path)
+
+
+def test_d02_7_the_exit_session_of_one_date_is_the_entry_session_of_the_next() -> None:
+    sessions = [day.date() for day in pd.bdate_range("2023-01-02", periods=400)]
+    windows = [rv._window_sessions(sessions, pd.Timestamp(f"{sessions[position].isoformat()}T23:59:59Z"), 1, 21)
+               for position in range(0, 15 * 21, 21)]
+    assert all(entry is not None and exit_ is not None for entry, exit_ in windows)
+    assert all(windows[k][1] == windows[k + 1][0] for k in range(len(windows) - 1))
+    assert rv._window_sessions(sessions, pd.Timestamp(f"{sessions[-2].isoformat()}T23:59:59Z"), 1, 2) == (sessions[-1], None)
+
+
+def test_d02_9_the_cash_window_starts_at_the_entry_session() -> None:
+    from etf_cockpit.data.ecb_cash import forward_cash_returns
+
+    days = [date(2026, 1, day) for day in (5, 6, 7, 8, 9)]
+    rates = pd.DataFrame({"rate_date": days, "rate_pct": 3.6, "source": "estr"})
+    table = forward_cash_returns(rates, days[:4], 2, 1)
+    first = table.iloc[0]
+    assert len(table) == 1 and first["decision_date"] == "2026-01-05"
+    assert (first["forward_window_start"], first["forward_window_end"]) == ("2026-01-06", "2026-01-08")
+    assert first["net_return"] == pytest.approx(1.0001 ** 2 - 1.0, abs=1e-12)
+    assert (first["currency"], first["comparator_id"], first["return_basis"]) == ("EUR", "ecb_overnight_cash", "simple_total_return")
+
+
+def _comparator(**changes) -> pd.DataFrame:
+    row = {"decision_date": "2024-01-03", "net_return": 0.01, "forward_window_start": "2024-01-04",
+           "forward_window_end": "2024-01-08", "currency": "EUR", "comparator_id": "bench", "return_basis": "simple_total_return"}
+    return pd.DataFrame([row | changes])
+
+
+def test_d03_6_a_comparator_row_must_carry_the_window_of_the_stock_return() -> None:
+    entry, target = _DAYS[2], _DAYS[4]
+    assert rv._outcome_for_date(_comparator(), "2024-01-03", entry, target, None) == 0.01
+    assert rv._outcome_for_date(_comparator().drop(columns=["forward_window_start", "forward_window_end"]), "2024-01-03", entry, target, None) is None
+    assert rv._outcome_for_date(_comparator(forward_window_end="2024-01-05"), "2024-01-03", entry, target, None) is None
+    assert rv._outcome_for_date(_comparator(forward_window_start="2024-01-03"), "2024-01-03", entry, target, None) is None
+
+
+def test_d03_7_a_comparator_below_total_loss_or_in_another_currency_is_unavailable() -> None:
+    entry, target = _DAYS[2], _DAYS[4]
+    assert rv._outcome_for_date(_comparator(net_return=-2.0), "2024-01-03", entry, target, None) is None
+    assert rv._outcome_for_date(_comparator(currency="USD"), "2024-01-03", entry, target, "EUR") is None
+    assert rv._outcome_for_date(_comparator(currency="EUR"), "2024-01-03", entry, target, "EUR") == 0.01
+    assert rv._outcome_for_date(_comparator(return_basis="price_return"), "2024-01-03", entry, target, None) is None
+
+
+def test_d02_comparator_frame_carries_the_window_of_its_return() -> None:
+    days = [day.date() for day in pd.bdate_range("2024-01-02", periods=8)]
+    prices = pd.DataFrame([
+        {"instrument_id": name, "date": day, "known_at": f"{day.isoformat()}T23:59:59Z", "currency": "EUR",
+         "adjusted_close": 100.0 + step + (5 if name == "OTHER" else 0)}
+        for name in ("BENCH", "OTHER") for step, day in enumerate(days)
+    ])
+    frame = rv.forward_comparator_frame(prices, "BENCH", [f"{days[1].isoformat()}T23:59:59Z"], 2, execution_delay_sessions=1)
+    row = frame.iloc[0]
+    assert (row["forward_window_start"], row["forward_window_end"]) == (days[2].isoformat(), days[4].isoformat())
+    assert row["net_return"] == pytest.approx(104.0 / 102.0 - 1.0, abs=1e-12)
+    assert (row["comparator_id"], row["return_basis"], row["currency"]) == ("BENCH", "simple_total_return", "EUR")
+
+
+def test_d02_window_decision_times_leave_room_for_the_execution_delay() -> None:
+    prices = pd.DataFrame({"instrument_id": "A", "date": [day.date() for day in pd.bdate_range("2022-01-03", periods=600)]})
+
+    def latest(delay):
+        times, _ = rv.window_decision_times(prices, 1, step_sessions=1, holding_period_sessions=5, execution_delay_sessions=delay)
+        return times[-1][:10]
+
+    sessions = sorted(prices["date"])
+    assert latest(1) == sessions[-1 - 6].isoformat() and latest(0) == sessions[-1 - 5].isoformat()
+
+
+def test_d02_replay_rows_carry_the_window_and_an_old_cash_file_gives_no_comparator() -> None:
+    inputs = _pit_inputs()
+    replay = _replay(inputs)
+    assert replay.status == "complete"
+    row = replay.rows.iloc[0]
+    assert (row["forward_window_start"], row["forward_window_end"]) == ("2024-01-01", "2024-01-03")
+    old_cash = inputs["cash_returns"][["decision_date", "net_return"]]
+    old = _replay(inputs | {"cash_returns": old_cash})
+    assert old.status == "insufficient_evidence" and old.rows["cash_net_return"].isna().all()
+
+
+def test_d02_report_states_the_execution_convention(tmp_path) -> None:
+    from tests.test_vwce_proxy_splice import _rank_inputs, _rank_report
+
+    report = _rank_report(tmp_path, "I0", _rank_inputs(tmp_path))
+    assert report["execution_delay_sessions"] == 1
+    assert report["execution_convention"] == "close_of_first_session_after_cutoff"
+    assert report["calendar_basis"] == "union_of_price_panel_sessions"

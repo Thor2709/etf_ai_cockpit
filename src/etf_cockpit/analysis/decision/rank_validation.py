@@ -92,6 +92,7 @@ class RankValidationPolicy:
     version: str
     checksum: str
     holding_period_sessions: int
+    execution_delay_sessions: int
     minimum_universe_support: int
     top_n: int
     bottom_n: int
@@ -223,6 +224,7 @@ def _rank_validation_policy_for_content(content: bytes) -> RankValidationPolicy:
         version=version,
         checksum=checksum,
         holding_period_sessions=_positive_int(replay.get("holding_period_sessions")),
+        execution_delay_sessions=_positive_int(replay.get("execution_delay_sessions")),
         minimum_universe_support=_positive_int(replay.get("minimum_universe_support")),
         top_n=_positive_int(validation.get("top_n")),
         bottom_n=_positive_int(validation.get("bottom_n")),
@@ -284,7 +286,7 @@ class ReplayInputs:
         self._price_stamps: tuple[pd.Series, pd.Series] | None = None
         self._sessions: list[date] | None = None
         self._positions: dict[object, np.ndarray] | None = None
-        self._forward: dict[tuple[str, str, date | None], tuple[float | None, str]] = {}
+        self._forward: dict[tuple[str, str, date | None, date | None], tuple[float | None, str]] = {}
         self._factor_prices: _FactorPrices | None = None
         self._lock = threading.RLock()  # window threads share the object: each part is parsed once
 
@@ -347,17 +349,20 @@ class ReplayInputs:
             return self._factor_prices
 
     def forward_returns(
-        self, queries: Sequence[tuple[str, str, pd.Timestamp, date | None]],
-    ) -> dict[tuple[str, str, date | None], tuple[float | None, str]]:
-        """Forward return per (instrument, cut-off text, cut-off, target session); missing ones in one call per instrument."""
+        self, queries: Sequence[tuple[str, str, pd.Timestamp, date | None, date | None]],
+    ) -> dict[tuple[str, str, date | None, date | None], tuple[float | None, str]]:
+        """Forward return per (instrument, cut-off text, entry session, target session); missing ones in one call per instrument.
+
+        A query is (instrument, cut-off text, cut-off, entry session, target session).
+        """
         with self._lock:
             if self._positions is None:
                 # row positions only: one instrument's rows are taken when needed, not a copy of every group at once
                 self._positions = self.prices.groupby(self.prices["instrument_id"].astype(str), sort=False).indices
-            missing: dict[str, dict[tuple[str, date | None], pd.Timestamp]] = {}
-            for instrument, text, cutoff, target in queries:
-                if (instrument, text, target) not in self._forward:
-                    missing.setdefault(instrument, {})[(text, target)] = cutoff
+            missing: dict[str, dict[tuple[str, date | None, date | None], pd.Timestamp]] = {}
+            for instrument, text, cutoff, entry, target in queries:
+                if (instrument, text, entry, target) not in self._forward:
+                    missing.setdefault(instrument, {})[(text, entry, target)] = cutoff
             known, dates = self._stamps()
             for instrument, wanted in missing.items():
                 keys = sorted(wanted, key=lambda item: item[0])
@@ -366,13 +371,13 @@ class ReplayInputs:
                     _known_at=known.iloc[positions].to_numpy(), _date=dates.iloc[positions].to_numpy()
                 )
                 results = _forward_returns(
-                    rows, [wanted[key] for key in keys], [target for _, target in keys],
-                    price_multiplier=self.price_multiplier,
+                    rows, [wanted[key] for key in keys], [target for _, _, target in keys],
+                    entries=[entry for _, entry, _ in keys], price_multiplier=self.price_multiplier,
                 )
-                self._forward.update(((instrument, text, target), result) for (text, target), result in zip(keys, results))
+                self._forward.update(((instrument, *key), result) for key, result in zip(keys, results))
             # only the requested keys: other window threads add to the shared cache meanwhile
-            return {(instrument, text, target): self._forward[(instrument, text, target)]
-                    for instrument, text, _, target in queries}
+            return {(instrument, text, entry, target): self._forward[(instrument, text, entry, target)]
+                    for instrument, text, _, entry, target in queries}
 
 
 def active_members(shared: ReplayInputs, cutoff: pd.Timestamp, minimum_support: int) -> pd.DataFrame | str:
@@ -553,28 +558,31 @@ def replay_rank_panel(
     holding = active_policy.holding_period_sessions
     records = frozen.to_dict("records")
     cutoffs = {str(text): pd.Timestamp(text) for text in frozen["decision_time"].unique()}
-    target_sessions = {
-        text: all_sessions[position] if (position := bisect_right(all_sessions, cutoff.date()) + holding - 1) < len(all_sessions) else None
+    # the replay trades at the close of the first session after the cut-off (execution_delay_sessions) and holds
+    # ``holding`` sessions: the entry and exit session of each decision time
+    windows = {
+        text: _window_sessions(all_sessions, cutoff, active_policy.execution_delay_sessions, holding)
         for text, cutoff in cutoffs.items()
     }
     forward = shared.forward_returns(
-        [(str(item["instrument_id"]), text, cutoffs[text], target_sessions[text])
+        [(str(item["instrument_id"]), text, cutoffs[text], *windows[text])
          for item in records for text in [str(item["decision_time"])]]
     )
     round_trip_costs = _point_in_time_costs(
         costs, [str(item["instrument_id"]) for item in records],
         [cutoffs[str(item["decision_time"])] for item in records],
     )
+    day_windows = {cutoff.date().isoformat(): windows[text] for text, cutoff in cutoffs.items()}
+    currency = "EUR" if shared.price_multiplier is not None else None  # the replay's return currency, when it converts
     comparators = {
-        day: (_outcome_for_date(benchmark_returns, day), _outcome_for_date(cash_returns, day))
+        day: tuple(_outcome_for_date(frame, day, *day_windows[day], currency) for frame in (benchmark_returns, cash_returns))
         for day in frozen["decision_date"].unique()
     }
     outcomes: list[dict[str, object]] = []
     for item, cost in zip(records, round_trip_costs):
         instrument = str(item["instrument_id"])
-        target = target_sessions[str(item["decision_time"])]
-        window_end = target.isoformat() if target is not None else None
-        gross, outcome_status = forward[(instrument, str(item["decision_time"]), target)]
+        entry, target = windows[str(item["decision_time"])]
+        gross, outcome_status = forward[(instrument, str(item["decision_time"]), entry, target)]
         if outcome_status == "available" and cost is None:
             outcome_status = "round_trip_cost_unavailable"
         net = max(-1.0, gross - float(cost) / 10_000.0) if gross is not None and cost is not None else None
@@ -587,7 +595,8 @@ def replay_rank_panel(
             benchmark_net_return=benchmark,
             cash_net_return=cash,
             forward_status=outcome_status,
-            forward_window_end=window_end,
+            forward_window_start=entry.isoformat() if entry is not None else None,
+            forward_window_end=target.isoformat() if target is not None else None,
         )
         outcomes.append(row)
     outcome_frame = pd.DataFrame(outcomes)
@@ -1461,32 +1470,60 @@ def _price_in_return_currency(
     return value if math.isfinite(value) and (value > 0 or price == 0) else None
 
 
+def _window_sessions(
+    sessions: Sequence[date], cutoff: pd.Timestamp, delay: int, holding: int,
+) -> tuple[date | None, date | None]:
+    """Entry session (the ``delay``-th session after the cut-off date) and exit session (``holding`` sessions later)."""
+
+    first = bisect_right(sessions, cutoff.date()) + delay - 1
+    last = first + holding
+    return (sessions[first] if first < len(sessions) else None, sessions[last] if last < len(sessions) else None)
+
+
 def _forward_return_with_revisions(
     frame: pd.DataFrame, cutoff: pd.Timestamp, target_session: date | None, outcome_known_by: pd.Timestamp | None,
-    price_multiplier: PriceMultiplier | None,
+    price_multiplier: PriceMultiplier | None, entry_session: date | None = None,
 ) -> tuple[float | None, str]:
-    """Resolve dated price revisions after selecting the eligible evidence."""
+    """Resolve dated price revisions after selecting the eligible evidence.
+
+    ``entry_session`` is the session whose close is the execution price (an outcome, not decision evidence: no
+    ``known_at <= cutoff`` test); without it the entry is the latest close known at the cut-off.
+    """
     frame = frame.assign(_close=pd.to_numeric(frame["adjusted_close"], errors="coerce"))
-    entry_rows = frame.loc[
-        frame["_date"].map(lambda value: value <= cutoff.date())
-        & frame["_known"].le(cutoff)
-    ]
-    if entry_rows.empty:
-        return None, "entry_price_unavailable_at_decision_time"
-    entry_date = entry_rows["_date"].max()
     entry_columns = tuple(column for column in ("_close", "currency") if column in frame)
+    if entry_session is not None:
+        entry_rows = frame.loc[frame["_date"].eq(entry_session)]
+        if outcome_known_by is not None:
+            entry_rows = entry_rows.loc[entry_rows["_known"].le(outcome_known_by)]
+        if entry_rows.empty:
+            return None, "entry_session_price_unavailable"
+        entry_date, unavailable = entry_session, "entry_session_price_unavailable"
+    else:
+        entry_rows = frame.loc[
+            frame["_date"].map(lambda value: value <= cutoff.date())
+            & frame["_known"].le(cutoff)
+        ]
+        if entry_rows.empty:
+            return None, "entry_price_unavailable_at_decision_time"
+        entry_date, unavailable = entry_rows["_date"].max(), "entry_price_unavailable_at_decision_time"
     entry_candidates = _latest_price_rows(entry_rows.loc[entry_rows["_date"].eq(entry_date)], entry_columns)
     if entry_candidates is None:
         return None, "entry_price_ambiguous"
     entry_value = entry_candidates.iloc[0]["_close"]
     if not _finite(entry_value) or float(entry_value) <= 0:
-        return None, "entry_price_unavailable_at_decision_time"
-    entry = _price_in_return_currency(float(entry_value), entry_candidates.iloc[0].get("currency"), entry_date, cutoff, price_multiplier)
+        return None, unavailable
+    entry = _price_in_return_currency(
+        float(entry_value), entry_candidates.iloc[0].get("currency"), entry_date,
+        cutoff if entry_session is None else _outcome_fx_cutoff(entry_session, outcome_known_by), price_multiplier,
+    )
     if entry is None:
         return None, "entry_fx_unavailable"
     if target_session is None:
         return None, "forward_price_window_not_matured"
-    future = frame.loc[frame["_date"].map(lambda value: cutoff.date() < value <= target_session)]
+    window_start = entry_session if entry_session is not None else cutoff.date()
+    future = frame.loc[frame["_date"].map(
+        lambda value: (value >= window_start if entry_session is not None else value > window_start) and value <= target_session
+    )]
     if outcome_known_by is not None:
         future = future.loc[future["_known"].le(outcome_known_by)]
     outcome_columns = tuple(column for column in ("_close", "delisted", "delisting_return", "currency") if column in future)
@@ -1552,9 +1589,15 @@ def _delisting_outcome(reported_return: object, terminal_price: object, entry: f
 
 def _forward_returns(
     frame: pd.DataFrame, cutoffs: Sequence[pd.Timestamp], targets: Sequence[date | None],
-    *, outcome_known_by: pd.Timestamp | None = None, price_multiplier: PriceMultiplier | None = None,
+    *, entries: Sequence[date | None] | None = None, outcome_known_by: pd.Timestamp | None = None,
+    price_multiplier: PriceMultiplier | None = None,
 ) -> list[tuple[float | None, str]]:
-    """Resolve stamped forward returns for one instrument, batching the unique-session case."""
+    """Resolve stamped forward returns for one instrument, batching the unique-session case.
+
+    ``entries=None``: the entry is the latest close known at the cut-off (a label from the last known price is a
+    prediction target, not a traded return).  With ``entries`` the entry is the close of that session (``None``: the
+    window has not matured), whatever its stamp: an execution price is an outcome.
+    """
     dates = frame["_date"] if "_date" in frame else frame["date"].map(_date_value)
     frame, dates = frame.loc[dates.notna()], dates.loc[dates.notna()]
     known = pd.to_datetime(
@@ -1565,8 +1608,9 @@ def _forward_returns(
     if outcome_known_by is not None or dates.duplicated().any():
         evidence = frame.assign(_date=dates.to_numpy(), _known=pd.to_datetime(known, utc=True))
         return [
-            _forward_return_with_revisions(evidence, cutoff, target, outcome_known_by, price_multiplier)
-            for cutoff, target in zip(cutoffs, targets, strict=True)
+            _forward_return_with_revisions(evidence, cutoff, target, outcome_known_by, price_multiplier, entry)
+            if entries is None or entry is not None else (None, "forward_price_window_not_matured")
+            for cutoff, target, entry in zip(cutoffs, targets, entries if entries is not None else [None] * len(targets), strict=True)
         ]
     days = pd.to_datetime(dates).to_numpy(dtype="datetime64[D]").view(np.int64)
     order = np.argsort(days, kind="stable")
@@ -1578,14 +1622,27 @@ def _forward_returns(
 
     cut_days = np.array([cutoff.date() for cutoff in cutoffs], dtype="datetime64[D]").view(np.int64)
     cut_stamps = np.array([cutoff.value for cutoff in cutoffs], dtype=np.int64)
-    usable = (days[None, :] <= cut_days[:, None]) & (stamps[None, :] <= cut_stamps[:, None])
-    entry_rows = np.where(usable, np.arange(len(days)), -1).max(axis=1, initial=-1)
-    future_starts = np.searchsorted(days, cut_days, "right")
+    if entries is None:
+        usable = (days[None, :] <= cut_days[:, None]) & (stamps[None, :] <= cut_stamps[:, None])
+        entry_rows = np.where(usable, np.arange(len(days)), -1).max(axis=1, initial=-1)
+        future_starts = np.searchsorted(days, cut_days, "right")
     results: list[tuple[float | None, str]] = []
     for position, target in enumerate(targets):
-        entry_row = entry_rows[position]
+        if entries is None:
+            entry_row, unavailable, fx_cutoff = entry_rows[position], "entry_price_unavailable_at_decision_time", cutoffs[position]
+            first_row = start = future_starts[position]
+        else:
+            if entries[position] is None:
+                results.append((None, "forward_price_window_not_matured"))
+                continue
+            entry_day = np.datetime64(entries[position], "D").astype(np.int64)
+            first_row, start = (int(np.searchsorted(days, entry_day, side)) for side in ("left", "right"))
+            entry_row, unavailable, fx_cutoff = first_row, "entry_session_price_unavailable", _outcome_fx_cutoff(entries[position], None)
+            if start - first_row != 1:  # no row, or a revision (the revision path handles those)
+                results.append((None, unavailable))
+                continue
         if entry_row < 0 or not np.isfinite(close[entry_row]) or close[entry_row] <= 0:
-            results.append((None, "entry_price_unavailable_at_decision_time"))
+            results.append((None, unavailable))
             continue
         if target is None:
             results.append((None, "forward_price_window_not_matured"))
@@ -1594,16 +1651,15 @@ def _forward_returns(
         if price_multiplier is not None:
             entry = _price_in_return_currency(
                 entry, None if currencies is None else currencies[entry_row],
-                pd.Timestamp(int(days[entry_row]), unit="D").date(), cutoffs[position], price_multiplier,
+                pd.Timestamp(int(days[entry_row]), unit="D").date(), fx_cutoff, price_multiplier,
             )
         if entry is None:
             results.append((None, "entry_fx_unavailable"))
             continue
         target_day = np.datetime64(target, "D").astype(np.int64)
-        start = future_starts[position]
         low = max(int(np.searchsorted(days, target_day, "left")), start)
         end = max(int(np.searchsorted(days, target_day, "right")), start)
-        first = int(np.searchsorted(flagged, start))
+        first = int(np.searchsorted(flagged, first_row))
         if first < len(flagged) and flagged[first] < end:  # delisted inside the window
             terminal_day = days[flagged[first]]
             terminal = flagged[np.searchsorted(days[flagged], terminal_day, "right") - 1]
@@ -1697,13 +1753,35 @@ def _point_in_time_costs(
     return [None if math.isnan(value) else float(value) for value in found]
 
 
-def _outcome_for_date(frame: pd.DataFrame, decision_date: str) -> float | None:
-    if not isinstance(frame, pd.DataFrame) or not {"decision_date", "net_return"}.issubset(frame.columns):
+_COMPARATOR_ORDER = [
+    "decision_date", "net_return", "forward_window_start", "forward_window_end", "currency", "comparator_id", "return_basis",
+]
+_COMPARATOR_COLUMNS = set(_COMPARATOR_ORDER)
+
+
+def _outcome_for_date(
+    frame: pd.DataFrame, decision_date: str, entry: date | None, target: date | None, currency: str | None,
+) -> float | None:
+    """The comparator return of one decision date, only when its row is bound to the window of the stock return.
+
+    A frame without the window columns (a cash table made before the execution delay) gives no comparator.
+    """
+
+    if entry is None or target is None or not _has_columns(frame, _COMPARATOR_COLUMNS) or frame["comparator_id"].nunique() != 1:
         return None
     rows = frame.loc[frame["decision_date"].astype(str).eq(str(decision_date))]
-    if len(rows) != 1 or not _finite(rows.iloc[0]["net_return"]):
+    if len(rows) != 1:
         return None
-    return float(rows.iloc[0]["net_return"])
+    row = rows.iloc[0]
+    value = row["net_return"]
+    if (
+        _date_value(row["forward_window_start"]) != entry or _date_value(row["forward_window_end"]) != target
+        or row["return_basis"] != "simple_total_return"
+        or (currency is not None and row["currency"] != currency)
+        or not _finite(value) or float(value) < -1.0
+    ):
+        return None
+    return float(value)
 
 
 def _frozen_config_hashes(
@@ -2100,6 +2178,7 @@ def window_decision_times(
     *,
     step_sessions: int,
     holding_period_sessions: int,
+    execution_delay_sessions: int,
     end: date | None = None,
 ) -> tuple[tuple[str, ...], dict[str, str]]:
     """Non-overlapping decision times for the last ``years`` years, plus excluded dates.
@@ -2126,7 +2205,7 @@ def window_decision_times(
         text = _session_end(day).isoformat().replace("+00:00", "Z")
         if position + 1 < needed:
             excluded[text] = "insufficient_price_history_for_indicator_lookback"
-        elif len(sessions) - position - 1 < holding_period_sessions:
+        elif len(sessions) - position - 1 < holding_period_sessions + execution_delay_sessions:
             excluded[text] = "forward_window_not_matured"
         else:
             times.append(text)
@@ -2400,26 +2479,37 @@ def forward_comparator_frame(
     decision_times: Sequence[datetime | date | str],
     holding_period_sessions: int,
     *,
+    execution_delay_sessions: int,
     price_multiplier: PriceMultiplier | None = None,
 ) -> pd.DataFrame:
-    """Forward holding-period returns of one stored instrument (benchmark comparator)."""
+    """Forward holding-period returns of one stored instrument (benchmark comparator), bound to their window.
+
+    Each row carries the entry and exit session of its return: the replay uses the row only when they equal the
+    window of the stock return it is compared with.
+    """
 
     rows: list[dict[str, object]] = []
     if _has_columns(prices, {"instrument_id", "date", "adjusted_close"}):
         cutoffs = _decision_times(decision_times)
         dates = _map_repeated(prices["date"], _date_value)
-        sessions = sorted(set(dates.dropna()))  # the target session counts sessions of all instruments
-        targets = []
-        for cutoff in cutoffs:
-            position = bisect_right(sessions, cutoff.date()) + holding_period_sessions - 1
-            targets.append(sessions[position] if position < len(sessions) else None)
+        sessions = sorted(set(dates.dropna()))  # the sessions count those of all instruments
+        windows = [_window_sessions(sessions, cutoff, execution_delay_sessions, holding_period_sessions) for cutoff in cutoffs]
         own = prices["instrument_id"].astype(str).eq(str(instrument_id)).to_numpy()
         frame = with_price_stamps(prices.loc[own]).assign(_date=dates.to_numpy()[own])
-        returns = _forward_returns(frame, cutoffs, targets, price_multiplier=price_multiplier)
-        for cutoff, (value, status) in zip(cutoffs, returns):
+        returns = _forward_returns(
+            frame, cutoffs, [target for _, target in windows], entries=[entry for entry, _ in windows],
+            price_multiplier=price_multiplier,
+        )
+        entry_currency = dict(zip(frame["_date"], frame["currency"])) if "currency" in frame else {}
+        for cutoff, (entry, target), (value, status) in zip(cutoffs, windows, returns):
             if value is not None and status.startswith("available"):
-                rows.append({"decision_date": cutoff.date().isoformat(), "net_return": float(value)})
-    return pd.DataFrame(rows, columns=["decision_date", "net_return"])
+                rows.append({
+                    "decision_date": cutoff.date().isoformat(), "net_return": float(value),
+                    "forward_window_start": entry.isoformat(), "forward_window_end": target.isoformat(),
+                    "currency": "EUR" if price_multiplier is not None else entry_currency.get(entry),
+                    "comparator_id": str(instrument_id), "return_basis": "simple_total_return",
+                })
+    return pd.DataFrame(rows, columns=_COMPARATOR_ORDER)
 
 
 def fixed_terminal_holdout(

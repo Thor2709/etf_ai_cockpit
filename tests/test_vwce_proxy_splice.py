@@ -255,13 +255,14 @@ def test_stored_rank_report_uses_eur_for_stock_and_benchmark(tmp_path, monkeypat
     inputs = _rank_inputs(tmp_path)
     path = inputs["prices_path"]
     prices = pd.read_parquet(path)
-    times, _ = window_decision_times(prices, 1, step_sessions=21, holding_period_sessions=21)
+    times, _ = window_decision_times(prices, 1, step_sessions=21, holding_period_sessions=21, execution_delay_sessions=1)
     first = times[0]
     session = first[:10]
-    target = sorted(set(prices.loc[prices["date"].gt(session), "date"]))[20]
+    later = sorted(set(prices.loc[prices["date"].gt(session), "date"]))
+    entry_session, target = later[0], later[21]  # trade at the close of the first session after the cut-off
     prices.loc[prices["instrument_id"].eq("I1"), "currency"] = "USD"
     for instrument, entry, exit_ in (("I0", 100.0, 105.0), ("I1", 100.0, 110.0)):
-        prices.loc[prices["instrument_id"].eq(instrument) & prices["date"].eq(session), "adjusted_close"] = entry
+        prices.loc[prices["instrument_id"].eq(instrument) & prices["date"].eq(entry_session), "adjusted_close"] = entry
         prices.loc[prices["instrument_id"].eq(instrument) & prices["date"].eq(target), "adjusted_close"] = exit_
     prices.to_parquet(path)
 
@@ -279,8 +280,8 @@ def test_stored_rank_report_uses_eur_for_stock_and_benchmark(tmp_path, monkeypat
     def capture(evidence, memberships, prices, costs, benchmark, *args, **kwargs):
         cut = pd.Timestamp(first)
         end = date.fromisoformat(target)
-        outcome = kwargs["inputs"].forward_returns([("I1", first, cut, end)])
-        seen.append((outcome[("I1", first, end)], benchmark.set_index("decision_date").loc[session, "net_return"]))
+        outcome = kwargs["inputs"].forward_returns([("I1", first, cut, date.fromisoformat(entry_session), end)])
+        seen.append((outcome[("I1", first, date.fromisoformat(entry_session), end)], benchmark.set_index("decision_date").loc[session, "net_return"]))
         return original(evidence, memberships, prices, costs, benchmark, *args, **kwargs)
 
     monkeypatch.setattr(service, "run_stored_rank_validation", capture)
@@ -308,7 +309,8 @@ def test_rank_validation_vwce_comparator_uses_the_proxy_and_fails_closed_to_stor
     vwce, other = _rank_inputs(tmp_path), _rank_inputs(tmp_path, "VWCX")
 
     used = _rank_report(with_proxy, "VWCE", vwce, True)  # check 1: decision dates before the splice get proxy returns
-    times, _ = window_decision_times(pd.read_parquet(vwce["prices_path"]), 1, step_sessions=21, holding_period_sessions=21)
+    times, _ = window_decision_times(pd.read_parquet(vwce["prices_path"]), 1, step_sessions=21, holding_period_sessions=21,
+                                 execution_delay_sessions=1)
     before = sum(text[:10] < "2019-07-29" for text in times)
     assert before > 0 and used["benchmark_proxy"]["status"] == "used"
     assert used["windows"][0]["benchmark_proxy"] == {

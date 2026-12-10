@@ -366,6 +366,9 @@ def build_rank_validation_report(
         "price_known_at_basis": "stored_known_at_column_required",
         "forward_return_currency": "EUR",
         "forward_return_basis": "close_to_close_research",
+        "execution_delay_sessions": base_policy.execution_delay_sessions,
+        "execution_convention": "close_of_first_session_after_cutoff",
+        "calendar_basis": "union_of_price_panel_sessions",
         "inputs": {
             "prices_rows": int(len(prices)), "costs_rows": int(len(costs)),
             "cash_rows": int(len(cash)), "fundamental_rows": int(len(fundamentals)),
@@ -409,6 +412,7 @@ def build_rank_validation_report(
             for text in window_decision_times(
                 prices, window_years, step_sessions=base_policy.holding_period_sessions,
                 holding_period_sessions=base_policy.holding_period_sessions,
+                execution_delay_sessions=base_policy.execution_delay_sessions,
             )[0]
         ]
         memberships, interval_days = _interval_membership(memberships, store, scope, cutoffs)
@@ -458,6 +462,7 @@ def build_rank_validation_report(
             prices, window_years,
             step_sessions=base_policy.holding_period_sessions,
             holding_period_sessions=base_policy.holding_period_sessions,
+            execution_delay_sessions=base_policy.execution_delay_sessions,
         )
         # every cross-sectional score ranks the point-in-time members of its cut-off only (REAUDIT-037)
         population = {
@@ -467,7 +472,8 @@ def build_rank_validation_report(
         evidence, skipped = price_momentum_risk_evidence(prices, times, population=population)
         benchmark = (
             forward_comparator_frame(
-                prices, benchmark_id, times, base_policy.holding_period_sessions, price_multiplier=price_multiplier,
+                prices, benchmark_id, times, base_policy.holding_period_sessions,
+                execution_delay_sessions=base_policy.execution_delay_sessions, price_multiplier=price_multiplier,
             )
             if benchmark_id else pd.DataFrame()
         )
@@ -481,7 +487,7 @@ def build_rank_validation_report(
             splice = VWCE_SPLICE_DATE.isoformat()
             proxied = forward_comparator_frame(
                 spliced, benchmark_id, [text for text in times if text[:10] < splice], base_policy.holding_period_sessions,
-                price_multiplier=price_multiplier,
+                execution_delay_sessions=base_policy.execution_delay_sessions, price_multiplier=price_multiplier,
             )
             parts = [frame for frame in (proxied, benchmark.loc[benchmark["decision_date"].ge(splice)]) if not frame.empty]
             benchmark = pd.concat(parts, ignore_index=True) if parts else proxied

@@ -82,8 +82,36 @@ def test_rank_validation_pairs_only_dates_with_complete_comparator_coverage() ->
     assert metrics["investable_long_only"]["same_universe_dates_costs"] is None
 
 
+def _window_cash_rows(prices, times, holding, net_return=0.0001):
+    """A cash table bound to the window of each decision time: entry after the execution delay, exit ``holding`` later."""
+
+    from etf_cockpit.analysis.decision.rank_validation import _window_sessions
+
+    sessions = sorted(set(pd.to_datetime(prices["date"]).dt.date))
+    delay = load_rank_validation_policy().execution_delay_sessions
+    rows = []
+    for text in times:
+        entry, target = _window_sessions(sessions, pd.Timestamp(text), delay, holding)
+        rows.append({
+            "decision_date": text[:10], "net_return": net_return, "forward_window_start": entry.isoformat(),
+            "forward_window_end": target.isoformat(), "currency": "EUR", "comparator_id": "cash",
+            "return_basis": "simple_total_return",
+        })
+    return pd.DataFrame(rows)
+
+
+def _comparator_rows(decision_day, net_return, comparator_id):
+    """One comparator row bound to the window of the fixture: entry 2024-01-01, exit two sessions later."""
+
+    return pd.DataFrame([{
+        "decision_date": decision_day.isoformat(), "net_return": net_return,
+        "forward_window_start": "2024-01-01", "forward_window_end": "2024-01-03",
+        "currency": "EUR", "comparator_id": comparator_id, "return_basis": "simple_total_return",
+    }])
+
+
 def _pit_inputs(policy=None):
-    cutoff = datetime(2024, 1, 1, 23, 59, 59, tzinfo=timezone.utc)
+    cutoff = datetime(2023, 12, 31, 23, 59, 59, tzinfo=timezone.utc)  # entry: the close of the next session, 2024-01-01
     decision_time = cutoff.isoformat().replace("+00:00", "Z")
     decision_day = cutoff.date()
     prior = cutoff - timedelta(days=1)
@@ -160,6 +188,16 @@ def _pit_inputs(policy=None):
         }
     )
     price_rows.extend(
+        {
+            "instrument_id": instrument,
+            "date": date(2024, 1, 1),
+            "known_at": datetime(2024, 1, 1, 23, 59, tzinfo=timezone.utc),
+            "adjusted_close": 100.0,
+            "delisted": False,
+        }
+        for instrument in ("DELISTED", "SURVIVOR")
+    )
+    price_rows.extend(
         [
             {
                 "instrument_id": "DELISTED",
@@ -189,12 +227,8 @@ def _pit_inputs(policy=None):
         "memberships": pd.DataFrame(membership_rows),
         "prices": pd.DataFrame(price_rows),
         "costs": pd.DataFrame(cost_rows),
-        "benchmark_returns": pd.DataFrame(
-            [{"decision_date": decision_day.isoformat(), "net_return": 0.001}]
-        ),
-        "cash_returns": pd.DataFrame(
-            [{"decision_date": decision_day.isoformat(), "net_return": 0.0001}]
-        ),
+        "benchmark_returns": _comparator_rows(decision_day, 0.001, "bench"),
+        "cash_returns": _comparator_rows(decision_day, 0.0001, "cash"),
         "decision_times": [decision_time],
         "policy": policy or _policy(),
     }
@@ -780,7 +814,7 @@ def test_shadow_quality_value_challengers_use_known_versions_and_leave_v3_untouc
         for t, day in enumerate(days)
         for close in [100.0 * math.exp(0.0004 * (i + 1) * t + 0.03 * math.sin(t / (4.0 + i)))]
     ])
-    times, _ = window_decision_times(prices, 1, step_sessions=20, holding_period_sessions=20)
+    times, _ = window_decision_times(prices, 1, step_sessions=20, holding_period_sessions=20, execution_delay_sessions=1)
     prices.to_parquet(tmp_path / "prices.parquet")
     pd.DataFrame([
         {"instrument_id": f"I{i}", "valid_from": "2022-01-01", "valid_to": None, "known_at": f"{day}T00:00:00Z",
@@ -791,7 +825,7 @@ def test_shadow_quality_value_challengers_use_known_versions_and_leave_v3_untouc
         {"instrument_id": f"I{i}", "known_at": "2023-01-01T00:00:00Z", "round_trip_cost_bps": 10.0, "cost_model_id": COST_MODEL_ID}
         for i in range(6)
     ]).to_csv(tmp_path / "costs.csv", index=False)
-    pd.DataFrame([{"decision_date": text[:10], "net_return": 0.0001} for text in times]).to_csv(tmp_path / "cash.csv", index=False)
+    _window_cash_rows(prices, times, 20).to_csv(tmp_path / "cash.csv", index=False)
     pd.DataFrame([
         {"instrument_id": f"I{i}", "effective_at": "2023-01-01", "known_at": "2023-01-01T00:00:00Z",
          "quality_score": 0.1 * i, "value_score": 0.5 - 0.05 * i, "v3_score": 0.3 + 0.07 * ((i * 5) % 6)}

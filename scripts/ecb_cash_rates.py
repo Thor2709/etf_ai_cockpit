@@ -5,7 +5,8 @@ Usage:
   python scripts/ecb_cash_rates.py table --root PATH --out FILE.csv
 
 ``table`` reads the stored rates and the session dates of data/validated/prices/prices_daily.parquet (the price file
-rank validation reads by default) and writes ``decision_date, net_return, source`` for ``run_rank_validation.py --cash``.
+rank validation reads by default) and writes ``decision_date, net_return, forward_window_start, forward_window_end, currency, comparator_id,
+return_basis, source`` for ``run_rank_validation.py --cash``.
 """
 
 from __future__ import annotations
@@ -29,7 +30,8 @@ def write_cash_table(root: Path, out: Path) -> int:
     rates = pd.read_parquet(root / "data" / "reference" / f"{CASH_RATES_FILE}.parquet")
     dates = pd.read_parquet(root / "data" / "validated" / "prices" / "prices_daily.parquet", columns=["date"])["date"]
     sessions = pd.to_datetime(dates.drop_duplicates(), errors="coerce").dropna().dt.date
-    table = forward_cash_returns(rates, sessions.tolist(), load_rank_validation_policy().holding_period_sessions)
+    policy = load_rank_validation_policy()
+    table = forward_cash_returns(rates, sessions.tolist(), policy.holding_period_sessions, policy.execution_delay_sessions)
     table.to_csv(out, index=False)
     return len(table)
 

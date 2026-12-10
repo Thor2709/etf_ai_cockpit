@@ -127,7 +127,7 @@ def _price_table(sessions: int, names: int = 25, seed: int = 3, *, stamped: bool
 
 def test_insufficient_history_is_reported_not_filled():
     prices = _price_table(100)
-    times, excluded = window_decision_times(prices, 5, step_sessions=21, holding_period_sessions=21)
+    times, excluded = window_decision_times(prices, 5, step_sessions=21, holding_period_sessions=21, execution_delay_sessions=1)
     assert excluded and set(excluded.values()) <= {
         "insufficient_price_history_for_indicator_lookback",
         "forward_window_not_matured",
@@ -162,6 +162,7 @@ def _write_inputs(tmp_path: Path, prices: pd.DataFrame) -> list[str]:
     times, _ = window_decision_times(
         prices, 1, step_sessions=policy.holding_period_sessions,
         holding_period_sessions=policy.holding_period_sessions,
+        execution_delay_sessions=policy.execution_delay_sessions,
     )
     assert len(times) >= 4
     members = [
@@ -180,9 +181,9 @@ def _write_inputs(tmp_path: Path, prices: pd.DataFrame) -> list[str]:
             for instrument in sorted(prices["instrument_id"].unique())
         ]
     ).to_csv(tmp_path / "costs.csv", index=False)
-    pd.DataFrame([{"decision_date": stamp[:10], "net_return": 0.001} for stamp in times]).to_csv(
-        tmp_path / "cash.csv", index=False
-    )
+    from tests.test_decision_rank_validation import _window_cash_rows
+
+    _window_cash_rows(prices, times, policy.holding_period_sessions, 0.001).to_csv(tmp_path / "cash.csv", index=False)
     return [
         "--root", str(tmp_path), "--prices", str(prices_path),
         "--membership", str(tmp_path / "membership.csv"), "--costs", str(tmp_path / "costs.csv"),
