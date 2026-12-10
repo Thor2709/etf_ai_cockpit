@@ -13,7 +13,7 @@ pages and Stock Research all call these. Definitions (owner coordinator addendum
 * Net debt = interest-bearing debt + lease liabilities (when reported) - cash and short-term investments.
 * Net debt / EBITDA uses window EBITDA = EBIT + D&A. Debt / equity = interest-bearing debt / parent equity.
 * Market cap = decision-time price x shares of the latest filing known at the decision time.
-* EV = market cap + net debt + minority interest + preferred equity. P/E = market cap / (parent net income - preferred dividends);
+* EV = market cap + net debt + minority interest + preferred equity. P/E = market cap / income available to ordinary shareholders (reported, or net income to parent - preferred dividends);
   EV/EBIT and EV/Sales follow the same rule; a loss is "not meaningful (loss)", never a negative multiple.
 * P/B = market cap / (parent equity - preferred equity); an unreported preferred claim is unknown, not zero. Dividend yield = dividends per share of the trailing 12 months / price.
 * Growth = CAGR over the stated window; a zero or negative start is "not meaningful".
