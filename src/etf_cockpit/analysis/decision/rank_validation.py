@@ -21,7 +21,7 @@ import hashlib
 import json
 import math
 from pathlib import Path
-from statistics import NormalDist, fmean, stdev
+from statistics import fmean
 import threading
 from typing import Any
 
@@ -42,7 +42,6 @@ from etf_cockpit.models.monitoring import (
 from etf_cockpit.portfolio.costs import COST_MODEL_ID
 from etf_cockpit.portfolio.factor_risk import build_factor_risk_report
 from etf_cockpit.validation.inference import mean_inference
-from etf_cockpit.validation.protocol import ValidationSpec, _paired_block_bootstrap
 
 
 _DEFAULT_POLICY_PATH = CONFIG_DIR / "decision_cutover_v1.yaml"
@@ -1341,7 +1340,11 @@ def _rank_metrics(rows: pd.DataFrame, ranker: str, policy: RankValidationPolicy)
     turnovers = _turnover(sample, policy.top_n)
     decile_monotone = [all(left <= right + 1e-12 for left, right in zip(path, path[1:])) for path in decile_paths]
     quintile_monotone = [all(left <= right + 1e-12 for left, right in zip(path, path[1:])) for path in quintile_paths]
-    overlap_lag = _overlap_lag(daily_frame["decision_time"].tolist(), policy.holding_period_sessions)
+    windows = _decision_windows(sample)
+    ic_times = daily_frame.loc[daily_frame["rank_ic"].notna(), "decision_time"].tolist()
+    stride, overlap_basis = _overlap_stride(ic_times, windows, policy.holding_period_sessions)
+    ic_inference = mean_inference(ic_values, stride=stride)  # one inference per series (rule E-0)
+    ic_ok = ic_inference.status == "available"
     return {
         "status": "available" if len(ic_values) >= 2 and top_values else "insufficient_evidence",
         "decision_count": len(daily),
@@ -1352,18 +1355,19 @@ def _rank_metrics(rows: pd.DataFrame, ranker: str, policy: RankValidationPolicy)
         "cash_decision_count": len(paired_cash),
         "instrument_observation_count": len(score_values),
         "rank_ic_mean": fmean(ic_values) if ic_values else None,
-        "rank_ic_t": _t_stat(ic_values, max_lag=overlap_lag),
-        "t_stat_method": "newey_west_hac" if overlap_lag > 0 else "classical_non_overlapping",
-        "t_stat_hac_lag": overlap_lag,
-        # Smallest mean IC detectable at 80% power with the t haircut: (t + z_0.8) * sd / sqrt(T).
-        "rank_ic_mde": (
-            (policy.significance_t + NormalDist().inv_cdf(0.8)) * stdev(ic_values) / math.sqrt(len(ic_values))
-            if len(ic_values) >= 2 else None
-        ),
-        # Blocks cover the holding period, counted in decisions: forward returns of the next overlap_lag decisions overlap.
-        "rank_ic_ci": _paired_block_bootstrap(
-            np.asarray(ic_values, dtype=float), ValidationSpec(horizon=overlap_lag + 1), paired_with="zero"
-        ),
+        "rank_ic_t": ic_inference.t_statistic() if ic_ok else None,
+        "t_stat_method": "ar1_adjusted_t_on_non_overlapping_decisions",
+        "t_stat_stride": stride,  # one decision in `stride` is used: the labels of the others overlap a used window
+        "overlap_basis": overlap_basis,
+        # Smallest mean IC detectable at 80% power with the t haircut, on the same error as the t value.
+        "rank_ic_mde": ic_inference.minimum_detectable_effect(power=0.8, critical=policy.significance_t) if ic_ok else None,
+        "rank_ic_ci": {
+            "status": ic_inference.status, "reason": ic_inference.reason, "mean": ic_inference.mean,
+            "standard_error": ic_inference.standard_error, "degrees_of_freedom": ic_inference.degrees_of_freedom,
+            "lower_5": ic_inference.lower(0.95) if ic_ok else None,
+            "upper_95": ic_inference.upper(0.95) if ic_ok else None,
+            "confidence_level": 0.95, "sidedness": "one_sided",
+        },
         "rank_ic_positive_fraction": sum(value > 0 for value in ic_values) / len(ic_values) if ic_values else None,
         "top_net_return_mean": fmean(top_values) if top_values else None,
         "bottom_net_return_mean": fmean(bottom_values) if bottom_values else None,
@@ -1373,7 +1377,10 @@ def _rank_metrics(rows: pd.DataFrame, ranker: str, policy: RankValidationPolicy)
         "excess_vs_benchmark": excess_benchmark,
         "excess_vs_cash": excess_cash,
         "top_minus_bottom_mean": fmean(spread_values) if spread_values else None,
-        "top_minus_bottom_t": _t_stat(spread_values, max_lag=overlap_lag),
+        "top_minus_bottom_t": _t_value(
+            spread_values, daily_frame.loc[daily_frame["top_minus_bottom"].notna(), "decision_time"].tolist(),
+            windows, policy.holding_period_sessions,
+        ),
         # A long-short spread assumes free shorting; a long-only investor cannot earn it.
         "top_minus_bottom_status": "research_only_not_investable",
         "investable_long_only": {
@@ -1437,14 +1444,14 @@ def _neutral_metrics(rows: pd.DataFrame, group_column: str, policy: RankValidati
             daily_spreads.append(fmean(group_spreads))
     if not daily_ics:
         return {"status": "unavailable", "reason": f"{group_column} neutral sample is too small"}
-    neutral_lag = _overlap_lag(daily_times, policy.holding_period_sessions)
+    windows = _decision_windows(rows)
     return {
         "status": "available",
         "decision_count": len(daily_ics),
         "rank_ic_mean": fmean(daily_ics),
-        "rank_ic_t": _t_stat(daily_ics, max_lag=neutral_lag),
+        "rank_ic_t": _t_value(daily_ics, daily_times, windows, policy.holding_period_sessions),
         "top_minus_bottom_mean": fmean(daily_spreads) if daily_spreads else None,
-        "top_minus_bottom_t": _t_stat(daily_spreads, max_lag=_overlap_lag(spread_times, policy.holding_period_sessions)),
+        "top_minus_bottom_t": _t_value(daily_spreads, spread_times, windows, policy.holding_period_sessions),
     }
 
 
@@ -2108,7 +2115,7 @@ def _bucket_means(frame: pd.DataFrame, buckets: int) -> list[float]:
 
 
 def _overlap_lag(decision_times: Sequence[object], holding_period_sessions: int) -> int:
-    """Return Newey-West truncation lag when decision dates overlap within the holding period."""
+    """Fallback without label windows: later decisions inside the holding period, by calendar days."""
     if holding_period_sessions <= 1 or len(decision_times) < 3:
         return 0
     parsed = sorted(ts for ts in (_aware_timestamp(item) for item in decision_times) if ts is not None)
@@ -2128,36 +2135,52 @@ def _overlap_lag(decision_times: Sequence[object], holding_period_sessions: int)
     return min(overlaps, max(0, holding_period_sessions - 1), len(parsed) - 2)
 
 
-def _t_stat(values: Sequence[float], *, max_lag: int = 0) -> float | None:
-    if len(values) < 2:
+def _decision_windows(rows: pd.DataFrame) -> dict[str, tuple[pd.Timestamp, pd.Timestamp]] | None:
+    """Label window of each decision time (the union over its rows); None when the frame has no window columns."""
+
+    if not {"forward_window_start", "forward_window_end"} <= set(rows.columns):
         return None
-    xs = [float(value) for value in values]
-    if not all(math.isfinite(x) for x in xs):
-        return None
-    n = len(xs)
-    mean = fmean(xs)
-    if max_lag <= 0:
-        scale = stdev(xs)
-        if not math.isfinite(scale) or scale <= 0:
-            return None
-        value = mean / (scale / math.sqrt(n))
-        return value if math.isfinite(value) else None
-    centered = [x - mean for x in xs]
-    gamma0 = sum(c * c for c in centered) / n
-    if not math.isfinite(gamma0) or gamma0 <= 0.0:
-        return None
-    lags = min(max_lag, n - 1)
-    lrv = gamma0
-    for lag in range(1, lags + 1):
-        weight = 1.0 - lag / (lags + 1)
-        cov = sum(centered[idx] * centered[idx - lag] for idx in range(lag, n)) / n
-        lrv += 2.0 * weight * cov
-    # Finite-sample adjustment n / (n - 1); guard against negative spectral density estimates.
-    adjusted = lrv * (n / (n - 1))
-    if not math.isfinite(adjusted) or adjusted <= 0.0:
-        return None
-    value = mean / math.sqrt(adjusted / n)
-    return value if math.isfinite(value) else None
+    frame = pd.DataFrame({
+        "time": rows["decision_time"].astype(str),
+        "start": pd.to_datetime(rows["forward_window_start"], errors="coerce", utc=True),
+        "end": pd.to_datetime(rows["forward_window_end"], errors="coerce", utc=True),
+    }).dropna()
+    grouped = frame.groupby("time").agg(start=("start", "min"), end=("end", "max"))
+    return {str(time): (row.start, row.end) for time, row in grouped.iterrows()}
+
+
+def _overlap_count(windows: Sequence[tuple[pd.Timestamp, pd.Timestamp]]) -> int:
+    """Largest number of later decisions whose window starts before this window ends (exact, T-D02 columns)."""
+
+    ordered = sorted(windows)
+    return max(
+        (sum(1 for later in ordered[index + 1:] if later[0] < end) for index, (_, end) in enumerate(ordered)),
+        default=0,
+    )
+
+
+def _overlap_stride(
+    times: Sequence[object],
+    windows: Mapping[str, tuple[pd.Timestamp, pd.Timestamp]] | None,
+    holding_period_sessions: int,
+) -> tuple[int, str]:
+    """Stride of the non-overlapping decisions: exact from the label windows, else the calendar approximation."""
+
+    keys = [str(item) for item in times]
+    if windows is not None and all(key in windows for key in keys):
+        return _overlap_count([windows[key] for key in keys]) + 1, "exact_windows"
+    return _overlap_lag(times, holding_period_sessions) + 1, "calendar_approximation"
+
+
+def _t_value(
+    values: Sequence[float],
+    times: Sequence[object],
+    windows: Mapping[str, tuple[pd.Timestamp, pd.Timestamp]] | None,
+    holding_period_sessions: int,
+) -> float | None:
+    stride, _ = _overlap_stride(times, windows, holding_period_sessions)
+    result = mean_inference(values, stride=stride)
+    return result.t_statistic() if result.status == "available" else None
 
 
 def _turnover(rows: pd.DataFrame, top_n: int) -> list[float]:
