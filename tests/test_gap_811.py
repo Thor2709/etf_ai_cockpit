@@ -135,7 +135,9 @@ def test_insufficient_history_is_reported_not_filled():
     assert not times
     cutoff = f"{prices['date'].max().isoformat()}T23:59:59Z"
     evidence, skipped = price_momentum_risk_evidence(prices, [cutoff])
-    assert evidence.empty and set(skipped[cutoff].values()) == {"insufficient_price_history"}
+    # T-X04 (X-04): a skipped instrument gets a row without scores; no instrument is scored
+    assert set(skipped[cutoff].values()) == {"insufficient_price_history"}
+    assert set(evidence["instrument_id"]) == set(skipped[cutoff]) and evidence["momentum_score"].isna().all()
     policy = research_policy(load_rank_validation_policy(), fundamentals=False)
     replay, validation = run_stored_rank_validation(
         evidence, pd.DataFrame(), prices, pd.DataFrame(), pd.DataFrame(), pd.DataFrame(), [cutoff], policy=policy
@@ -288,7 +290,9 @@ def test_conflicting_tied_rows_are_rejected_and_agreeing_ties_collapse():
     conflict = pd.concat([prices, pd.DataFrame([clash])], ignore_index=True)
     for table in (conflict, conflict.iloc[::-1].reset_index(drop=True)):
         evidence, skipped = price_momentum_risk_evidence(table, [cutoff])
-        assert skipped[cutoff] == {"I03": "conflicting_price_rows"} and "I03" not in set(evidence["instrument_id"])
+        assert skipped[cutoff] == {"I03": "conflicting_price_rows"}
+        # T-X04 (X-04): the conflicting instrument has a row without scores, never a scored row
+        assert evidence.set_index("instrument_id").loc["I03", ["momentum_score", "risk_score"]].isna().all()
     evidence, skipped = price_momentum_risk_evidence(agree, [cutoff])
     assert not skipped and "I03" in set(evidence["instrument_id"])
 
@@ -336,4 +340,5 @@ def test_invalid_tied_close_is_a_conflict_not_silently_dropped():
         for ordered in (table, table.iloc[::-1].reset_index(drop=True)):
             evidence, skipped = price_momentum_risk_evidence(ordered, [cutoff])
             assert skipped[cutoff] == {"I03": "conflicting_price_rows"}
-            assert "I03" not in set(evidence["instrument_id"])
+            # T-X04 (X-04): the conflicting instrument has a row without scores, never a scored row
+            assert evidence.set_index("instrument_id").loc["I03", ["momentum_score", "risk_score"]].isna().all()
