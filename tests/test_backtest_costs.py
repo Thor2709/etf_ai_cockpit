@@ -29,7 +29,9 @@ def test_backtest_advanced_diagnostics_are_estimated() -> None:
     report = run_backtest(config, prices, rebalance_frequency_days=42)
 
     assert report.results["probabilistic_sharpe"].notna().all()
-    assert report.results["deflated_sharpe"].notna().all()
+    # T-D04 (G-07): a strategy without volatility has sharpe None, so its deflated_sharpe is None (NaN);
+    # every strategy with a Sharpe still has one.
+    assert (report.results["deflated_sharpe"].isna() == report.results["sharpe"].isna()).all()
     assert report.results["pbo_probability_backtest_overfitting"].between(0, 1).all()
     assert set(report.results["parameter_sensitivity_status"]) <= {"stable", "mixed", "fragile", "insufficient_history"}
     assert "not_run" not in set(report.results["parameter_sensitivity_status"])

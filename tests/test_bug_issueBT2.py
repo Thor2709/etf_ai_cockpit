@@ -124,7 +124,11 @@ def test_metrics_never_bridge_an_invalid_equity_gap(label) -> None:
     assert metrics["sharpe"] > 0.0
     # Only adjacent valid pairs count; a series that never has two adjacent pairs has no annualised figure.
     sparse = pd.Series([100.0, float("nan"), 110.0, float("nan"), 120.0], index=index[:5])
-    assert performance_metrics(sparse)["volatility"] == 0.0
+    # T-D04 (G-07, D-14): no adjacent pairs is unavailable (None with a reason), never 0.0.
+    sparse_metrics = performance_metrics(sparse)
+    assert sparse_metrics["volatility"] is None
+    assert sparse_metrics["sharpe"] is None
+    assert sparse_metrics["unavailable_reason"] == "fewer_than_two_adjacent_returns"
 
 
 def test_s24_n001_negative_calmar_baseline_is_not_beaten_by_a_worse_signal() -> None:
