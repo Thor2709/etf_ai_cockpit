@@ -153,7 +153,10 @@ def test_r1_f7_stale_balance_and_current_flows_cannot_form_fresh_ratios():
         assert not ev.metrics[key].available
     # R1-F7: a stale balance remains dated for display when it is the latest
     # statement, and cannot feed a fresh valuation or leverage ratio.
-    stale = evidence([old])
+    # T-A16d (X-07): a share count older than 400 days gives no market cap, so the stale balance has a current share publication
+    shares = sm.Period(date(2025, 12, 31), "SHARES", datetime(2026, 2, 15, tzinfo=timezone.utc), "EUR", "sec_edgar", {"shares_outstanding": 10.0},
+                       field_sources={"shares_outstanding": "sec_dei"})
+    stale = evidence([old, shares])
     assert stale.metrics["net_debt"].as_of == stale.metrics["ev"].as_of == "2022-12-31"
     for key in ("net_debt_to_ebitda", "ebit_ev_yield", "ev_ebit", "ev_sales"):
         assert not stale.metrics[key].available

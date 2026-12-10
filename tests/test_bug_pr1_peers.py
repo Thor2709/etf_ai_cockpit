@@ -69,7 +69,10 @@ def _universe(monkeypatch: pytest.MonkeyPatch, periods: dict[str, list[sm.Period
 
 def test_stale_peer_pe_is_excluded_from_the_discount(monkeypatch: pytest.MonkeyPatch) -> None:
     fresh = [_period(y) for y in (2022, 2023, 2024, 2025)]
-    periods = {"T": fresh, "A": fresh, "B": fresh, "C": fresh, "S": [_period(y, income=1.0) for y in (2020, 2021)]}
+    # T-A16d (X-07): a share count older than 400 days gives no market cap, so the stale peer keeps a current share publication
+    shares = sm.Period(date(2025, 12, 31), "SHARES", datetime(2026, 2, 15, tzinfo=UTC), "EUR", "sec_edgar", {"shares_outstanding": 10.0},
+                       field_sources={"shares_outstanding": "sec_dei"})
+    periods = {"T": fresh, "A": fresh, "B": fresh, "C": fresh, "S": [_period(y, income=1.0) for y in (2020, 2021)] + [shares]}
     evidence = _universe(monkeypatch, periods, ["A", "B", "C", "S"])
     assert evidence.evidence["S"].metrics["pe"].available  # the stale peer still has a P/E ...
     stat = evidence.evidence["T"].peer_stats["pe"]

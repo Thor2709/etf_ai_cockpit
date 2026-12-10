@@ -53,7 +53,8 @@ def _pit_run(monkeypatch, *, missing: str | None = None):
             frame = frame.tail(120)
         frames.append(frame)
     prices = pd.concat(frames, ignore_index=True)
-    share = parse_reported_shares(_facts("2023-03-30"), source_ref="synthetic filing")[0]
+    # T-A16d (X-07): the filed share count is published within 400 days before DAY
+    share = parse_reported_shares(_facts("2025-03-30"), source_ref="synthetic filing")[0]
     filed = sm.Period(
         date.fromisoformat(share["period_end"]), "SHARES", datetime.fromisoformat(share["known_at"]), "EUR",
         share["source"], {"shares_outstanding": share["shares_outstanding"]},
