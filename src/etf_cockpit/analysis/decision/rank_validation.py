@@ -328,7 +328,9 @@ class ReplayInputs:
             return self._sessions
 
     def factor_prices(self) -> _FactorPrices:
-        """Price rows usable for factor returns, sorted by (date, input order), as kernel arrays."""
+        """Price rows usable for factor returns, sorted by (date, ``known_at``, input order), as kernel arrays.
+
+        A close that is not finite or not positive stays as NaN: a withdrawal the kernel must not read past."""
         with self._lock:
             if self._factor_prices is None:
                 known, dates = self._stamps()
@@ -336,12 +338,10 @@ class ReplayInputs:
                 close = pd.to_numeric(self.prices["adjusted_close"], errors="coerce")
                 ids = self.prices["instrument_id"]
                 close_arr = close.to_numpy(dtype=float, na_value=np.nan)
-                usable = np.flatnonzero(
-                    (known.notna() & dates.notna() & key.notna() & ids.notna()).to_numpy()
-                    & np.isfinite(close_arr)
-                    & (close_arr > 0.0)
-                )
-                order = usable[np.argsort(pd.DatetimeIndex(key.iloc[usable]).asi8, kind="stable")]
+                close = pd.Series(np.where(np.isfinite(close_arr) & (close_arr > 0.0), close_arr, np.nan), index=close.index)
+                usable = np.flatnonzero((known.notna() & dates.notna() & key.notna() & ids.notna()).to_numpy())
+                stamps = _map_repeated(known.iloc[usable], lambda stamp: stamp.value).to_numpy(np.int64)
+                order = usable[np.lexsort((stamps, pd.DatetimeIndex(key.iloc[usable]).asi8))]  # stable: ties keep input order
                 codes, names = pd.factorize(ids.iloc[order], sort=True)
                 self._factor_prices = _FactorPrices(
                     pd.DatetimeIndex(key.iloc[order]),

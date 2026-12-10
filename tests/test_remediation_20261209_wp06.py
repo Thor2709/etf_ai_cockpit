@@ -1018,3 +1018,136 @@ def test_e14_2_a_promotion_record_is_checked_against_its_record_id() -> None:
     body = {key: value for key, value in record.items() if key != "record_id"} | {"schema_version": 1}
     old = {**body, "record_id": "rankpromo_" + __import__("hashlib").sha256(rv._canonical_json(body)).hexdigest()[:20]}
     assert not rv._valid_promotion_record(old)
+
+
+# T-K01b (AUD-011.b)
+
+import etf_kernels  # noqa: E402
+
+
+def _ratios(rows, *, ids=2, cut=100, window=0) -> dict[int, np.ndarray]:
+    """``rows``: (key, id, known, close), sorted by (key, known, input order). Day = key. Returns key -> ratios."""
+    key = np.array([row[0] for row in rows], dtype=np.int64)
+    ident = np.array([row[1] for row in rows], dtype=np.int64)
+    known = np.array([row[2] for row in rows], dtype=np.int64)
+    close = np.array([row[3] for row in rows], dtype=np.float64)
+    positions, ratios = etf_kernels.trailing_price_ratios(
+        key, key.copy(), ident, known, close, np.ones(ids, dtype=bool), cut, 10**9, len(rows), window)
+    return {int(key[position]): ratios[index] for index, position in enumerate(positions)}
+
+
+def test_k01_5_a_later_nan_close_is_a_withdrawal_and_a_tie_with_two_values_is_nan() -> None:
+    nan = float("nan")
+    base = [(1, 0, 1, 100.0), (1, 1, 1, 10.0), (3, 0, 1, 102.0), (3, 1, 1, 12.0), (4, 0, 1, 103.0), (4, 1, 1, 13.0)]
+
+    def run(extra):
+        return _ratios(sorted([*base, *extra], key=lambda row: (row[0], row[2])))
+
+    withdrawal = run([(2, 0, 1, 100.0), (2, 0, 2, nan), (2, 1, 1, 11.0)])
+    assert math.isnan(withdrawal[2][0]) and math.isnan(withdrawal[3][0])  # that date and the next
+    assert withdrawal[2][1] == pytest.approx(1.1) and withdrawal[4][0] == pytest.approx(103.0 / 102.0)
+    tie = run([(2, 0, 1, 100.0), (2, 0, 1, 101.0), (2, 1, 1, 11.0)])
+    assert math.isnan(tie[2][0]) and math.isnan(tie[3][0])
+    same = run([(2, 0, 1, 100.0), (2, 0, 1, 100.0), (2, 1, 1, 11.0)])  # the same value twice is no conflict
+    assert same[2][0] == pytest.approx(1.0)
+
+
+def _prices(rows) -> pd.DataFrame:
+    return pd.DataFrame([{
+        "instrument_id": name, "date": day, "known_at": f"{stamp}T00:00:00Z", "adjusted_close": close,
+    } for name, day, stamp, close in rows])
+
+
+def test_k01_6_factor_prices_keep_a_withdrawal_and_order_by_known_at() -> None:
+    nan = float("nan")
+    rows = [("A", "2024-01-02", "2024-01-02", 100.0), ("B", "2024-01-02", "2024-01-02", 10.0),
+            ("A", "2024-01-03", "2024-01-04", nan),  # the later stamp comes first in the input
+            ("A", "2024-01-03", "2024-01-03", 100.0), ("B", "2024-01-03", "2024-01-03", 11.0),
+            ("A", "2024-01-04", "2024-01-04", 102.0), ("B", "2024-01-04", "2024-01-04", 12.0),
+            ("A", "2024-01-05", "2024-01-05", 103.0), ("B", "2024-01-05", "2024-01-05", 13.0)]
+    cutoff = pd.Timestamp("2024-01-06", tz="UTC")
+    for changed in (nan, 0.0, -5.0, float("inf")):
+        frame = _prices([(*row[:3], changed if row[3] is nan else row[3]) for row in rows])
+        inputs = rv.ReplayInputs(pd.DataFrame(), frame, pd.DataFrame())
+        returns = inputs.factor_prices().log_returns(cutoff, {"A", "B"}, 0)
+        assert returns["A"].isna().to_dict() == {
+            pd.Timestamp("2024-01-03"): True, pd.Timestamp("2024-01-04"): True, pd.Timestamp("2024-01-05"): False}
+        assert returns["B"].notna().all()
+    prices = inputs.factor_prices()  # the last frame, close NaN -> inf: the A rows of 2024-01-03 are in known_at order
+    third = (prices.days == date(2024, 1, 3).toordinal()) & (prices.ids == prices.names.get_loc("A"))
+    assert third.sum() == 2 and (np.diff(prices.known[third]) > 0).all()
+
+
+def _reference_ratios(key, day, ident, known, close, keep, cut_day, cut_stamp, end, window):
+    """The kernel rule in plain Python: the passing row with the largest ``known`` decides; two values at it: NaN."""
+
+    columns = {int(g): index for index, g in enumerate(np.flatnonzero(keep))}
+    passing = [r for r in range(end) if keep[ident[r]] and day[r] <= cut_day and known[r] <= cut_stamp]
+    groups: dict[int, list[int]] = {}
+    for r in passing:
+        groups.setdefault(int(key[r]), []).append(r)
+    calendar = []
+    for k in sorted(groups):
+        values = [math.nan] * len(columns)
+        decided: dict[int, tuple[int, int]] = {}
+        for r in reversed(groups[k]):
+            column = columns[int(ident[r])]
+            bits = int(np.float64(close[r]).view(np.uint64))
+            if column not in decided:
+                decided[column] = (int(known[r]), bits)
+                values[column] = float(close[r])
+            elif decided[column][0] == known[r] and decided[column][1] != bits:
+                values[column] = math.nan
+        calendar.append((groups[k][-1], values))
+    rows, ratios = [], []
+    for (_, previous), (top, values) in zip(calendar, calendar[1:]):
+        ratio = []
+        for a, b in zip(values, previous):
+            r = a / b if math.isfinite(a) and math.isfinite(b) and a > 0 and b > 0 else math.nan
+            ratio.append(r if math.isfinite(r) and r > 0 else math.nan)
+        if any(not math.isnan(r) for r in ratio):
+            rows.append(top)
+            ratios.append(ratio)
+    if window:
+        rows, ratios = rows[-window:], ratios[-window:]
+    return np.array(rows, dtype=np.int64), np.array(ratios, dtype=np.float64).reshape(len(rows), len(columns))
+
+
+def _random_rows(seed: int, *, nan_fraction: float, tie_fraction: float):
+    rng = np.random.default_rng(seed)
+    base = [(day, name) for day in range(1, 39) for name in range(5)]  # 190 rows
+    rows = []
+    for order, (day, name) in enumerate(base):
+        close = float(100 * (1 + name) * math.exp(0.01 * day + 0.05 * rng.standard_normal()))
+        rows.append([day, name, 10 * day + int(rng.integers(0, 3)), close, order])
+    for index in rng.choice(len(rows), size=int(round(200 * tie_fraction)), replace=False):  # repeated stamps
+        row = rows[int(index)]
+        rows.append([row[0], row[1], row[2], row[3] * 1.01, len(rows)])
+    for index in rng.choice(len(rows), size=int(round(200 * nan_fraction)), replace=False):
+        rows[int(index)][3] = math.nan
+    rows.sort(key=lambda row: (row[0], row[2], row[4]))
+    return [tuple(row[:4]) for row in rows]
+
+
+def test_k01_7_the_kernel_and_its_python_reference_agree_bit_for_bit() -> None:
+    rows = _random_rows(7, nan_fraction=0.10, tie_fraction=0.05)
+    assert len(rows) == 200
+    key, ident, known, close = (np.array([row[i] for row in rows], dtype=dt) for i, dt in
+                                enumerate((np.int64, np.int64, np.int64, np.float64)))
+    keep = np.ones(5, dtype=bool)
+    for window in (0, 7):
+        got = etf_kernels.trailing_price_ratios(key, key.copy(), ident, known, close, keep, 10**6, 10**9, len(rows), window)
+        want = _reference_ratios(key, key, ident, known, close, keep, 10**6, 10**9, len(rows), window)
+        np.testing.assert_array_equal(got[0], want[0])
+        assert got[1].tobytes() == want[1].tobytes()  # bit for bit, NaN positions included
+        assert np.isnan(got[1]).any()
+    clean = _random_rows(7, nan_fraction=0.0, tie_fraction=0.0)  # no NaN close, no repeated stamp
+    key, ident, known, close = (np.array([row[i] for row in clean], dtype=dt) for i, dt in
+                                enumerate((np.int64, np.int64, np.int64, np.float64)))
+    rows_out, ratios = etf_kernels.trailing_price_ratios(key, key.copy(), ident, known, close, keep, 10**6, 10**9, len(clean), 0)
+    table = np.zeros((38, 5))
+    for day, name, _, value in clean:
+        table[day - 1, name] = value
+    expected = table[1:] / table[:-1]
+    assert ratios.tobytes() == expected.tobytes() and len(rows_out) == 37
+
