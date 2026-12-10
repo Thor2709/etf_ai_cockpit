@@ -19,7 +19,7 @@ import pandas as pd
 from etf_cockpit.core.paths import RAW_DIR, SNAPSHOTS_DIR
 from etf_cockpit.data.fx_data import (
     ECB_FX_SOURCE, ECB_PUBLICATION, FX_CLEAN_PATH, LIVE_INGESTION, FxImportCommit, commit_fx_import, ecb_publish_time,
-    load_fx_rates, prefer_ecb_rates,
+    load_fx_rates, merge_fx_rows,
 )
 from etf_cockpit.data.macro_warehouse import fetch_bytes, fetch_time, legal_terms_block
 from etf_cockpit.data.providers import ProviderResult
@@ -71,11 +71,6 @@ def commit_ecb_fx(
 ) -> FxImportCommit:
     """Merge ECB rows into the FX store: a new ECB row replaces the stored row of its day and pair."""
 
-    stored = load_fx_rates(clean_path)
-    if not stored.empty:
-        new_keys = set(zip(rows["as_of_date"].astype(str), rows["pair"]))
-        stored_keys = zip(pd.to_datetime(stored["as_of_date"]).dt.date.astype(str), stored["pair"])
-        stored = stored.loc[[key not in new_keys for key in stored_keys]]
-    merged = prefer_ecb_rates(pd.concat([stored, rows], ignore_index=True, sort=False))
+    merged = merge_fx_rows(load_fx_rates(clean_path), rows)
     result = ProviderResult(ECB_FX_SOURCE, "fx", "ok", f"Merged {len(rows)} ECB reference rates.", merged)
     return commit_fx_import(result, clean_path=clean_path, raw_dir=raw_dir, snapshots_dir=snapshots_dir)

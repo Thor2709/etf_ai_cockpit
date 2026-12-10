@@ -273,6 +273,16 @@ def prefer_ecb_rates(frame: pd.DataFrame) -> pd.DataFrame:
     return frame.loc[~covered]
 
 
+def merge_fx_rows(stored: pd.DataFrame, new: pd.DataFrame) -> pd.DataFrame:
+    """The FX store after ``new``: stored rows whose (quote day, pair) is not in ``new``, plus ``new``, ECB-preferred."""
+
+    if not stored.empty:
+        new_keys = set(zip(new["as_of_date"].astype(str), new["pair"]))
+        stored_keys = zip(pd.to_datetime(stored["as_of_date"]).dt.date.astype(str), stored["pair"])
+        stored = stored.loc[[key not in new_keys for key in stored_keys]]
+    return prefer_ecb_rates(pd.concat([stored, new], ignore_index=True, sort=False))
+
+
 def _stripped_text(values: pd.Series) -> pd.Series:
     """``values.astype(str).str.strip()``, computed once per distinct value (E1 P4)."""
 
