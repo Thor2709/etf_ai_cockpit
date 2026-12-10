@@ -37,6 +37,7 @@ from etf_cockpit.data.fx_data import (
     fx_data_inventory,
     load_fx_rates,
     major_currency,
+    merge_fx_rows,
     prefer_ecb_rates,
     validate_fx_rates,
 )
@@ -1450,8 +1451,13 @@ class DataService:
                     result.metadata,
                 )
             if commit:
+                imported = validation.frame
+                if "ingested_at" not in imported.columns:  # the stored rows carry theirs; the commit stamped file rows itself
+                    ingested = result.metadata.ingested_at if result.metadata and result.metadata.ingested_at else datetime.now(timezone.utc)
+                    imported = imported.assign(ingested_at=pd.Timestamp(ingested))
+                merged = merge_fx_rows(load_fx_rates(), imported)
                 with publication_scope(publish_guard):
-                    commit_result = commit_fx_import(result)
+                    commit_result = commit_fx_import(dataclasses.replace(result, data=merged))
                 warning_suffix = f" Warnings: {'; '.join(commit_result.warnings)}" if commit_result.warnings else ""
                 return ProviderResult(
                     result.provider_name,
