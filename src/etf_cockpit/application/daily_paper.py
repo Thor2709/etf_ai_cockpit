@@ -27,6 +27,7 @@ from decimal import Decimal
 import json
 import math
 from pathlib import Path
+import traceback
 from types import SimpleNamespace
 from typing import Any, Callable, Mapping
 
@@ -87,18 +88,21 @@ class DailyPaperResult:
 
 
 class _StageFailure(RuntimeError):
-    def __init__(self, stage: str, reason: str) -> None:
+    def __init__(self, stage: str, reason: str, traceback_text: str = "") -> None:
         self.stage = stage
         self.reason = reason
+        self.traceback_text = traceback_text
         super().__init__(reason)
 
 
 def _failure(stage: str, exc: BaseException | str) -> _StageFailure:
+    traceback_text = ""
     if isinstance(exc, BaseException):
         message = f"{type(exc).__name__}: {exc}"
+        traceback_text = redact_text("".join(traceback.format_exception(exc)))
     else:
         message = str(exc)
-    return _StageFailure(stage, redact_text(" ".join(message.split())))
+    return _StageFailure(stage, redact_text(" ".join(message.split())), traceback_text)
 
 
 def _call(stage: str, operation):
@@ -372,6 +376,8 @@ def run_daily_paper(
             except _StageFailure as exc:
                 failure = failure or exc
             if failure is not None:
+                if failure.traceback_text:
+                    details["traceback"] = failure.traceback_text
                 return DailyPaperResult("blocked", failure.stage, {**details, "error": failure.reason})
             return DailyPaperResult("available", stage, details)
     except HeadlessWriterBusyError as exc:
