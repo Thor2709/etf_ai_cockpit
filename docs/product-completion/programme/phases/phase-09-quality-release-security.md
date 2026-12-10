@@ -1,6 +1,6 @@
 # Quality, release, security and resilience
 
-Phase `phase-09-quality-release-security` covers `ISSUE-0141–ISSUE-0146, ISSUE-0169, ISSUE-0176–ISSUE-0178, ISSUE-0180`. The issue registry remains the canonical source for titles, priorities, state and acceptance criteria; this document records phase-specific implementation guidance.
+Phase `phase-09-quality-release-security` covers `ISSUE-0141–ISSUE-0146, ISSUE-0169, ISSUE-0176–ISSUE-0178, ISSUE-0180, ISSUE-0215, ISSUE-0228, ISSUE-0241–ISSUE-0242`. The issue registry remains the canonical source for titles, priorities, state and acceptance criteria; this document records phase-specific implementation guidance.
 
 ## Objective
 
@@ -58,3 +58,7 @@ Follow [`DELIVERY_WORKFLOW.md`](../../DELIVERY_WORKFLOW.md) for current E/O/H/C 
 | `ISSUE-0177` | `P0` | `integrated` | `quality-release` | - | `ISSUE-0141`, `ISSUE-0143` | `ISSUE-0178`, `ISSUE-0180` | `ISSUE-0039` |
 | `ISSUE-0178` | `P0` | `integrated` | `quality-release` | `ISSUE-0177` | `ISSUE-0141`, `ISSUE-0143` | `ISSUE-0179` | `ISSUE-0013`, `UPDATEV2-0029` |
 | `ISSUE-0180` | `P1` | `integrated` | `quality-release` | `ISSUE-0177` | `ISSUE-0038`, `ISSUE-0072` | - | `ISSUE-0141`, `ISSUE-0143` |
+| `ISSUE-0215` | `P1` | `planned` | `quality-release` | - | - | `ISSUE-0216`, `ISSUE-0217`, `ISSUE-0218`, `ISSUE-0219`, `ISSUE-0220`, `ISSUE-0221`, `ISSUE-0222`, `ISSUE-0223`, `ISSUE-0224`, `ISSUE-0225`, `ISSUE-0226`, `ISSUE-0227`, `ISSUE-0228`, `ISSUE-0229`, `ISSUE-0230`, `ISSUE-0231`, `ISSUE-0232`, `ISSUE-0233`, `ISSUE-0234`, `ISSUE-0235`, `ISSUE-0236`, `ISSUE-0237`, `ISSUE-0238`, `ISSUE-0239`, `ISSUE-0240`, `ISSUE-0241`, `ISSUE-0242`, `ISSUE-0243`, `ISSUE-0244` | - |
+| `ISSUE-0228` | `P1` | `planned` | `quality-release` | `ISSUE-0215` | - | `ISSUE-0229` | - |
+| `ISSUE-0241` | `P1` | `planned` | `security-and-release` | `ISSUE-0215` | - | `ISSUE-0229` | - |
+| `ISSUE-0242` | `P1` | `planned` | `security-and-release` | `ISSUE-0215` | - | `ISSUE-0229` | - |
