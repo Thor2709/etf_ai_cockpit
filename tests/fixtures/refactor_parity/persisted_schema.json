@@ -231,6 +231,7 @@
       }
      },
      "cash": "float",
+     "cash_basis": "str",
      "cost_model_id": "str",
      "cost_regime": "str",
      "end_date": "str",

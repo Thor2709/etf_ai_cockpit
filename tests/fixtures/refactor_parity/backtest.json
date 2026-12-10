@@ -1569,26 +1569,27 @@
      "reason": "no point-in-time quality evidence was available in the run"
     },
     "v3": {
-     "strategy": "signal_strategy",
-     "status": "available",
-     "formula_version": "score-engine-v3.4.0",
      "final_value_eur": 11087.311891878175,
      "cost_eur": 106.5157439,
-     "turnover": 1.0
+     "turnover": 1.0,
+     "formula_version": "score-engine-v3.4.0",
+     "strategy": "signal_strategy",
+     "status": "available"
     },
     "top_n_long_only": {
-     "strategy": "momentum_only",
-     "status": "available",
      "final_value_eur": 10203.57106851437,
      "cost_eur": 1131.9762158900003,
-     "turnover": 13.070160240455888
+     "turnover": 13.070160240455888,
+     "strategy": "momentum_only",
+     "status": "available"
     }
    },
    "vwce": {
     "status": "unavailable",
     "reason": "no canonical benchmark"
    },
-   "cash": 10000.0
+   "cash": 10000.0,
+   "cash_basis": "nominal_eur_no_interest"
   },
   "cost_regime_comparison": [
    {
