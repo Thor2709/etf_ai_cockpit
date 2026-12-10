@@ -11,7 +11,7 @@ import pytest
 
 from etf_cockpit.application.validation import evaluate_registered_trials
 from etf_cockpit.data.local_storage import TransactionalStore
-from etf_cockpit.features.training_centre import LocalTrainingRegistry, TrainingRegistryError
+from etf_cockpit.features.training_centre import _ENTITY_RUN, LocalTrainingRegistry, TrainingRegistryError
 from etf_cockpit.validation.optimisation import OptimisationLedger, TrialRecord
 from etf_cockpit.validation.protocol import (
     ValidationSpec,
@@ -282,11 +282,14 @@ def test_prior_validation_trials_join_the_multiple_testing_family(tmp_path) -> N
 def test_holdout_use_audit_is_append_only_and_detects_reuse(tmp_path) -> None:
     registry = _run(tmp_path, "validation-run-1")
     _run(tmp_path, "validation-run-2")
+    window = ["2026-01-05", "2026-01-06"]  # T-L04c (AUD-030.g): a holdout use carries its window
     first = registry.record_validation_holdout_use(
-        "holdout-928", run_id="validation-run-1", candidate_id="candidate", comparator_ids=("baseline",)
+        "holdout-928", run_id="validation-run-1", candidate_id="candidate", comparator_ids=("baseline",),
+        holdout_dates=window,
     )
     second = registry.record_validation_holdout_use(
-        "holdout-928", run_id="validation-run-2", candidate_id="candidate", comparator_ids=("baseline",)
+        "holdout-928", run_id="validation-run-2", candidate_id="candidate", comparator_ids=("baseline",),
+        holdout_dates=window,
     )
 
     assert first["reused"] is False
@@ -472,7 +475,12 @@ def test_issue928_pass2_holdout_dates_survive_cross_experiment_dataset_revisions
     # Unknown historic declarations cannot certify a new dataset/window either.
     historic_root = tmp_path / "legacy-audit"
     historic = _run(historic_root, "declaration")
-    historic.record_validation_holdout_use("legacy", run_id="declaration", candidate_id="candidate", comparator_ids=("baseline",))
+    # T-L04c (AUD-030.g): the API no longer writes a use without its window; the legacy row (no dates) is written
+    # directly, as old code wrote it. The assertions below are unchanged.
+    with TransactionalStore(historic_root) as store, store.transaction() as connection:
+        historic._append_holdout_use(
+            store, connection, store.get(_ENTITY_RUN, "declaration").payload, "legacy", "candidate", ("baseline",),
+        )
     other = historic.create_experiment("another-experiment")
     historic.create_run(str(other["experiment_id"]), run_id="new-data", dataset_hash="e" * 64,
                         feature_hash="b" * 64, code_hash="c" * 64, environment_hash="d" * 64)
