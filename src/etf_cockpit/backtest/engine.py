@@ -341,9 +341,9 @@ def _fx_known_by(prices: pd.DataFrame, reference_identity: Mapping[str, object] 
 
 
 def _fx_session_cutoff(session: object, known_by: object) -> datetime | None:
-    """Cap FX knowledge at this session's decision timestamp and any declared decision time."""
+    """Cap FX knowledge at the end of the session day (the close is converted with a rate known by then) and any declared decision time."""
 
-    session_cutoff = pd.Timestamp(session).normalize()
+    session_cutoff = pd.Timestamp(session).normalize() + pd.Timedelta(days=1)
     session_cutoff = (
         session_cutoff.tz_localize(timezone.utc)
         if session_cutoff.tzinfo is None
@@ -2371,6 +2371,8 @@ def run_backtest(
                     min_history_days=180,
                 )
                 if checked.status == "Blocked":
+                    # AUD-021.c (policy): a backtest starts before every instrument has 180 days; the feature windows then give no
+                    # score for it, so the report is built again without insufficient_history. Other blocking issues stay.
                     checked = DataQualityReport(
                         as_of_date=dt.date(),
                         issues=[issue for issue in checked.issues if issue.code != "insufficient_history"],
@@ -2731,7 +2733,9 @@ def run_backtest(
         filled_trades = [row for row in strategy_trades if float(row["turnover"]) > 0.0]
         metrics["trade_count"] = len(filled_trades)
         metrics["average_trade_eur"] = float(initial_value_eur * (sum(float(row["turnover"]) for row in filled_trades) / max(len(filled_trades), 1)))
-        metrics["median_holding_period_days"] = float(rebalance_frequency_days)
+        # The engine has no position ledger: the holding period is not available; the rebalance interval is what is known.
+        metrics["median_holding_period_days"] = None
+        metrics["rebalance_interval_days"] = float(rebalance_frequency_days)
         metrics["turnover_annualised"] = float(turnover[name] / years)
         # Fewer than 253 equity observations have no 12-month window: unavailable, never 0.
         worst_12m_available = bool(returns_252d.notna().any())
@@ -2744,6 +2748,7 @@ def run_backtest(
         metrics["probabilistic_sharpe"] = _probabilistic_sharpe(strategy_returns)
         metrics["sharpe_noise_margin"] = _sharpe_noise_margin(metrics["sharpe"], len(strategies), len(strategy_returns))
         metrics["pbo_probability_backtest_overfitting"] = pbo_probability
+        metrics["pbo_method"] = PBO_METHOD
         metrics["subperiod_cost_stability_status"] = subperiod_stability.get(name, "not_available")
         metrics["overfitting_warning"] = _overfitting_warning(
             pbo_probability,
@@ -2949,6 +2954,9 @@ def _sharpe_noise_margin(annualised_sharpe: float | None, n_trials: int, n_obser
     expected_noise_daily = NormalDist().inv_cdf(trial_probability) / np.sqrt(max(n_observations - 1, 1))
     expected_noise_annual = expected_noise_daily * np.sqrt(TRADING_DAYS_PER_YEAR)
     return float(float(annualised_sharpe) - expected_noise_annual)
+
+
+PBO_METHOD = "4-fold rank proxy, no purge; not CSCV"  # a tie counts for the selected strategy (rank method "min")
 
 
 def _pbo_probability_proxy(equity_curves: pd.DataFrame, strategies: list[str], *, folds: int = 4) -> float:

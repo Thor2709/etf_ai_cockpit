@@ -247,7 +247,7 @@ def _legacy_backtests_page(_page: ft.Page, state: AppState) -> ft.Control:
         f"Train periods: {int(signal['train_periods'])}",
         f"Validation periods: {int(signal['validation_periods'])}",
         f"Test periods: {int(signal['test_periods'])}",
-        f"Median holding period: {_format_number(signal['median_holding_period_days'], decimals=0)} days",
+        f"Median holding period: n/a (no position ledger); rebalance interval: {_format_number(signal['rebalance_interval_days'], decimals=0)} days",
         f"Return hit rate: {_format_number(signal.get('return_hit_rate'), percent=True)}",
         f"Average win/loss return: {_format_number(signal.get('average_win_return'), percent=True)} / {_format_number(signal.get('average_loss_return'), percent=True)}",
         f"Payoff ratio: {_format_number(signal.get('payoff_ratio'))}",
