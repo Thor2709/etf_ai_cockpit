@@ -248,7 +248,9 @@ class PortfolioOptimiser:
 
         Every row uses the same training head, validation tail and cost
         assumption (``cost_bps`` per unit of turnover versus ``current_weights``,
-        charged once per year).  ``core_id`` adds the core-only and core + sleeve
+        charged once, at the trade).  The validation path is one trade at the
+        start of the validation tail and no later rebalance (buy and hold of
+        the simple returns); figures are log returns per year.  ``core_id`` adds the core-only and core + sleeve
         reference portfolios (e.g. VWCE).  ``weight_stability_*`` reports how far
         the weights move under date-block resampling of the training head.
         """
@@ -289,15 +291,21 @@ class PortfolioOptimiser:
             }
             if usable:
                 # An unavailable solver has no weights: its validation figures stay None, never 0.
-                portfolio = validation.reindex(columns=self.ids).fillna(0.0) @ solution.weights.reindex(self.ids).fillna(0.0)
-                row["validation_observations"] = int(len(portfolio))
-                gross = float(portfolio.mean() * ANNUALISATION) if len(portfolio) else None
-                row["validation_return_ann"] = gross
-                row["validation_vol_ann"] = float(portfolio.std(ddof=1) * math.sqrt(ANNUALISATION)) if len(portfolio) > 1 else None
-                turnover = float(np.abs(solution.weights.reindex(self.ids).fillna(0.0).to_numpy(float) - current.to_numpy(float)).sum())
+                held = solution.weights.reindex(self.ids).fillna(0.0)
+                active = [identifier for identifier in self.ids if held[identifier] != 0]
+                window = validation.reindex(columns=self.ids)[active]
+                row["validation_observations"] = int(len(window))
+                turnover = float(np.abs(held.to_numpy(float) - current.to_numpy(float)).sum())
                 row["turnover"] = turnover
-                if gross is not None:
-                    row["validation_return_net_ann"] = gross - turnover * float(cost_bps) / 10_000.0
+                if window.isna().any().any():
+                    row["reason_code"] = "validation_returns_incomplete"
+                elif len(window):
+                    path = ((1.0 + window).cumprod() * held[active]).sum(axis=1) + (1.0 - float(held.sum()))  # cash at 0
+                    steps_count, cost = len(path), turnover * float(cost_bps) / 10_000.0
+                    steps = np.log(path / path.shift(1).fillna(1.0))
+                    row["validation_return_ann"] = math.log(path.iloc[-1]) * ANNUALISATION / steps_count
+                    row["validation_vol_ann"] = float(steps.std(ddof=1) * math.sqrt(ANNUALISATION)) if steps_count > 1 else None
+                    row["validation_return_net_ann"] = math.log((1.0 - cost) * path.iloc[-1]) * ANNUALISATION / steps_count
                 if name in METHODS or name == "equal_weight":
                     stability = training.weight_stability(
                         name,
