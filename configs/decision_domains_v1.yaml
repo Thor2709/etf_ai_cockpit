@@ -291,7 +291,7 @@ stock_decision:
           requirement_class: CONDITIONAL
       financial_metrics:
         - metric: issuance_dilution
-          metric_shape: higher_is_better
+          metric_shape: lower_is_better
         - metric: payout_headroom
           metric_shape: higher_is_better
     - domain: durability

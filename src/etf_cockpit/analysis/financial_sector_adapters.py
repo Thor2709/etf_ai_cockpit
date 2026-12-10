@@ -119,7 +119,12 @@ _DIRECTIONS = {
     "coverage_ratio": "higher_is_better",
     "wholesale_funding_ratio": "lower_is_better",
     "payout_headroom": "higher_is_better",
+    "price_to_book": "lower_is_better",
+    "price_to_tangible_book": "lower_is_better",
+    "issuance_dilution": "lower_is_better",
 }
+# IFRS 9 stage split: a disclosure of the annual report, so the IFRS category counts as well as Pillar 3.
+_STAGE_METRICS = frozenset({"stage_2_exposure", "stage_3_exposure"})
 _REGULATORY = frozenset(
     {
         "cet1_ratio",
@@ -239,6 +244,8 @@ class FinancialInstitutionProjection:
     result_hash: str
     execution_allowed: bool = False
     share_class_identity: Mapping[str, object] = ()
+    metrics_available: int = 0
+    metrics_configured: int = 0
 
 
 def financial_adapter_definition() -> AdapterDefinition:
@@ -339,7 +346,8 @@ def build_financial_institution_projection(
         )
         regulatory_category_ok = not (
             item.metric in _REGULATORY
-            and item.fact_category.casefold() != "pillar3"
+            and item.fact_category.casefold()
+            not in (("pillar3", "ifrs") if item.metric in _STAGE_METRICS else ("pillar3",))
         )
         available = (
             item.value is not None
@@ -496,6 +504,8 @@ def build_financial_institution_projection(
         "limitations": tuple(sorted(limitations)),
         "execution_allowed": False,
         "share_class_identity": share_class_identity,
+        "metrics_available": len(available_results),
+        "metrics_configured": len(allowed),
     }
     return FinancialInstitutionProjection(
         **provisional,
