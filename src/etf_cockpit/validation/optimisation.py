@@ -25,7 +25,12 @@ from typing import Literal
 
 from etf_cockpit.data.local_storage import TransactionalStore
 from etf_cockpit.models.model_promotion import PRETRAINING_CUTOFFS
-from etf_cockpit.validation.protocol import VALIDATION_PROTOCOL_VERSION, ValidationSpec, build_walk_forward_splits
+from etf_cockpit.validation.protocol import (
+    PROMOTION_THRESHOLDS,
+    VALIDATION_PROTOCOL_VERSION,
+    ValidationSpec,
+    build_walk_forward_splits,
+)
 from etf_cockpit.validation.tuning_registry import TuningDefaults, TuningRegistry, registry_fingerprint
 
 
@@ -34,9 +39,7 @@ _ENTITY_TRIAL = "optimisation.trial"
 _ENTITY_SUMMARY = "optimisation.summary"
 _ENTITY_JUDGEMENT = "optimisation.judgement"
 # OD-4 validation gate of a tuning proposal (module constants: the tuning registry has no keys for them).
-_GATE_MIN_DEFLATED_SHARPE = 0.95
-_GATE_MAX_PBO = 0.2
-_GATE_MAX_FDR = 0.10  # Benjamini-Yekutieli q
+# The DSR, PBO and q-value thresholds are PROMOTION_THRESHOLDS of the protocol.
 _GATE_BOOTSTRAP_REPETITIONS = 1000
 _USEFUL_EDGE_PER_YEAR = 0.01  # owner "useful edge" X: +1%/yr net vs VWCE
 _USEFUL_EDGE_UNITS = "net_return_vs_vwce"  # an evaluator declares its units with an ``edge_units`` attribute
@@ -267,6 +270,7 @@ class OptimisationSummary:
             "best_score": self.best_score,
             "baseline_score": self.baseline_score,
             "effective_independent_trial_count": self.effective_independent_trial_count,
+            "trial_count_basis": "all_rows_no_dependence_discount",
             "parameter_importance": dict(self.parameter_importance),
             "peak_memory_mb": self.peak_memory_mb,
             "elapsed_seconds": self.elapsed_seconds,
@@ -960,12 +964,8 @@ def run_walk_forward_tuning(
     margins = [cand - cur for cand, cur in zip(fold_means[selected], fold_means["baseline"])]
     checks = {
         "promotion_eligible": report.promotion_eligible,
-        "lower_bound_above_margin": float(inference.get("lower_5", -math.inf)) > guards.min_improvement,
-        "deflated_sharpe": report.deflated_sharpe is not None and report.deflated_sharpe >= _GATE_MIN_DEFLATED_SHARPE,
-        "probability_of_backtest_overfitting": (
-            report.probability_of_backtest_overfitting is not None and report.probability_of_backtest_overfitting <= _GATE_MAX_PBO
-        ),
-        "false_discovery_rate": report.false_discovery_rate is not None and report.false_discovery_rate <= _GATE_MAX_FDR,
+        "lower_bound_above_margin": float(inference.get("lower_5_family_adjusted", -math.inf)) > guards.min_improvement,
+        **{key: bool(ok) for key, ok in report.uncertainty["promotion_threshold_checks"].items()},
         "final_test_same_sign": final_margin is not None and final_margin > 0,
         # The useful-edge threshold is in net return vs VWCE per year; other objective units cannot show it.
         "useful_edge": edge_units == _USEFUL_EDGE_UNITS and annual_edge is not None and annual_edge >= _USEFUL_EDGE_PER_YEAR,
@@ -980,6 +980,7 @@ def run_walk_forward_tuning(
             key: inference.get(key)
             for key in ("mean", "lower_5", "upper_95", "p_value", "independent_observations", "degrees_of_freedom")
         },
+        "selection_statistic": inference.get("selection_statistic"),
         "deflated_sharpe": report.deflated_sharpe,
         "probability_of_backtest_overfitting": report.probability_of_backtest_overfitting,
         "false_discovery_rate": report.false_discovery_rate,
@@ -988,7 +989,7 @@ def run_walk_forward_tuning(
         "annualised_edge": annual_edge,
         "checks": checks,
         "thresholds": {
-            "min_deflated_sharpe": _GATE_MIN_DEFLATED_SHARPE, "max_pbo": _GATE_MAX_PBO, "max_fdr": _GATE_MAX_FDR,
+            **PROMOTION_THRESHOLDS,
             "useful_edge_per_year": _USEFUL_EDGE_PER_YEAR, "useful_edge_units": _USEFUL_EDGE_UNITS,
             "required_margin": guards.min_improvement,
         },
