@@ -358,7 +358,7 @@ def capital_efficiency_analysis(
             "period_comparability": period_comparability,
         },
         "profitability_basis": profitability_basis,
-        "sector_relative": _peer_context(peer_frame, tax, reported),
+        "sector_relative": _peer_context(peer_frame, tax, reported, instrument_id, as_known_at),
         "business_quality_proxies": _quality_proxies(frame, reported["history"]),
         "proxy_authority": "descriptive_only",
         "authority_constraints": {
@@ -444,6 +444,7 @@ def _period_records(
         if str(item[0][0]).casefold() in {"annual", "fy", "year"}
     ]
     selected = annual or grouped
+    non_annual = not annual
     # Canonical normalisation keys balance-sheet instants and flow durations differently, but a
     # flow period and the balance facts at its period end form one period: ROIC needs both.
     instants_at_end: dict[str, list[tuple[str, pd.DataFrame]]] = {}
@@ -513,6 +514,11 @@ def _period_records(
                 "sales_to_capital": _divide(values["revenue"], invested_capital),
                 "asset_turns": _divide(values["revenue"], values["assets"]),
             }
+            | (
+                {"roic": None, "sales_to_capital": None, "asset_turns": None, "period_basis": "non_annual_period"}
+                if non_annual
+                else {}
+            )
         )
     return records
 
@@ -585,24 +591,28 @@ def _period_comparability(
                 & frame["period_end"].astype(str).eq(str(item.get("period_end")))
             ]
             rows = frame.loc[rows.index.union(balance_rows.index)]
-        currencies = {
-            str(value).strip().upper()
-            for value in rows.get("currency", pd.Series(dtype="object")).tolist()
-            if _metadata_text(value)
-        }
+        currencies = set()
         scopes = set()
+        row_without_currency = row_without_scope = False
         for record in rows.to_dict("records"):
+            currency = _metadata_text(record.get("currency"))
             scope = _metadata_text(record.get("consolidation_scope")) or _metadata_text(record.get("accounting_scope"))
+            if currency:
+                currencies.add(str(currency).strip().upper())
+            else:
+                row_without_currency = True
             if scope:
                 scopes.add(scope)
+            else:
+                row_without_scope = True
         reason = ""
         if rows.empty:
             reason = "period_facts_missing"
-        elif not currencies:
+        elif not currencies or row_without_currency:
             reason = "currency_missing"
         elif len(currencies) > 1:
             reason = "currency_mismatch_within_period"
-        elif not scopes:
+        elif not scopes or row_without_scope:
             reason = "accounting_scope_missing"
         elif len(scopes) > 1:
             reason = "accounting_scope_mismatch_within_period"
@@ -1121,6 +1131,7 @@ def _adjusted_history(
     adjusted = []
     for index, period in enumerate(reported):
         capitalised_expense = amortisation = intangible_asset = 0.0
+        history_incomplete = False
         for metric, years_key, rate_key in (
             (
                 "research_and_development",
@@ -1136,6 +1147,7 @@ def _adjusted_history(
             life, rate = int(assumptions[years_key]), float(assumptions[rate_key])
             if rate == 0.0:
                 continue
+            history_incomplete = history_incomplete or index < life  # fewer than `life` earlier years: the amortisation lacks cohorts
             current = _float(period.get(metric))
             if current is None:
                 raise ValueError(f"intangible_input_unavailable: missing disclosed {metric}")
@@ -1167,6 +1179,26 @@ def _adjusted_history(
             if adjusted_income is None or tax_rate is None
             else adjusted_income * (1.0 - tax_rate)
         )
+        if history_incomplete:
+            adjusted.append(
+                period
+                | {
+                    "reported_operating_income": reported_income,
+                    "capitalised_expense": capitalised_expense,
+                    "amortisation": amortisation,
+                    "adjusted_operating_income": None,
+                    "operating_income": None,
+                    "intangible_asset": None,
+                    "reported_invested_capital": reported_capital,
+                    "adjusted_invested_capital": None,
+                    "invested_capital": None,
+                    "nopat": None,
+                    "roic": None,
+                    "sales_to_capital": None,
+                    "adjustment_status": "intangible_history_incomplete",
+                }
+            )
+            continue
         adjusted.append(
             period
             | {
@@ -1265,6 +1297,8 @@ def _peer_context(
     peer_frame: pd.DataFrame | None,
     tax_rate: float | None,
     reported: Mapping[str, object],
+    instrument_id: str | None = None,
+    as_known_at: str | date | None = None,
 ) -> dict[str, object]:
     if peer_frame is None or peer_frame.empty or "instrument_id" not in peer_frame:
         return {
@@ -1274,8 +1308,12 @@ def _peer_context(
             "peer_count": 0,
         }
     peer_values = {name: [] for name in ("roic", "sales_to_capital", "asset_turns")}
-    for _, group in peer_frame.groupby("instrument_id", sort=True):
-        periods = _period_records(_canonical_frame(group, None, None), tax_rate)
+    peer_count = 0
+    for peer_id, group in peer_frame.groupby("instrument_id", sort=True):
+        if instrument_id and str(peer_id) == str(instrument_id):
+            continue  # the target is not its own peer
+        peer_count += 1
+        periods = _period_records(_canonical_frame(group, None, as_known_at), tax_rate)
         if periods:
             for name in peer_values:
                 value = _float(periods[-1].get(name))
@@ -1293,7 +1331,7 @@ def _peer_context(
     return {
         "status": "available" if percentiles else "unavailable",
         "percentiles": percentiles,
-        "peer_count": int(peer_frame["instrument_id"].nunique()),
+        "peer_count": peer_count,
         "authority": "descriptive_only",
     }
 
@@ -1355,8 +1393,16 @@ def _latest(frame: pd.DataFrame) -> dict[str, float]:
 
 
 def _reported_tax_rate(frame: pd.DataFrame) -> float | None:
-    latest = _latest(frame)
-    return _divide(latest.get("tax_expense"), latest.get("income_before_tax"))
+    """Tax expense over pretax income of the newest period that reports both."""
+
+    if frame.empty or not {"canonical_metric", "period_end"} <= set(frame.columns):
+        return None
+    ends = frame["period_end"].astype(str)
+    for end in sorted(ends.unique(), reverse=True):
+        latest = _latest(frame[ends.eq(end)])
+        if "tax_expense" in latest and "income_before_tax" in latest:
+            return _divide(latest["tax_expense"], latest["income_before_tax"])
+    return None
 
 
 def _source_ids(frame: pd.DataFrame, metric: str) -> tuple[str, ...]:

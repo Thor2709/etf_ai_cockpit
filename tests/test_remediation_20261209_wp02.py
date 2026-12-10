@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+import pandas as pd
 import pytest
 
+from etf_cockpit.data.capital_allocation import capital_allocation_analysis
 from etf_cockpit.data.capital_efficiency import (
     build_cost_of_capital_ledger,
     capm_cost_of_equity,
     compute_wacc,
     cost_of_capital_sensitivity_grid,
+    capital_efficiency_analysis,
 )
+from test_bug_ca1_capital_allocation import _market
+from test_capital_allocation import _analyse, _fact, _statements
 
 
 def _zero_debt_inputs(**overrides: object) -> dict[str, object]:
@@ -131,3 +136,133 @@ def test_a16_25_explicit_cost_of_equity_is_unchanged_and_has_no_adjusted_beta() 
     ledger = build_cost_of_capital_ledger({**_RATES, "cost_of_equity": 0.11})
     assert ledger.cost_of_equity == 0.11 and ledger.adjusted_beta is None
     assert ledger.to_dict()["adjusted_beta"] is None
+
+
+# --- T-J10a: capital efficiency (peer cut-off, R&D history, tax year, annual periods, metadata) -----------------------
+
+
+def _ce_row(
+    instrument: str, year: int, metric: str, value: float, *, currency: str | None = "EUR", scope: str | None = "group",
+    filed: str | None = None, period: tuple[str, str, str] | None = None, source: str = "",
+) -> dict[str, object]:
+    start, end, fiscal_period = period or (f"{year}-01-01", f"{year}-12-31", "FY")
+    known = filed or f"{year + 1}-02-15T00:00:00Z"
+    return {
+        "instrument_id": instrument, "canonical_metric": metric, "value": value, "start": start, "end": end,
+        "period_end": end, "fiscal_year": year, "fiscal_period": fiscal_period, "source_id": source or f"{instrument}-{metric}-{end}-{known}",
+        "filed": known, "known_at": known, "available_at": known, "unit": "EUR", "currency": currency, "consolidation_scope": scope,
+        "dimensions": "", "restatement_kind": "reported",
+    }
+
+
+def _ce_frame(instrument: str, years: list[int], **metrics: float) -> pd.DataFrame:
+    return pd.DataFrame([_ce_row(instrument, year, metric, value) for year in years for metric, value in metrics.items()])
+
+
+_BASE = {"operating_income": 100.0, "equity": 1000.0, "debt": 0.0, "cash": 0.0}
+
+
+def test_j10_1_peer_percentile_uses_the_view_known_at_the_cutoff_and_skips_the_target() -> None:
+    target = _ce_frame("T", [2025], operating_income=20.0, equity=100.0, debt=0.0, cash=0.0)
+    peer_a = _ce_frame("A", [2025], operating_income=10.0, equity=100.0, debt=0.0, cash=0.0)
+    peer_b = _ce_frame("B", [2025], operating_income=40.0, equity=100.0, debt=0.0, cash=0.0)
+    restated = pd.DataFrame([_ce_row("B", 2025, "operating_income", 8.0, filed="2027-03-01T00:00:00Z")])
+    peers = pd.concat([target, peer_a, peer_b, restated], ignore_index=True)
+    result = capital_efficiency_analysis(target, instrument_id="T", tax_rate=0.25, peer_frame=peers, as_known_at="2026-12-31")
+    context = result["sector_relative"]
+    # ROIC: target 0.15; A 0.075; B 0.30 as known at the cutoff (0.06 once restated in 2027).
+    assert context["peer_count"] == 2
+    assert context["percentiles"]["roic"] == pytest.approx(50.0)
+
+
+def test_j10_2_intangible_adjustment_needs_a_full_cohort_history() -> None:
+    frame = _ce_frame("T", list(range(2019, 2026)), research_and_development=100.0, **_BASE)
+    assumptions = {"enabled": True, "research_years": 5, "research_capitalisation_rate": 1.0}
+    result = capital_efficiency_analysis(frame, instrument_id="T", tax_rate=0.0, intangible_assumptions=assumptions)
+    history = result["adjusted"]["history"]
+    assert len(history) == 7
+    for item in history[:5]:
+        assert item["roic"] is None and item["adjustment_status"] == "intangible_history_incomplete"
+        assert item["adjusted_operating_income"] is None and item["adjusted_invested_capital"] is None
+        assert item["reported_operating_income"] == 100.0 and item["reported_invested_capital"] == 1000.0
+    for item in history[5:]:
+        assert item["adjusted_operating_income"] == pytest.approx(100.0)
+        assert item["intangible_asset"] == pytest.approx(300.0)
+        assert item["roic"] == pytest.approx(0.076923, abs=1e-6)
+
+
+def test_j10_3_tax_rate_takes_both_facts_from_the_same_year() -> None:
+    rows = [
+        _ce_row("T", 2025, "tax_expense", 20.0),
+        _ce_row("T", 2024, "income_before_tax", 100.0),
+        _ce_row("T", 2025, "income_before_tax", 100.0),
+        _ce_row("T", 2026, "income_before_tax", 400.0),
+        _ce_row("T", 2026, "operating_income", 90.0),
+    ]
+    result = capital_efficiency_analysis(pd.DataFrame(rows), instrument_id="T")
+    assert result["calculation_inputs"]["tax_rate"] == pytest.approx(0.20)  # before: 20 / 400 = 0.05
+    assert result["calculation_inputs"]["tax_rate_basis"] == "reported_effective_rate"
+
+
+def test_j10_4_non_annual_periods_give_no_return_on_capital() -> None:
+    quarter, half = ("2025-01-01", "2025-03-31", "Q1"), ("2025-01-01", "2025-06-30", "H1")
+    rows = []
+    for period, income in ((quarter, 5.0), (half, 10.0)):
+        rows += [_ce_row("T", 2025, metric, value, period=period) for metric, value in (("operating_income", income), ("equity", 100.0), ("debt", 0.0), ("cash", 0.0), ("revenue", 50.0), ("assets", 200.0))]
+    result = capital_efficiency_analysis(pd.DataFrame(rows), instrument_id="T", tax_rate=0.0)
+    history = result["reported"]["history"]
+    assert len(history) == 2
+    for item in history:
+        assert item["roic"] is None and item["sales_to_capital"] is None and item["asset_turns"] is None
+        assert item["period_basis"] == "non_annual_period"
+    assert result["reported"]["metrics"]["roic"]["value"] is None  # before: 0.10
+
+
+def _single_period(**currency_or_scope: object) -> dict[str, object]:
+    rows = []
+    for metric, value in (("operating_income", 20.0), ("equity", 100.0), ("debt", 30.0), ("cash", 10.0)):
+        kwargs = {"currency": "EUR", "scope": "group"}
+        if metric != "operating_income":
+            kwargs.update(currency_or_scope)
+        rows.append(_ce_row("T", 2025, metric, value, **kwargs))  # type: ignore[arg-type]
+    return capital_efficiency_analysis(pd.DataFrame(rows), instrument_id="T", tax_rate=0.25)["reported"]["history"][0]["comparability"]
+
+
+def test_j10_5_a_row_without_a_currency_fails_the_period() -> None:
+    comparability = _single_period(currency=None)
+    assert comparability["reason"] == "currency_missing" and comparability["status"] == "unavailable"  # before: available
+
+
+def test_j10_6_a_row_without_a_scope_fails_the_period() -> None:
+    comparability = _single_period(scope=None)
+    assert comparability["reason"] == "accounting_scope_missing" and comparability["status"] == "unavailable"
+
+
+def test_j10_7_an_explicit_tax_rate_applies_to_every_year() -> None:
+    frame = _ce_frame("T", [2023, 2024, 2025], operating_income=100.0, equity=1000.0, debt=0.0, cash=0.0)
+    result = capital_efficiency_analysis(frame, instrument_id="T", tax_rate=0.25)
+    assert [item["nopat"] for item in result["reported"]["history"]] == [75.0, 75.0, 75.0]
+    assert result["calculation_inputs"]["tax_rate_basis"] == "explicit_assumption"  # pin: passes before the change
+
+
+def _distribution_frame() -> pd.DataFrame:
+    frame = _statements()
+    frame = frame.loc[frame["fiscal_year"].eq(2023)].copy()
+    facts = (("dividends", 30e6), ("gross_buybacks", 30e6), ("equity_issuance", 10e6))
+    return pd.concat([frame, pd.DataFrame([_fact(2023, metric, value) for metric, value in facts])], ignore_index=True)
+
+
+def _calendar_close(**changes: object) -> dict[str, object]:
+    return _market(market_cap_at="2023-12-29", market_cap_effective_at="2023-12-29T21:00:00Z", market_cap_known_at="2023-12-30T00:00:00Z", **changes)
+
+
+def test_j10_9_shareholder_yield_divides_by_the_dated_market_cap() -> None:
+    # pin: passes before the change. Distributions less issuance 50e6.
+    for cap, expected in ((1.0e9, 0.05), (1.5e9, 0.0333333)):
+        metric = _analyse(_distribution_frame(), market_inputs=_calendar_close(market_cap=cap))["metrics"]["shareholder_yield"]
+        assert metric["value"] == pytest.approx(expected, abs=1e-6)
+        assert metric["market_input_date"] == "2023-12-29"
+    undated = _calendar_close(market_cap=1.0e9)
+    del undated["market_cap_at"]
+    metric = _analyse(_distribution_frame(), market_inputs=undated)["metrics"]["shareholder_yield"]
+    assert metric["value"] is None and metric["status"] in {"missing", "unavailable"}
