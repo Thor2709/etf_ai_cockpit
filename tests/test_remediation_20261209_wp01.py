@@ -523,3 +523,50 @@ def test_a06_3_the_registry_states_the_formula_the_code_computes() -> None:
     assert spec.numerator == "cost of equity x P/E - payout" and "P/E + payout" in spec.denominator
 
 
+# ----- A-15 (a): finite-output invariant for every stock metric ---------------------------------------------------------------
+
+def test_a15_1_a_multiple_beyond_the_float_range_is_not_meaningful() -> None:
+    metric = sm.multiple("pe", "P/E", 1e308, 1e-308, formula="f", denominator_name="earnings")
+    assert metric.status == sm.NOT_MEANINGFUL and metric.value is None
+
+
+def test_a15_2_a_yield_beyond_the_float_range_is_not_meaningful() -> None:
+    metric = sm.yield_of("y", "Y", 1e308, 1e-308, formula="f")
+    assert metric.status == sm.NOT_MEANINGFUL and metric.value is None
+
+
+def test_a15_3_cash_rollforward_legs_beyond_the_float_range_fail_with_an_exact_reason() -> None:
+    check = sm.cash_rollforward_check(1e308, 1e308, -1e308, -1e308, 0.0, 0.0)
+    assert check.status == "failed" and check.blocks and "representable range" in str(check.reason)
+
+
+def test_a15_4_balance_identity_legs_beyond_the_float_range_fail_with_an_exact_reason() -> None:
+    check = sm.balance_identity_check(1e308, -1e308, -1e308, 0.0)
+    assert check.status == "failed" and check.blocks and "representable range" in str(check.reason)
+
+
+_AMOUNT = st.one_of(st.floats(allow_nan=False, allow_infinity=False), st.sampled_from([1e308, -1e308, 1e-308, 5e-324, 1e154, 1e200, 0.0, 1.0]))
+_ALTMAN = ("current_assets", "current_liabilities", "retained_earnings", "ebit", "revenue", "total_assets", "total_liabilities")
+_BENEISH = ("revenue", "receivables", "gross_profit", "current_assets", "ppe_net", "total_assets", "da", "sga", "total_liabilities", "net_income_parent", "cfo")
+
+
+@settings(max_examples=400, deadline=None)
+@given(st.lists(_AMOUNT, min_size=4, max_size=4), st.lists(_AMOUNT, min_size=len(_ALTMAN) + 1, max_size=len(_ALTMAN) + 1),
+       st.lists(_AMOUNT, min_size=2 * len(_BENEISH), max_size=2 * len(_BENEISH)))
+def test_a15_6_every_ok_metric_has_a_finite_value(v: list[float], altman: list[float], beneish: list[float]) -> None:
+    a, b, c, d = v
+    metrics = [
+        sm.roe(a, b, c), sm.roic(a, b, c), sm.margin("m", "M", a, b), sm.net_debt_to_ebitda(a, b), sm.debt_to_equity(a, b),
+        sm.multiple("pe", "P/E", a, b, formula="f", denominator_name="x"), sm.yield_of("y", "Y", a, b, formula="f"),
+        sm.dividend_yield(a, b), sm.accruals_ratio(a, b, c), sm.cash_conversion(a, b), sm.interest_cover(a, b), sm.dilution(a, b),
+        sm.gross_profitability(a, b), sm.sbc_adjusted_fcf(a, b), sm.funds_from_operations(a, b, c, d),
+        sm.flow_ratio("f", "F", a, b, formula="f", denominator_name="x"), sm.cagr(a, b, abs(c) + 0.5, key="g", label="G"),
+        sm.implied_growth_from_pe(a, b, c),
+        sm.altman_z(dict(zip(_ALTMAN, altman[:-1])), altman[-1]),
+        sm.beneish_m(dict(zip(_BENEISH, beneish[: len(_BENEISH)])), dict(zip(_BENEISH, beneish[len(_BENEISH):]))),
+    ]
+    for metric in metrics:
+        if metric.status == sm.OK:
+            assert metric.value is not None and math.isfinite(metric.value), (metric.key, metric.value)
+
+
