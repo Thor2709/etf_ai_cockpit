@@ -8,15 +8,30 @@ import pandas as pd
 from etf_cockpit.core.config import AppConfig
 
 
+def _checked(columns: list[str]) -> list[str]:
+    if not columns:
+        raise ValueError("benchmark weights need at least one instrument")
+    if len(set(columns)) != len(columns):
+        raise ValueError("benchmark weights need unique instrument ids")
+    return columns
+
+
 def target_weights(config: AppConfig, columns: list[str]) -> pd.Series:
-    raw = pd.Series({etf_id: position.target_weight for etf_id, position in config.targets.positions.items()})
-    weights = raw.reindex(columns).fillna(0.0)
-    total = weights.sum()
-    return weights / total if total > 0 else pd.Series(1 / len(columns), index=columns)
+    raw = pd.Series(
+        {etf_id: position.target_weight for etf_id, position in config.targets.positions.items()},
+        dtype=float,
+    )
+    stated = raw.reindex(_checked(columns))
+    present = stated.dropna()
+    if not present.map(math.isfinite).all() or (present < 0).any():
+        raise ValueError("target weights must be finite and not negative")
+    weights = stated.fillna(0.0)
+    total = float(weights.sum())
+    return weights / total if total > 0 else equal_weights(columns)
 
 
 def equal_weights(columns: list[str]) -> pd.Series:
-    return pd.Series(1 / len(columns), index=columns)
+    return pd.Series(1 / len(_checked(columns)), index=columns)
 
 
 def momentum_weights(price_history: pd.DataFrame, columns: list[str]) -> pd.Series:
@@ -48,6 +63,8 @@ def long_only_top_n_weights(scores: pd.Series, top_n: int) -> pd.Series:
     finite score exists); ties break on the instrument id for determinism.
     """
 
+    if scores.index.has_duplicates:
+        raise ValueError("scores need unique instrument ids")
     numeric = pd.to_numeric(scores, errors="coerce")
     valid = numeric[numeric.map(lambda value: math.isfinite(value) if pd.notna(value) else False)]
     weights = pd.Series(0.0, index=scores.index, dtype=float)
@@ -66,6 +83,8 @@ def assert_long_only(weights: pd.Series) -> pd.Series:
     values = pd.to_numeric(weights, errors="coerce")
     if values.isna().any() or (values < -1e-12).any() or not values.map(math.isfinite).all():
         raise ValueError("investable portfolios must be long-only with finite weights")
+    if float(values.sum()) > 1.0 + 1e-9:
+        raise ValueError("investable weights must not sum to more than 1")
     return weights
 
 
@@ -87,8 +106,15 @@ def investable_comparison(
     if not math.isfinite(long_value):
         return {"status": "unavailable", "reason": "long-leg return is not finite", "short_leg_included": False}
 
+    if long_value < -1.0:
+        return {
+            "status": "unavailable",
+            "reason": "long-only return below -100 % is not possible",
+            "short_leg_included": False,
+        }
+
     def excess(reference: float | None) -> float | None:
-        if reference is None or not math.isfinite(float(reference)):
+        if reference is None or not math.isfinite(float(reference)) or float(reference) < -1.0:
             return None
         return long_value - float(reference)
 
@@ -160,7 +186,11 @@ def investable_comparator_summary(
                 if label == V3_BASELINE_LABEL
                 else {}
             )
-            baselines[label] = {"strategy": name, "status": "available", **extra, **strategy_results[name]}
+            payload = strategy_results[name]
+            reserved = {"strategy", "status", "formula_version", "reason"} & set(payload)
+            if reserved:
+                raise ValueError(f"strategy payload uses reserved keys: {', '.join(sorted(reserved))}")
+            baselines[label] = {**payload, **extra, "strategy": name, "status": "available"}
     return {
         "long_only": True,
         "short_legs_excluded": True,
@@ -173,6 +203,7 @@ def investable_comparator_summary(
         "baselines": baselines,
         "vwce": dict(vwce) if vwce is not None else {"status": "unavailable", "reason": "no canonical benchmark"},
         "cash": float(initial_value_eur),
+        "cash_basis": "nominal_eur_no_interest",
     }
 
 

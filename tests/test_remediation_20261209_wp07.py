@@ -180,3 +180,127 @@ def test_G07_available_path_has_the_new_keys() -> None:
     assert result["annualisation_basis"] == "sessions_252"
 
 
+# ---------------------------------------------------------------------------
+# T-D06: benchmark helpers
+# ---------------------------------------------------------------------------
+
+
+def _config(**targets: float) -> SimpleNamespace:
+    positions = {key: SimpleNamespace(target_weight=value) for key, value in targets.items()}
+    return SimpleNamespace(targets=SimpleNamespace(positions=positions))
+
+
+def test_D06_1_duplicate_ids_are_refused() -> None:
+    scores = pd.Series([0.9, 0.8, 0.7], index=["A", "A", "B"])
+    with pytest.raises(ValueError):
+        benchmarks.long_only_top_n_weights(scores, 1)
+
+
+def test_D06_2_bad_targets_are_refused() -> None:
+    with pytest.raises(ValueError):
+        benchmarks.target_weights(_config(A=1.2, B=-0.2), ["A", "B"])
+    with pytest.raises(ValueError):
+        benchmarks.target_weights(_config(A=float("inf")), ["A", "B"])
+    weights = benchmarks.target_weights(_config(A=1.0), ["B", "C"])
+    assert list(weights) == [0.5, 0.5]
+
+
+def test_D06_3_empty_columns_are_refused() -> None:
+    with pytest.raises(ValueError):
+        benchmarks.equal_weights([])
+    with pytest.raises(ValueError):
+        benchmarks.target_weights(_config(A=1.0), [])
+
+
+def test_D06_4_long_only_weights_must_not_sum_above_one() -> None:
+    with pytest.raises(ValueError):
+        benchmarks.assert_long_only(pd.Series([1.0, 1.0, 0.0]))
+    benchmarks.assert_long_only(pd.Series([0.3, 0.3]))
+
+
+def _summary(payload: dict[str, object]) -> dict[str, object]:
+    return benchmarks.investable_comparator_summary(
+        {"quality_only": payload},
+        initial_value_eur=10_000.0,
+        vwce=None,
+        universe=["A"],
+        start="2025-01-02",
+        end="2025-06-30",
+        cost_regime="test",
+        cost_model_id="test",
+    )
+
+
+def test_D07_1_payload_cannot_overwrite_reserved_keys() -> None:
+    with pytest.raises(ValueError):
+        _summary({"strategy": "B", "final_value_eur": 1.0})
+    normal = {"final_value_eur": 10_500.0, "cost_eur": 12.0, "turnover": 0.4}
+    entry = _summary(normal)["baselines"]["QV"]
+    assert entry == {"strategy": "quality_only", "status": "available", **normal}
+
+
+def test_D09_1_cash_is_labelled_nominal() -> None:
+    summary = _summary({"final_value_eur": 1.0})
+    assert summary["cash_basis"] == "nominal_eur_no_interest"
+    assert summary["cash"] == 10_000.0
+
+
+def test_D14_4_long_only_return_below_minus_one_is_impossible() -> None:
+    unavailable = benchmarks.investable_comparison(-1.5)
+    assert unavailable["status"] == "unavailable"
+    assert unavailable["short_leg_included"] is False
+    comparison = benchmarks.investable_comparison(-1.0, benchmark_return=-0.1)
+    assert comparison["excess_vs_benchmark"] == pytest.approx(-0.9, rel=1e-12, abs=1e-12)
+    assert benchmarks.investable_comparison(0.1, benchmark_return=-1.5)["excess_vs_benchmark"] is None
+
+
+# ---------------------------------------------------------------------------
+# T-G07: page reads NaN as unavailable
+# ---------------------------------------------------------------------------
+
+
+def test_G07_3_nan_metrics_are_not_plotted_and_the_insight_is_unavailable(tmp_path, monkeypatch) -> None:
+    written = pd.DataFrame(
+        [
+            {"strategy_name": "signal_strategy", "cagr": None, "max_drawdown": None, "sharpe": None},
+            {"strategy_name": "equal_weight", "cagr": 0.05, "max_drawdown": -0.1, "sharpe": 0.8},
+        ]
+    )
+    path = tmp_path / "backtest_results.csv"
+    written.to_csv(path, index=False)
+    results = pd.read_csv(path)
+    assert math.isnan(results.loc[0, "cagr"])
+
+    captured: dict[str, object] = {}
+
+    def fake_scatter(points, **kwargs):
+        captured["points"] = list(points)
+        captured["insight"] = kwargs.get("insight")
+        return ft.Container()
+
+    tables: list[list[dict]] = []
+    real_table = backtests.DataTable
+
+    def spy_table(columns, rows, *args, **kwargs):
+        tables.append(list(rows))
+        return real_table(columns, rows, *args, **kwargs)
+
+    monkeypatch.setattr(backtests.ck, "scatter_bubble", fake_scatter)
+    monkeypatch.setattr(backtests, "DataTable", spy_table)
+    report = SimpleNamespace(
+        results=results,
+        quality_label="medium",
+        ai_added_value=None,
+        equity_curves=pd.DataFrame(),
+        operational_evidence=pd.DataFrame(),
+        trade_log=pd.DataFrame(),
+    )
+    page = SimpleNamespace(update=lambda: None)
+    backtests.backtests_page(page, SimpleNamespace(snapshot=SimpleNamespace(backtest=report, config=None)))
+
+    points = captured["points"]
+    assert len(points) == 1
+    assert math.isfinite(points[0].x) and math.isfinite(points[0].y)
+    assert str(captured["insight"]).startswith("Unavailable:")
+    cells = [row["cagr"] for rows in tables for row in rows if isinstance(row.get("cagr"), ft.Text)]
+    assert [cell.value for cell in cells] == ["Unavailable"]
