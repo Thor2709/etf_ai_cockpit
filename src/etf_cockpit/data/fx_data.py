@@ -257,6 +257,7 @@ def prefer_ecb_rates(frame: pd.DataFrame) -> pd.DataFrame:
 
     Every FX writer applies this before it commits, so readers see one source per day and currency, each from its own
     ``available_at`` (ECB publish time, Yahoo close). Malformed frames pass unchanged; validation reports them.
+    A replaced row stays in the snapshot of the previous store file; replays read the store as it is now.
     """
 
     date_column = _first_present(frame, DATE_COLUMNS)
@@ -308,6 +309,9 @@ def _effective_availability(frame: pd.DataFrame, ingested: pd.Series) -> tuple[p
         return ingested, "FX rates with available_at need a known availability_basis."
     if (stated & parsed.gt(ingested)).any():
         return ingested, "FX rates contain available_at later than ingested_at."
+    # A live row is system knowledge: it cannot claim to be known before the system fetched it.
+    if (stated & basis_text.eq(LIVE_INGESTION) & parsed.ne(ingested)).any():
+        return ingested, "FX rates with a live_ingestion basis need available_at equal to ingested_at."
     date_column = _first_present(frame, DATE_COLUMNS)
     market_close = stated & basis_text.eq(MARKET_CLOSE_UNREVISED)
     if date_column is None and market_close.any():
