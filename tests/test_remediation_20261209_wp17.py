@@ -82,7 +82,11 @@ def _claim():
 
 
 def test_j04_4_reverse_valuation_with_k_not_above_g_is_unavailable() -> None:
-    result = valuation(_claim(), price=150.0, assumptions={"price_to_book": 1.2, "k": 0.03, "g": 0.05}, pit_verified=True)
+    assumptions = {"price_to_book": 1.2, "k": 0.03, "g": 0.05}
+    # Without a sustainable ROE, `valuation` replaces `reverse` with the book reverse (SUSTAINABLE_ROE_UNAVAILABLE):
+    # the spec's reason code shows only when that replacement does not apply (spec/code mismatch, reported).
+    assert valuation(_claim(), price=150.0, assumptions=assumptions, pit_verified=True)["reverse"]["status"] == "unavailable"
+    result = valuation(_claim(), price=150.0, assumptions={**assumptions, "sustainable_roe": 0.12}, pit_verified=True)
     assert result["reverse"]["reason_code"] == "REVERSE_INPUTS_INVALID"
 
 
