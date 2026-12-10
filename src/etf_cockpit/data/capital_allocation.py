@@ -28,6 +28,10 @@ from etf_cockpit.data.statement_normalisation import statement_coverage, stateme
 
 CAPITAL_ALLOCATION_SCHEMA_VERSION = "capital_allocation.v1"
 _FINANCIAL_SECTORS = frozenset({"bank", "banks", "insurance", "insurer", "financial", "financials"})
+_SHAREHOLDER_YIELD_LIMITATION = (
+    "cash distributions less cash issuance; shares issued without cash (share-based pay, share-settled acquisitions) "
+    "are not included; read with the share-count roll-forward"
+)
 _CASH_METRICS = (
     "cash_from_operations",
     "cash_from_investing",
@@ -468,6 +472,8 @@ def _period_analysis(
         metrics["shareholder_yield"]["source_timing_limitation"] = (
             "Exact payout or market-input source timing is incomplete."
         )
+    if not metrics["shareholder_yield"]["limitation"]:
+        metrics["shareholder_yield"]["limitation"] = _SHAREHOLDER_YIELD_LIMITATION
 
     buyback_vs_issuance = None
     offset_reason = _missing_reason(buyback, _metric_value(flow_rows, "stock_based_compensation"), issuance, fallback="buyback_sbc_and_issuance_not_separately_reported")
@@ -492,11 +498,15 @@ def _period_analysis(
         "buybacks_vs_sbc_issuance", buyback_vs_issuance,
         "gross_buybacks - (stock_based_compensation + equity_issuance)",
         period, currency=offset_currency, denominator="none",
-        sign_convention="positive means gross buybacks exceed separately reported SBC plus equity issuance; zero means offset",
+        sign_convention=(
+            "positive means gross buybacks exceed separately reported SBC plus equity issuance; zero means offset"
+            "; grant-date expense and repurchase cash buy different share numbers"
+        ),
         source_ids=_sources(buyback, sbc, issuance), status=offset_status,
         limitation=offset_reason, unit="currency",
         source_provenance=_merge_source_provenance(buyback, sbc, issuance),
     )
+    metrics["buybacks_vs_sbc_issuance"]["interpretation"] = "monetary_comparison_not_share_count_neutrality"
     metrics["buybacks_vs_sbc_issuance"]["source_timing_status"] = (
         "available"
         if _source_timing_complete(metrics["buybacks_vs_sbc_issuance"].get("source_provenance", ()))

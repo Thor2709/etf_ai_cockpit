@@ -309,3 +309,30 @@ def test_a08_4_monte_carlo_keeps_the_sensitivity_flags() -> None:
     assert result["is_probability"] is False and result["kind"] == "sensitivity" and result["score_eligible"] is False
 
 
+# --- T-A11: what cash shareholder yield and the buyback comparison do not measure ------------------------------------
+
+
+def _flow_frame(**flows: float) -> pd.DataFrame:
+    frame = _statements()
+    frame = frame.loc[frame["fiscal_year"].eq(2023)].copy()
+    return pd.concat([frame, pd.DataFrame([_fact(2023, metric, value) for metric, value in flows.items()])], ignore_index=True)
+
+
+def test_a11_1_shareholder_yield_value_is_unchanged_and_states_its_limitation() -> None:
+    frame = _flow_frame(dividends=20e6, gross_buybacks=50e6, equity_issuance=0.0)
+    metric = _analyse(frame, market_inputs=_calendar_close(market_cap=1.0e9))["metrics"]["shareholder_yield"]
+    assert metric["value"] == pytest.approx(0.07, abs=1e-12)
+    assert metric["limitation"] == (
+        "cash distributions less cash issuance; shares issued without cash (share-based pay, share-settled acquisitions) "
+        "are not included; read with the share-count roll-forward"
+    )
+
+
+def test_a11_2_buyback_comparison_states_that_it_is_monetary() -> None:
+    frame = _flow_frame(gross_buybacks=100.0, stock_based_compensation=100.0, equity_issuance=0.0)
+    metric = _analyse(frame)["metrics"]["buybacks_vs_sbc_issuance"]
+    assert metric["status"] == "offsets" and metric["value"] == 0.0
+    assert metric["interpretation"] == "monetary_comparison_not_share_count_neutrality"
+    assert metric["sign_convention"].endswith("; grant-date expense and repurchase cash buy different share numbers")
+
+
