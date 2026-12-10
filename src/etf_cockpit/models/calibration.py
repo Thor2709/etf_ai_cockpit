@@ -135,6 +135,11 @@ def calibrate_forecast_distribution(
         "adjustment": None,
         "poor_calibration": False,
         "model_construction": [],
+        # The nonconformity scores use the median of the member bands; the production band is the (never
+        # narrower) mixture band, so the adjustment errs wide. One adjustment, measured on the q10-q90
+        # band, moves every level.
+        "nonconformity_band_basis": "median_of_member_bands",
+        "widening_scope": "one_adjustment_from_the_q10_q90_band_applied_to_every_level",
     }
     output["conformal_calibration"] = metadata
 
