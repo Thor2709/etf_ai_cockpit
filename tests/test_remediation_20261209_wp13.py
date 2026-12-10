@@ -732,7 +732,8 @@ def test_j11_1_group_write_checks_free_space_for_new_old_and_headroom(
     assert str(need) in str(raised.value) and str(need - 1) in str(raised.value)
     assert [p.read_bytes() for p in paths] == [b"o" * 80, b"o" * 80]
     assert not (tmp_path / ".atomic-transactions").exists()
-    assert sorted(p.name for p in tmp_path.iterdir() if p.is_file()) == ["a.bin", "b.bin"]
+    # the group guard is a lock file that stays; nothing is staged
+    assert sorted(p.name for p in tmp_path.iterdir() if p.name != ".atomic-write-group.guard") == ["a.bin", "b.bin"]
     _fake_free(monkeypatch, need)
     atomic_write_group(_group_requests(paths))
     assert [p.read_bytes() for p in paths] == [b"n" * 100, b"n" * 100]
