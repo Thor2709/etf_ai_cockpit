@@ -121,6 +121,14 @@ def _statement_rows(
         total_debt = values.pop("total_debt", None)
         lease = values.get("lease_liabilities")
         derived: dict[str, str] = {}
+        total_equity_row, common_equity_row = values.pop("stockholders_equity_row", None), values.pop("common_equity_row", None)
+        if "preferred_equity" not in values and total_equity_row is not None and common_equity_row is not None:
+            difference = total_equity_row - common_equity_row
+            if abs(difference) <= 1e-9 * abs(total_equity_row):
+                difference = 0.0  # float noise of the provider values
+            if difference >= 0:
+                values["preferred_equity"] = difference
+                derived["preferred_equity"] = "derived"
         if total_debt is not None:
             gross_debt = total_debt - (lease or 0.0)
             if gross_debt >= 0:
@@ -766,6 +774,22 @@ def parse_edgar_companyfacts(payload: Mapping[str, Any], config: Mapping[str, An
     lease_parts = {name: collect_instant([name]) for name in concepts.get("lease_parts", [])}
     shares = collect_instant(concepts.get("shares_outstanding", []), shares=True)
     line_items = {name: collect_instant(concepts.get(name, [])) for name in LINE_ITEM_BALANCE_FIELDS}
+    zero_rules = (config.get("sec_edgar_rules", {}) or {}).get("preferred_zero_evidence", {}) or {}
+    mapped_preferred = set(concepts.get("preferred_equity", []))  # empty in the parse without line items: nothing is derived there
+    preferred_counts = [collect_instant([name], shares=True) for name in zero_rules.get("share_counts", [])] if mapped_preferred else []
+    equity_parts = {key: collect_instant(names) for key, names in (zero_rules.get("equity_components", {}) or {}).items()} if mapped_preferred else {}
+
+    def other_preferred_amount(end: str) -> bool:
+        """A non-zero currency amount at this instant under a PreferredStock* tag other than the mapped value concept."""
+        for name, concept in gaap.items():
+            if not name.startswith("PreferredStock") or name in mapped_preferred:
+                continue
+            for _, fact in _unit_values(concept, shares=False):
+                filed = _valid_filed(fact.get("filed"))
+                if fact.get("end") == end and "start" not in fact and filed and original(end, filed, fact) and _number(fact.get("val")) != 0:
+                    return True
+        return False
+
     # Per-share items take only a fact whose own interval is the row's (its start date is the one behind the row's period_days),
     # earliest filing first; a year-to-date fact is never differenced, so a quarter reported only year to date stays unavailable.
     per_share: dict[tuple[str, str, str], tuple[float, str, str]] = {}
@@ -807,6 +831,27 @@ def parse_edgar_companyfacts(payload: Mapping[str, Any], config: Mapping[str, An
                 entry[name] = item[0]
                 entry[f"{name}_currency"] = item[2]
                 entry["_filed"].append(item[1])
+        if mapped_preferred and "equity_parent" in entry and "preferred_equity" not in statuses[(end, ptype)]:
+            equity_value, equity_filed, equity_unit = equity[end]
+            counts = [series[end] for series in preferred_counts if end in series]
+            if entry.get("preferred_equity") == 0.0 and any(item[0] is None or item[0] > 0 for item in counts):
+                # a carrying value of zero while preferred shares are issued: the two facts conflict, the claim is unknown
+                entry.pop("preferred_equity")
+                statuses[(end, ptype)]["preferred_equity"] = "conflicted"
+            elif "preferred_equity" not in entry and not other_preferred_amount(end):
+                def same_filing(item: tuple[float | None, str, str]) -> bool:
+                    return item[0] is not None and item[1] == equity_filed
+
+                if counts:
+                    zero = all(same_filing(item) and item[0] == 0 for item in counts)
+                else:
+                    parts = {key: series[end] for key, series in equity_parts.items() if end in series}
+                    zero = ("common" in parts and "retained" in parts
+                            and all(same_filing(item) and item[2] == equity_unit for item in parts.values())
+                            and equity_value - sum(-item[0] if key == "treasury" else item[0] for key, item in parts.items()) == 0)
+                if zero:
+                    entry["preferred_equity"], entry["preferred_equity_currency"] = 0.0, equity_unit
+                    statuses[(end, ptype)]["preferred_equity"] = "derived"
         minority_item = pick(minority, "minority_interest")
         if minority_item is not None and minority_item[0] > 0:
             if "net_income_parent" in entry and entry.get("_income_concepts") == {"NetIncomeLoss"}:

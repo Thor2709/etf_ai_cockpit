@@ -236,7 +236,7 @@ def _metric(key: str, **kwargs: object) -> Metric:
     return Metric(**values)  # type: ignore[arg-type]
 
 
-_EV_FORMULA = "market cap + net debt + minority interest + preferred equity (book)"
+_EV_FORMULA = "market cap + net debt + preferred equity (book) + claims outside parent equity (total assets - total liabilities - parent equity)"
 _PB_FORMULA = "market cap / (parent equity - preferred equity)"
 _PE_FORMULA = "market cap / income available to ordinary shareholders"
 _EY_FORMULA = "income available to ordinary shareholders / market cap"
@@ -946,32 +946,24 @@ class _Builder:
             return
         self.metrics["market_cap"] = _metric("market_cap", value=mcap, status=sm.OK, currency=self.reporting_currency, formula="decision-time price x shares of the latest known filing", **ctx)
         net = self.metrics["net_debt"]
-        minority = sm.latest_balance(self.known, ["minority_interest"])
-        if minority is None:
-            ev = None
-            ev_reason = (
-                "currency_mismatch for minority interest"
-                if any(str(period.values.get("__currency_minority_interest") or "") == "currency_mismatch" for period in self.known)
-                else "missing_minority_interest: no reported non-controlling interest value (report zero explicitly when none exists)"
-            )
-        elif self._period_currency_mismatch(minority, ("minority_interest",), self.reporting_currency or ""):
-            ev = None
-            ev_reason = "currency_mismatch between market cap and minority interest"
+        balance = sm.latest_balance(self.known, [])
+        outside, outside_reason = (None, "no balance sheet is known at the decision time") if balance is None else _claims_outside_parent_equity(balance)
+        if outside is None:
+            ev, ev_reason = None, outside_reason
+        elif self._period_currency_mismatch(balance, ("total_assets", "total_liabilities", "equity_parent"), self.reporting_currency or ""):
+            ev, ev_reason = None, "currency_mismatch between market cap and the balance totals"
         elif net.available and net.currency != self.reporting_currency:
-            ev = None
-            ev_reason = "currency_mismatch between market cap and net debt"
-        elif net.available and net.as_of != minority.period_end.isoformat():
-            ev = None
-            ev_reason = f"period_mismatch between net debt ({net.as_of}) and minority interest ({minority.period_end.isoformat()}); an enterprise value never combines claims from different balance sheets"
-        elif _preferred(minority) is None:
-            ev = None
-            ev_reason = f"missing_preferred_equity: no valid preferred stock value on the {minority.period_end.isoformat()} balance (report zero explicitly when none exists)"
-        elif self._period_currency_mismatch(minority, ("preferred_equity",), self.reporting_currency or ""):
-            ev = None
-            ev_reason = "currency_mismatch between market cap and preferred equity"
+            ev, ev_reason = None, "currency_mismatch between market cap and net debt"
+        elif net.available and net.as_of != balance.period_end.isoformat():
+            ev, ev_reason = None, (f"period_mismatch between net debt ({net.as_of}) and the balance totals ({balance.period_end.isoformat()}); "
+                                   "an enterprise value never combines claims from different balance sheets")
+        elif _preferred(balance) is None:
+            ev, ev_reason = None, f"missing_preferred_equity: no valid preferred stock value on the {balance.period_end.isoformat()} balance (report zero explicitly when none exists)"
+        elif self._period_currency_mismatch(balance, ("preferred_equity",), self.reporting_currency or ""):
+            ev, ev_reason = None, "currency_mismatch between market cap and preferred equity"
         else:
-            # equity-classified preferred stock is a senior claim the ordinary market cap does not hold (book value)
-            ev = sm.enterprise_value(mcap, net.value if net.available else None, minority.values["minority_interest"] + float(_preferred(minority)))
+            # every claim between liabilities and parent equity, plus the preferred stock inside parent equity (book value)
+            ev = sm.enterprise_value(mcap, net.value if net.available else None, outside + float(_preferred(balance)))
             ev_reason = "enterprise value is outside the finite range" if net.available else f"needs net debt: {net.reason}"
         if ev is None:
             self.metrics["ev"] = _missing("ev", ev_reason, _EV_FORMULA)

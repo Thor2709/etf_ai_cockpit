@@ -41,6 +41,10 @@ def _period(year: int, *, known: str | None = None, currency: str = "EUR", **ove
         "shares_outstanding": 10.0,
     }
     values.update(overrides)
+    if "total_liabilities" not in overrides and "total_assets" not in overrides:
+        # a complete company: the claims outside parent equity equal its minority interest (A-01 fixture rule)
+        values["total_liabilities"] = 1000.0
+        values["total_assets"] = 1000.0 + values["equity_parent"] + (values.get("minority_interest") or 0.0)
     known_at = datetime.fromisoformat(known or f"{year + 1}-02-15").replace(tzinfo=UTC)
     return sm.Period(date(year, 12, 31), "FY", known_at, currency, "sec_edgar", values,
                      field_sources={"shares_outstanding": "sec_dei"})
@@ -252,7 +256,7 @@ def test_mixed_currency_roic_growth_and_ev_are_unavailable_and_minority_is_requi
     assert ev.value is None and "currency_mismatch" in ev.reason
 
     unreported = [replace(period, values={key: value for key, value in period.values.items() if key != "minority_interest"}) for period in changed]
-    assert "missing_minority_interest" in _evidence(periods=unreported).metrics["ev"].reason
+    assert _evidence(periods=unreported).metrics["ev"].value == pytest.approx(730.0)  # the residual 30 holds the claim (X-06)
     explicit_zero = [replace(period, values={**period.values, "minority_interest": 0.0}) for period in unreported]
     assert _evidence(periods=explicit_zero).metrics["ev"].available
 
@@ -324,6 +328,6 @@ def test_ev_never_combines_net_debt_and_minority_interest_from_different_balance
     latest = periods[-1]
     periods[-1] = replace(latest, values={key: value for key, value in latest.values.items() if key != "minority_interest"})
     ev = _evidence(periods=periods).metrics["ev"]
-    # Audit stock_metrics.latest_balance ("without older fallback"): the stale minority interest is no longer used, so EV is missing, not mismatched.
-    assert ev.value is None and "missing_minority_interest" in ev.reason
+    # Audit stock_metrics.latest_balance ("without older fallback"): the stale minority interest is no longer used; the residual of this one balance holds the claim (X-06).
+    assert ev.value == pytest.approx(730.0)
     assert _evidence().metrics["ev"].value == pytest.approx(730.0)

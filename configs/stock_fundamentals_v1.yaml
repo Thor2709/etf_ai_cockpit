@@ -41,6 +41,12 @@ yfinance_labels:
   cash_sti: [Cash Cash Equivalents And Short Term Investments, Cash And Cash Equivalents]
   total_assets: [Total Assets]
   shares_outstanding: [Ordinary Shares Number, Share Issued]
+  # Preferred claim evidence (A-16): income to common as the provider reports it (net_income_parent stays as it is),
+  # the provider's preferred line, and two equity rows whose difference is the preferred claim (helper labels, removed before the row is written).
+  net_income_common: [Net Income Common Stockholders]
+  preferred_equity: [Preferred Stock Equity]
+  stockholders_equity_row: [Stockholders Equity]
+  common_equity_row: [Common Stock Equity]
 
 sec_edgar_concepts:
   # field -> us-gaap concepts (earliest filing wins, order breaks same-day ties). Debt is the sum of the listed parts
@@ -94,7 +100,9 @@ sec_edgar_concepts:
   acquisition_cost_amortization: [DeferredPolicyAcquisitionCostAmortizationExpense]
   # Preferred claims (FINAL-01): StockholdersEquity and NetIncomeLoss include them; ordinary-share multiples remove them.
   preferred_equity: [PreferredStockValue]
-  preferred_dividends: [PreferredStockDividendsIncomeStatementImpact, DividendsPreferredStock]
+  preferred_dividends: [PreferredStockDividendsAndOtherAdjustments, PreferredStockDividendsIncomeStatementImpact, DividendsPreferredStock]
+  # Income available to common shareholders as the filer reports it: the numerator of its own EPS.
+  net_income_common: [NetIncomeLossAvailableToCommonStockholdersBasic]
 
 sec_edgar_rules:
   # A fact for an earlier period than the latest period in its filing is a
@@ -105,6 +113,16 @@ sec_edgar_rules:
   # Cover-page publications retain their actual instant and filing-date known_at.
   # Conflicting classes/counts remain unavailable; no inferred split adjustment.
   dei_shares: [EntityCommonStockSharesOutstanding]
+  # Evidence of a zero preferred claim when no PreferredStockValue fact exists (a reported share count of 0, else the
+  # equity identity). These lists are rules, not concepts: concepts under sec_edgar_concepts take part in the filing-end rule.
+  preferred_zero_evidence:
+    share_counts: [PreferredStockSharesOutstanding, PreferredStockSharesIssued]
+    equity_components:
+      common: [CommonStockValue, CommonStocksIncludingAdditionalPaidInCapital, CommonStockValueOutstanding]
+      paid_in: [AdditionalPaidInCapital, AdditionalPaidInCapitalCommonStock]
+      retained: [RetainedEarningsAccumulatedDeficit]
+      other_income: [AccumulatedOtherComprehensiveIncomeLossNetOfTax]
+      treasury: [TreasuryStockValue, TreasuryStockCommonValue]
 
 esef_concepts:
   # field -> ordered ifrs-full concepts (consolidated, undimensioned facts; the earliest-known filing wins a period,

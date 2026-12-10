@@ -60,7 +60,7 @@ _SPECS: tuple[FormulaSpec, ...] = (
           "consecutive fiscal years only; a missing year is never bridged"),
     _spec("dilution", "Share dilution", "closing shares", "opening shares", "multi-year", "ratio", "minus 1"),
     _spec("market_cap", "Market cap", "decision-time price x shares", "1", "spot", "money"),
-    _spec("ev", "Enterprise value", "market cap + net debt + minority interest + preferred equity (book)", "1", "spot", "money"),
+    _spec("ev", "Enterprise value", "market cap + net debt + preferred equity (book) + claims outside parent equity (total assets - total liabilities - parent equity)", "1", "spot", "money"),
     _spec("pe", "P/E", "market cap", "income available to ordinary shareholders (reported, or net income to parent - preferred dividends)", "spot / TTM|FY", "multiple"),
     _spec("ev_ebit", "EV / EBIT", "enterprise value", "EBIT", "spot / TTM|FY", "multiple"),
     _spec("ev_sales", "EV / Sales", "enterprise value", "revenue", "spot / TTM|FY", "multiple"),
