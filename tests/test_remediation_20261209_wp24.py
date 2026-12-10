@@ -109,3 +109,89 @@ def test_k12_4_twelve_monthly_contributions_leave_less_than_one_share_of_cash(tm
     for month in range(12):
         _flow(shadow, frame, check, policy, f"m{month}", f"2025-{month + 1:02d}-01", 250)
     assert _cash(shadow) == pytest.approx(Decimal("34.03"), abs=Decimal("0.005"))
+
+
+# ---- T-K14a -------------------------------------------------------------------------------------------------
+
+
+def test_k14_3_outcome_counts_split_and_dividend_once(tmp_path: Path) -> None:
+    """Pin (AUD-024.d, POLICY): units x split factors x exit price + dividends - entry value."""
+    from datetime import timezone
+
+    from tests.test_paper_trading import _proposal
+
+    def stamp(month: int, day: int) -> datetime:
+        return datetime(2026, month, day, tzinfo=timezone.utc)
+
+    ledger = PaperLedger(tmp_path)
+    ledger.open_account(initial_cash=2_000, occurred_at=stamp(5, 1))
+    order = ledger.accept_proposal(_proposal(source="k14-3"), execution_price=100, occurred_at=stamp(5, 2))
+    ledger.record_fill(str(order["order_id"]), quantity=10, price=100, occurred_at=stamp(6, 1))
+    ledger.apply_corporate_action(
+        "VWCE", split_ratio=2, cash_dividend_per_unit=2.0, source_authority="fixture", source_checksum="a" * 64,
+        occurred_at=stamp(6, 2),
+    )
+    result = ledger.mature_outcome(
+        str(order["order_id"]), adjusted_close=55, benchmark_return=0, cash_return=0,
+        source_authority="fixture", source_checksum="b" * 64, occurred_at=stamp(7, 20),
+    )
+    assert result["gross_return"] == pytest.approx(0.12)
+
+
+def test_k14_4_fx_total_is_prior_value_times_rate_change() -> None:
+    """Pin (AUD-024.e, DISPROVED): 1000 then 1100, rates 1.10 then 1.20: 1000 x 0.10."""
+    from etf_cockpit.portfolio.performance_series import _fx_total
+
+    days = pd.to_datetime(["2025-03-03", "2025-03-04"])
+    rows = pd.DataFrame({
+        "date": days, "total_value": [1000.0, 1100.0],
+        "valuation_status": "available", "flow_status": "available",
+    })
+    rates = {days[0].date(): (1.10, None, None), days[1].date(): (1.20, None, None)}
+    total, reason = _fx_total(rows, rates, calendar="XETR")
+    assert reason is None and total == pytest.approx(100.0)
+
+
+def test_k14_5_reconcile_rejected_after_a_partial_fill_cancels_and_releases_the_rest(tmp_path: Path) -> None:
+    from tests.test_bug_ol1_ledger_lifecycle import (
+        AT, OrderState, _lifecycle, _reconcile, _reserve, _unknown,
+    )
+
+    lifecycle = _lifecycle(tmp_path)
+    _reserve(lifecycle)
+    lifecycle.transition("order-1", OrderState.ACKNOWLEDGED, event_key="ack", occurred_at=AT)
+    lifecycle.record_fill("order-1", fill_id="f1", quantity=Decimal("4"), price=Decimal("10"), occurred_at=AT)
+    _unknown(lifecycle)
+    event = _reconcile(lifecycle, OrderState.REJECTED, key="rej")
+    assert event.state is OrderState.CANCELLED
+    assert lifecycle.get_state("order-1") is OrderState.CANCELLED
+    assert event.payload["partial_fill_committed"] is True
+    assert event.payload["filled_quantity"] == "4"
+    assert event.payload["execution_allowed"] is False
+    reservation = lifecycle.get_reservation("order-1")
+    assert reservation.reserved_amount == Decimal("0") and reservation.status == "released"
+    assert len(lifecycle.fill_events()) == 1
+    count = lifecycle.event_count()
+    assert _reconcile(lifecycle, OrderState.REJECTED, key="rej").event_id == event.event_id
+    assert lifecycle.event_count() == count
+
+
+def test_k14_6_fx_conversion_takes_the_latest_instant_and_tolerates_a_missing_one(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from etf_cockpit.portfolio import ledger_projection as projection
+
+    first = SimpleNamespace(observation_id="o1", source_id="s1", valid_at="2026-03-01T23:30:00-05:00",
+                            known_at="2026-03-01T23:30:00-05:00")
+    second = SimpleNamespace(observation_id="o2", source_id="s2", valid_at="2026-03-02T01:00:00+00:00",
+                             known_at="2026-03-02T01:00:00+00:00")
+    nameless = SimpleNamespace(observation_id="o3", source_id="s3", valid_at=None, known_at=None)
+    store = SimpleNamespace(as_of=lambda *args, **kwargs: (first, second, nameless))
+    monkeypatch.setattr(projection, "derive_fx_cross", lambda *args, **kwargs: SimpleNamespace(
+        available=True, rate=Decimal("1.1"), status="ok", source_ids=("s1", "s2", "s3")))
+    balances = (projection.CashBalance("a", "USD", Decimal("10"), Decimal("10"), Decimal("0"), Decimal("0")),)
+    (converted,) = projection._convert_cash(
+        balances, fx_store=store, base_currency="EUR", as_of="2026-03-03T00:00:00Z", known_at="2026-03-03T00:00:00Z")
+    assert converted.status == "available"
+    assert converted.valid_at == "2026-03-01T23:30:00-05:00"
+    assert converted.known_at == "2026-03-01T23:30:00-05:00"

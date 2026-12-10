@@ -1073,6 +1073,10 @@ class PaperLedger:
         Fills are restated only for splits effective between the fill and maturity. Recorded cash dividends
         in that interval are included at their evidenced FX; the exit is converted with ``exit_fx_rate``.
         Fills with a non-unit FX rate require ``exit_fx_rate``; without it maturation is blocked.
+
+        ``adjusted_close`` is the close of the maturity session on its own day (no later adjustment): the splits
+        and dividends of the interval are counted from the ledger, so a back-adjusted price of a later vintage
+        would count them twice.
         """
 
         exit_price = _positive(adjusted_close, "adjusted_close")

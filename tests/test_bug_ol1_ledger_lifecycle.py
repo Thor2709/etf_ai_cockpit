@@ -356,7 +356,8 @@ def test_reconcile_with_zero_remaining_becomes_filled(tmp_path: Path) -> None:
     assert lifecycle.get_state("order-1") is OrderState.FILLED
 
 
-def test_rejected_after_a_committed_partial_fill_restores_the_partial_state(tmp_path: Path) -> None:
+def test_rejected_after_a_committed_partial_fill_cancels_the_rest_and_keeps_the_fill(tmp_path: Path) -> None:
+    # T-K14a (AUD-024.i): the target is CANCELLED, not an open PARTIALLY_FILLED; the fill stays; the rest is released.
     lifecycle = _lifecycle(tmp_path)
     _reserve(lifecycle)
     lifecycle.transition("order-1", OrderState.ACKNOWLEDGED, event_key="ack", occurred_at=AT)
@@ -364,11 +365,11 @@ def test_rejected_after_a_committed_partial_fill_restores_the_partial_state(tmp_
     _unknown(lifecycle)
 
     event = _reconcile(lifecycle, OrderState.REJECTED, key="rej")
-    assert event.state is OrderState.PARTIALLY_FILLED
-    assert lifecycle.get_state("order-1") is OrderState.PARTIALLY_FILLED
+    assert event.state is OrderState.CANCELLED
+    assert lifecycle.get_state("order-1") is OrderState.CANCELLED
     assert lifecycle.get_intent("order-1").remaining_quantity == Decimal("6")
-    assert lifecycle.get_reservation("order-1").reserved_amount == Decimal("60")
-    assert lifecycle.available_buying_power(account_id="account-1", currency="EUR", as_of=AT) == Decimal("900")
+    assert lifecycle.get_reservation("order-1").reserved_amount == Decimal("0")
+    assert lifecycle.available_buying_power(account_id="account-1", currency="EUR", as_of=AT) == Decimal("960")
     assert event.payload["partial_fill_committed"] is True
     assert event.payload["filled_quantity"] == "4"
     assert event.payload["remaining_quantity"] == "6"

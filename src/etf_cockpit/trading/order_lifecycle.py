@@ -552,8 +552,12 @@ class OrderLifecycle:
             committed_fill = Decimal(str(row[6])) < Decimal(str(row[5]))
             if target is OrderState.ACKNOWLEDGED and committed_fill:
                 raise OrderLifecycleError("An order with a committed fill cannot be reconciled to ACKNOWLEDGED.")
+            if target is OrderState.REJECTED and committed_fill and Decimal(str(row[6])) > 0:
+                # A rejection after a committed fill cancels the rest: the fill stays, the reservation is released below.
+                target = OrderState.CANCELLED
+                event_payload["requested_state"] = OrderState.REJECTED.value
             if target is OrderState.REJECTED and committed_fill:
-                target = OrderState.PARTIALLY_FILLED if Decimal(str(row[6])) > 0 else OrderState.FILLED
+                target = OrderState.FILLED
                 event_payload.update({
                     "requested_state": OrderState.REJECTED.value,
                     "filled_quantity": str(Decimal(str(row[5])) - Decimal(str(row[6]))),
@@ -918,7 +922,7 @@ class OrderLifecycle:
         payload = existing.payload
         same = existing.event_type == "reconciled" and payload.get("reason") == reason
         if same and payload.get("requested_state") == OrderState.REJECTED.value:
-            same = target is OrderState.REJECTED and existing.state in FILL_STATES
+            same = target is OrderState.REJECTED and existing.state in FILL_STATES | {OrderState.CANCELLED}
         elif same and target in FILL_STATES:
             no_new_fill = target is OrderState.PARTIALLY_FILLED and all(
                 value is None for value in (fill_id, fill_quantity, fill_price, fill_fee, fill_fx_rate, fill_cash_change)
