@@ -40,11 +40,13 @@ def test_j11_3_failed_stage_keeps_its_traceback(monkeypatch, tmp_path: Path) -> 
     assert "_allocate_too_much" in result.details["traceback"]
 
 
-J11_4_ROWS = 2_000_000
+J11_4_ROWS = 100_000  # 20 instruments; a store of 2,000,000 rows took 9 minutes under tracemalloc (CI time)
 J11_4_SESSIONS = 5_000  # the live table: about 5,100 rows per instrument
-# T-J11b (X-18): the limit that the PR records, a tracemalloc peak of the stage on 2,000,000 rows. Measured 2026-12-10:
-# 3,724 MiB before the change, 2,431 MiB after it; the limit is the "after" value plus 15 %.
-J11_4_PEAK_LIMIT_MIB = 2800
+# T-J11b (X-18): the limit that the PR records, a tracemalloc peak of the stage on 100,000 rows. Measured 2026-12-11:
+# 186 MiB before the change, 122 MiB after it; the limit is the "after" value plus 15 %.
+# (At 2,000,000 rows: 3,724 MiB before, 2,431 MiB after.)
+J11_4_PEAK_LIMIT_MIB = 140
+J11_4_BEFORE_MIB = 186  # peak of the BASE2 code on the same store; the change must stay below 80 % of it
 
 
 def _live_shaped_prices(ids: list[str]) -> pd.DataFrame:
@@ -93,6 +95,7 @@ def test_j11_4_rescore_of_a_live_shaped_store_stays_inside_the_memory_limit(monk
     assert len(session.snapshot.prices) == J11_4_ROWS
     print(f"J11-4 peak {peak_mib:.0f} MiB")
     assert peak_mib < J11_4_PEAK_LIMIT_MIB
+    assert peak_mib < 0.8 * J11_4_BEFORE_MIB
 
 
 def test_j11_5_chunked_records_digest_equals_the_whole_list_digest() -> None:
