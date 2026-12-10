@@ -372,6 +372,11 @@ def latest_reported_shares(periods: Sequence[Period], decision_time: datetime) -
     return latest[0] if len({p.values["shares_outstanding"] for p in latest}) == 1 else None
 
 
+def share_count_is_stale(publication: Period, when: datetime, max_age_days: int) -> bool:
+    """True when the latest reported share count was published more than ``max_age_days`` before ``when``."""
+    return (when - (publication.available_at or publication.known_at)).days > max_age_days
+
+
 # ---------------------------------------------------------------------------------------------
 # Currency
 # ---------------------------------------------------------------------------------------------

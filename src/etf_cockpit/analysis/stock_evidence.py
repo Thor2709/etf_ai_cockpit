@@ -469,6 +469,10 @@ class _Builder:
         provider_ok = bool(market.shares_fallback and snapshot_known)
         balance = sm.latest_reported_shares(self.all_periods, self.decision_time)
         if balance is not None:
+            if sm.share_count_is_stale(balance, self.decision_time, self.stale_days):
+                self.share_count_reason = f"the filed share count of {balance.period_end.isoformat()} was published more than {self.stale_days} days before the decision time"
+                self.notes.append(self.share_count_reason + "; market capitalization is unavailable.")
+                return None, None, None
             if snapshot_known and not market.shares_fallback and market.market_cap_provider is None:
                 # fail closed: an unchecked count (split, share class, ADR) can inflate every yield built on market cap
                 self.share_count_reason = "no provider share count or market cap is known, so the filed shares cannot be cross-checked"
@@ -1382,7 +1386,7 @@ class _Builder:
         balance = sm.latest_reported_shares(self.all_periods, moment)
         if window is None or balance is None:
             return None
-        if (when - window.end).days > self.stale_days or (when - balance.period_end).days > self.stale_days:
+        if (when - window.end).days > self.stale_days or sm.share_count_is_stale(balance, moment, self.stale_days):
             return None
         if any(self._period_currency_mismatch(period, ("net_income_parent",), window.currency) for period in window.periods):
             return None
