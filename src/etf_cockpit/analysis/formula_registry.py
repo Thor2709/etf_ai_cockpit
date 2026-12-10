@@ -78,15 +78,18 @@ _SPECS: tuple[FormulaSpec, ...] = (
           "two consecutive fiscal years, one currency; ending total assets in both years (reference: beginning); interest-bearing debt stands for long-term debt; "
           "the issuance point reads the reported share_issuance of the latest year (not the share-count change); "
           "a missing input, share_issuance included, is unavailable; zero or negative assets, current liabilities or revenue is not_meaningful; banks and insurers are not_meaningful "
-          "(callers pass sector_applicable=False; the evidence build has no sector input)"),
+          "(callers pass sector_applicable=False; the evidence build has no sector input); "
+          "variant: thresholds published for the original model are not validated for this variant"),
     _spec("altman_z", "Altman Z-score", "1.2 (CA - CL) / TA + 1.4 RE / TA + 3.3 EBIT / TA + 0.6 market cap / TL + revenue / TA", "1", "FY / spot", "ratio",
           "original 1968 form for public manufacturers; ending balances of the latest fiscal year, decision-time market cap in the reporting currency; "
           "book equity is not an input, so negative equity still scores; zero or negative TA, TL or market cap is not_meaningful; "
-          "a missing input is unavailable; banks and insurers are not_meaningful (sector_applicable=False)"),
+          "a missing input is unavailable; banks and insurers are not_meaningful (sector_applicable=False); "
+          "variant: thresholds published for the original model are not validated for this variant"),
     _spec("beneish_m", "Beneish M-score", "-4.84 + 0.920 DSRI + 0.528 GMI + 0.404 AQI + 0.892 SGI + 0.115 DEPI - 0.172 SGAI + 4.679 TATA - 0.327 LVGI", "1", "FY", "ratio",
           "8 indices over two consecutive fiscal years, one currency; TATA = (net income - CFO) / ending total assets; DEPI uses D&A; LVGI uses total liabilities / total assets "
           "(long-term debt is not separate); a zero denominator or non-positive revenue or assets is not_meaningful; a missing input is unavailable; "
-          "banks and insurers are not_meaningful (sector_applicable=False)"),
+          "banks and insurers are not_meaningful (sector_applicable=False); "
+          "variant: thresholds published for the original model are not validated for this variant"),
     _spec("gross_profitability", "Gross profitability", "gross profit", "ending total assets", "TTM|FY / latest balance", "ratio",
           "zero or negative assets is not_meaningful; banks and insurers are not_meaningful (sector_applicable=False)"),
     _spec("sbc_adjusted_fcf", "SBC-adjusted free cash flow", "CFO - capex - stock-based compensation", "1", "TTM|FY", "money",
