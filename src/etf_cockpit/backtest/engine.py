@@ -557,6 +557,8 @@ def _drift_to_execution(signal_weights: pd.Series, execution_returns: pd.Series)
     drifted book, never with the signal-day weights.
     """
 
+    if not signal_weights.index.equals(execution_returns.index):
+        raise ValueError("weights and returns must share one index order")
     # Both callers pass Series on the same ``columns`` index, so one numpy pass on the native dtypes gives the
     # pandas result (``nansum`` skips a NaN product such as inf * 0, as ``Series.sum`` does).
     weights = signal_weights.to_numpy()
@@ -1814,6 +1816,7 @@ def run_backtest(
         cost_regime = COST_REGIME_MODELLED
     metadata["cost_regime"] = cost_regime
     metadata["cost_stress_multiplier"] = stress_multiplier
+    metadata["cost_stress_method"] = "fixed_path_doubled_cost_approximation"
     metadata["price_vintage_basis"] = "latest_vintage_known_at_decision_cutoff"
     metadata["is_execution_evidence"] = False
     metadata["cost_regime_note"] = (
@@ -2969,7 +2972,9 @@ def _doubled_cost_final_value(equity: pd.Series, trades: list[dict[str, object]]
 
     The extra cost taken on a trade date compounds with the growth (or loss) the book
     experienced after it, so an early cost weighs more than a late one; subtracting
-    the summed costs from the final NAV would ignore that timing.
+    the summed costs from the final NAV would ignore that timing. A fixed-path approximation for the
+    sensitivity label only: positions, fills and capacity are not recomputed (a promotion decision uses
+    the replay with stressed costs).
     """
 
     observed = pd.to_numeric(equity, errors="coerce").dropna()

@@ -544,3 +544,41 @@ def test_B17_1_the_reference_window_starts_where_every_price_is_usable(monkeypat
 
 def test_B17_2_valid_prices_keep_the_window(monkeypatch) -> None:
     assert _reference_window_start(monkeypatch, 100.0) == "2025-01-01"
+
+
+# ---------------------------------------------------------------------------
+# T-D03: alignment guard, cost-stress label, capacity pin
+# ---------------------------------------------------------------------------
+
+
+def test_D03_5_drift_to_execution_refuses_a_different_index_order() -> None:
+    weights = pd.Series({"A": 0.8, "B": 0.2})
+    with pytest.raises(ValueError, match="share one index order"):
+        engine._drift_to_execution(weights, pd.Series({"B": 0.1, "A": 0.0}))
+    drifted, portfolio_return = engine._drift_to_execution(weights, pd.Series({"A": 0.0, "B": 0.1}))
+    assert portfolio_return == pytest.approx(0.02, abs=1e-12)
+    assert drifted["A"] == pytest.approx(0.8 / 1.02, abs=1e-12)
+
+
+def test_D16_5_a_blocked_sell_leaves_the_target_cash_as_a_binding_reserve() -> None:
+    current = pd.Series({"A": 0.4, "B": 0.0})
+    target = pd.Series({"A": 0.2, "B": 0.3})
+    executed, _info = engine._apply_capacity_limits(
+        current,
+        target,
+        notional_eur=10_000.0,
+        volume_row=pd.Series({"A": 1e9, "B": 1e9}),
+        price_row=pd.Series({"A": 1.0, "B": 1.0}),
+        adv_by_instrument={"A": 1e12, "B": 1e12},
+        participation=0.1,
+        manual_quote_ids=set(),
+        checked_ids={"B"},  # A is unverifiable: the sell does not fill
+    )
+    assert executed["A"] == pytest.approx(0.4, abs=1e-12)
+    assert executed["B"] == pytest.approx(0.1, abs=1e-12)
+    assert 1.0 - float(executed.sum()) == pytest.approx(0.5, abs=1e-12)
+
+
+def test_D17_6_report_metadata_labels_the_cost_stress_method(_small_report) -> None:
+    assert _small_report.metadata["cost_stress_method"] == "fixed_path_doubled_cost_approximation"
+    assert "positions, fills and capacity are not recomputed" in (engine._doubled_cost_final_value.__doc__ or "")
