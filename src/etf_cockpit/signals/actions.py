@@ -75,12 +75,13 @@ def preliminary_action(
     if total_score is None:
         return "hold"
     limits = config.risks.signal_limits
+    # Exit before the drift trim: a position that meets the exit rule is sold, also when it is overweight (H-11).
+    if total_score <= limits.sell_threshold and confidence >= 0.65 and current_weight > 0 and trend_200 <= 0:
+        return "sell"
     if drift > hard_band and total_score <= 0.35 and confidence >= limits.min_confidence_for_trim:
         return "trim"
     if drift < -hard_band and total_score >= 0.20 and confidence >= limits.min_confidence_for_buy:
         return "buy" if current_weight <= 0 else "add"
-    if total_score <= limits.sell_threshold and confidence >= 0.65 and current_weight > 0 and trend_200 <= 0:
-        return "sell"
     if total_score <= limits.trim_threshold and confidence >= limits.min_confidence_for_trim and current_weight > 0:
         return "trim"
     if total_score >= limits.add_threshold and confidence >= limits.min_confidence_for_buy:
@@ -127,12 +128,7 @@ def _distribution_action(
     return_weak = expected_return is not None and float(expected_return) < 0.45
     return_strong = expected_return is None or float(expected_return) >= 0.55
     return_sell = expected_return is None or float(expected_return) <= 0.40
-    if drift > hard_band and (float(attractiveness) < 0.45 or return_weak or float(risk) < 0.40):
-        if confidence >= limits.min_confidence_for_trim:
-            return "trim"
-    if drift < -hard_band and float(attractiveness) >= 0.55 and return_strong and float(risk) >= 0.45:
-        if confidence >= limits.min_confidence_for_buy:
-            return "buy" if current_weight <= 0 else "add"
+    # Exit before the drift trim (H-11).
     if (
         float(attractiveness) <= 0.35
         and return_sell
@@ -142,6 +138,12 @@ def _distribution_action(
         and trend_200 <= 0
     ):
         return "sell"
+    if drift > hard_band and (float(attractiveness) < 0.45 or return_weak or float(risk) < 0.40):
+        if confidence >= limits.min_confidence_for_trim:
+            return "trim"
+    if drift < -hard_band and float(attractiveness) >= 0.55 and return_strong and float(risk) >= 0.45:
+        if confidence >= limits.min_confidence_for_buy:
+            return "buy" if current_weight <= 0 else "add"
     if current_weight > 0 and (float(attractiveness) < 0.45 or return_weak or float(risk) < 0.40):
         if confidence >= limits.min_confidence_for_trim:
             return "trim"

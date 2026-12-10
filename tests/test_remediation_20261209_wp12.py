@@ -145,3 +145,35 @@ def test_f07_5_out_of_domain_portfolio_state_holds(scalars: dict) -> None:
 
 def test_f07_5_valid_state_keeps_the_present_action() -> None:
     assert _legacy(0.9, current_weight=0.3, drift=-0.1) == "add"
+
+
+# ----- F08 (T-F08, CONSOL-056): the exit rule is tested before the drift trim ------------------------
+
+def _distribution(**scalars):
+    from etf_cockpit.core.config import load_config
+    from etf_cockpit.signals.actions import preliminary_action
+
+    distribution = {"attractiveness": 0.2, "risk_implementation": 0.2, "expected_return": 0.2, "forecast_weight": 1.0,
+                    "evidence_confidence": 0.9, "coverage": 0.9}
+    options = {"confidence": 0.9, "current_weight": 0.3, "drift": 0.10, "hard_band": 0.05, "trend_200": -1.0, **scalars}
+    return preliminary_action(load_config(), score_distribution=distribution, **options)
+
+
+def test_f08_1_distribution_path_exit_before_trim() -> None:
+    assert _distribution() == "sell"
+
+
+# Drift 0.5 needs weight >= 0.5: a smaller weight implies a negative target and holds (T-F07b).
+@pytest.mark.parametrize(("drift", "weight"), [(0.0, 0.3), (0.04, 0.3), (0.06, 0.3), (0.5, 0.6)])
+def test_f08_2_distribution_path_sells_at_any_drift(drift: float, weight: float) -> None:
+    assert _distribution(drift=drift, current_weight=weight) == "sell"
+
+
+def test_f08_3_legacy_path_exit_before_trim() -> None:
+    assert _legacy(-0.9, confidence=0.9, current_weight=0.3, drift=0.10, trend_200=-1.0) == "sell"
+
+
+def test_f08_4_unchanged_cases_still_trim() -> None:
+    assert _distribution(trend_200=1.0) == "trim"
+    assert _distribution(confidence=0.6) == "trim"
+    assert _legacy(-0.9, confidence=0.9, current_weight=0.3, drift=0.10, trend_200=1.0) == "trim"
