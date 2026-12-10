@@ -862,7 +862,7 @@ def test_k05_1_a_subsequent_event_fact_does_not_remove_the_fiscal_year_row() -> 
     )
     rows = [row for row in src.parse_edgar_companyfacts(payload, CONFIG, source_ref="test") if row["period_type"] == "FY"]
     assert [row["period_end"] for row in rows] == ["2025-12-31"]
-    assert rows[0]["revenue"] == 1e9 and rows[0]["cash_sti"] == 5e7
+    assert rows[0]["revenue"] == 1e9 and rows[0]["cash"] == 5e7
 
 
 def test_k04_6_a_negative_minority_interest_with_unverified_parent_income_is_blocked() -> None:
