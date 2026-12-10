@@ -326,7 +326,7 @@ def test_issue928_2_published_method_numeric_references() -> None:
     assert _deflated_sharpe(values[:8], 3, 12, trial_sharpes) is None
     # CSCV: six complementary 2-of-4 splits; OOS relative winner ranks
     # (1/4, 3/8, 5/8, 5/8, 3/8, 1/4) have four non-positive logits.
-    probability, reason = _pbo_probability({
+    probability, reason, _basis = _pbo_probability({  # T-L02 (AUD-028.b): a third value, the split basis
         "a": np.array([3., 2., 1., 0.]), "b": np.array([0., 1., 2., 3.]), "c": np.ones(4),
     })
     assert probability == pytest.approx(2 / 3)

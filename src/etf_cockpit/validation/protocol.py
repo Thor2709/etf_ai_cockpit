@@ -413,14 +413,17 @@ def _evaluate_trials(
         warnings.append("dsr_unavailable_requires_frequency_sample_and_multiple_trials")
         warnings.append(f"dsr_unavailable:{dsr_reason}")
     if not _family_verified:
-        pbo, pbo_reason = None, family_text
+        pbo, pbo_reason, pbo_basis = None, family_text, None
     elif external_trial_count:
-        pbo, pbo_reason = (
+        pbo, pbo_reason, pbo_basis = (
             None,
             f"trial_family_series_unavailable: {external_trial_count} ledger trial(s) lack aligned series",
+            None,
         )
     else:
-        pbo, pbo_reason = _pbo_probability(development_family, purge=definition.horizon - 1, embargo=definition.embargo)
+        pbo, pbo_reason, pbo_basis = _pbo_probability(
+            development_family, purge=definition.horizon - 1, embargo=definition.embargo,
+        )
     if pbo is None:
         unavailable["probability_of_backtest_overfitting"] = pbo_reason or "insufficient_evidence"
         warnings.append(f"pbo_unavailable:{pbo_reason or 'insufficient_evidence'}")
@@ -469,6 +472,7 @@ def _evaluate_trials(
     uncertainty["effective_dates"] = int(len(validation_indices))
     uncertainty["total_trial_count"] = total_trial_count
     uncertainty["effective_independent_trial_count"] = independent_count
+    uncertainty["pbo_basis"] = pbo_basis
     uncertainty["deflated_sharpe_basis"] = {
         "observations": len(selected_validation[::stride]), "stride": stride, "trials": total_trial_count,
         "trial_count_basis": "registered_trials_no_dependence_discount",
@@ -681,39 +685,53 @@ def deflated_sharpe_probability(
     return _NORMAL.cdf((sharpe - expected_maximum) / math.sqrt(variance))
 
 
-def _pbo_probability(scores: Mapping[str, np.ndarray], *, purge: int = 0, embargo: int = 0) -> tuple[float | None, str | None]:
+def _cscv_training_rows(blocks: Sequence[np.ndarray], chosen: Sequence[int], purge: int, embargo: int) -> np.ndarray:
+    """Training rows of one CSCV split: no row within ``purge`` rows before a test block, none within
+    ``max(purge, embargo)`` rows after it. A label of ``purge + 1`` rows then never spans both halves."""
+    train = np.concatenate([blocks[index] for index in chosen])
+    dropped: set[int] = set()
+    for index in range(len(blocks)):
+        if index not in chosen:
+            first, last = int(blocks[index][0]), int(blocks[index][-1])
+            dropped.update(range(first - purge, first))
+            dropped.update(range(last + 1, last + 1 + max(purge, embargo)))
+    return np.array([row for row in train if row not in dropped], dtype=int)
+
+
+def _pbo_probability(
+    scores: Mapping[str, np.ndarray], *, purge: int = 0, embargo: int = 0,
+) -> tuple[float | None, str | None, dict[str, int] | None]:
     """CSCV (Bailey et al., 2017): complementary contiguous splits, OOS rank logit.
 
-    Training dates within ``purge`` dates before a test block or ``embargo`` dates after it are dropped,
-    so overlapping labels never link the two halves.
+    Training dates within ``purge`` dates before a test block, or within ``max(purge, embargo)`` dates after
+    it, are dropped (``_cscv_training_rows``). A label that spans ``purge + 1`` dates therefore never links a
+    training date and a test date, on either side of the block. Splits without a clean training date are
+    skipped; the third value says how many splits that left (``None`` when no split was tried).
 
     The supplied observations are scores, so the selection statistic is their
     mean, as in the walk-forward selector. Equal OOS scores receive midranks.
     """
     if len(scores) < 2:
-        return None, "multiple_trials_required"
+        return None, "multiple_trials_required", None
     rows = [np.asarray(values, dtype=float) for _, values in sorted(scores.items())]
     if any(values.ndim != 1 or len(values) < 4 or not np.isfinite(values).all() for values in rows):
-        return None, "at_least_four_finite_dates_required"
+        return None, "at_least_four_finite_dates_required", None
     if len({len(values) for values in rows}) != 1:
-        return None, "trial_dates_not_aligned"
+        return None, "trial_dates_not_aligned", None
     matrix = np.vstack(rows)
     n_dates = matrix.shape[1]
     partitions = min(10, n_dates - n_dates % 2)
     blocks = np.array_split(np.arange(n_dates), partitions)
     losses = []
+    splits_total = 0
+    smallest: int | None = None
     for chosen in combinations(range(partitions), partitions // 2):
-        train = np.concatenate([blocks[index] for index in chosen])
-        test = np.concatenate([blocks[index] for index in range(partitions) if index not in chosen])
-        dropped: set[int] = set()
-        for index in range(partitions):
-            if index not in chosen:
-                first, last = int(blocks[index][0]), int(blocks[index][-1])
-                dropped.update(range(first - purge, first))
-                dropped.update(range(last + 1, last + 1 + embargo))
-        train = np.array([position for position in train if position not in dropped], dtype=int)
+        splits_total += 1
+        train = _cscv_training_rows(blocks, chosen, purge, embargo)
         if train.size == 0:  # this split has no clean training dates; judge the others
             continue
+        smallest = int(train.size) if smallest is None else min(smallest, int(train.size))
+        test = np.concatenate([blocks[index] for index in range(partitions) if index not in chosen])
         in_sample = matrix[:, train].mean(axis=1)
         # Match the deterministic ID tie break of development selection.
         winner = len(rows) - 1 - int(np.argmax(in_sample[::-1]))
@@ -722,9 +740,13 @@ def _pbo_probability(scores: Mapping[str, np.ndarray], *, purge: int = 0, embarg
         rank = np.count_nonzero(out_sample < performance) + (np.count_nonzero(out_sample == performance) + 1) / 2
         relative_rank = rank / (len(rows) + 1)
         losses.append(relative_rank <= 0.5)
+    basis = {
+        "purge_rows_each_side": int(purge), "embargo_rows": int(embargo), "splits_total": splits_total,
+        "splits_used": len(losses), "minimum_training_rows": smallest,
+    }
     if not losses:
-        return None, "purge_embargo_leaves_no_training_dates"
-    return float(np.mean(losses)), None
+        return None, "purge_embargo_leaves_no_training_dates", basis
+    return float(np.mean(losses)), None, basis
 
 
 def _false_discovery_rate(p_values: Sequence[float]) -> float | None:
