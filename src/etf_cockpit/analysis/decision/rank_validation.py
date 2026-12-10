@@ -1158,8 +1158,12 @@ def _rank_metrics(rows: pd.DataFrame, ranker: str, policy: RankValidationPolicy)
     decile_paths: list[list[float]] = []
     quintile_paths: list[list[float]] = []
     comparators_verified: list[bool] = []
+    duplicate_dates = 0
     for decision_time, group in sample.groupby("decision_time", sort=True):
         valid = group.loc[group["score"].map(_finite) & group["net_return"].map(_finite)].copy()
+        if valid["instrument_id"].duplicated().any():  # one row per instrument and date: a repeat makes the date unavailable
+            duplicate_dates += 1
+            continue
         if len(valid) < policy.minimum_universe_support:
             continue
         valid["score"] = pd.to_numeric(valid["score"], errors="coerce")
@@ -1219,6 +1223,7 @@ def _rank_metrics(rows: pd.DataFrame, ranker: str, policy: RankValidationPolicy)
     return {
         "status": "available" if len(ic_values) >= 2 else "insufficient_evidence",
         "decision_count": len(daily),
+        "duplicate_instrument_dates": duplicate_dates,
         "rank_ic_count": len(ic_values),
         "benchmark_decision_count": len(paired_benchmark),
         "cash_decision_count": len(paired_cash),

@@ -334,3 +334,48 @@ def test_c02_4_a_row_permutation_changes_no_value() -> None:
     order = rng.permutation(len(frame))
     shuffled = rv.composite_percentile(frame.iloc[order], names, "known_at")
     pd.testing.assert_series_equal(shuffled.sort_index(), base.sort_index())
+
+
+# ---------------------------------------------------------------- T-C10
+
+def _panel(dates, ids, scores, returns) -> pd.DataFrame:
+    rows = [
+        {"decision_time": day, "ranker": "QV", "instrument_id": name, "score": score, "net_return": ret}
+        for day in dates for name, score, ret in zip(ids, scores, returns)
+    ]
+    return pd.DataFrame(rows)
+
+
+def _metric_policy(**changes):
+    from dataclasses import replace
+
+    settings = {"holding_period_sessions": 2, "minimum_universe_support": 4, "top_n": 2, "bottom_n": 1,
+                "minimum_decision_dates": 2, "subperiod_count": 2, "minimum_stable_subperiods": 2,
+                "minimum_group_support": 1} | changes
+    return replace(rv.load_rank_validation_policy(), **settings)
+
+
+def test_c10_1_score_ties_break_by_instrument_id() -> None:
+    panel = _panel(["2024-01-02"], list("ACBD"), [0.9, 0.8, 0.8, 0.7], [0.10, 0.20, 0.30, 0.40])
+    metrics = rv.rank_validation_metrics(panel, "QV", policy=_metric_policy())
+    assert metrics["per_decision"][0]["top_net_return"] == pytest.approx((0.10 + 0.30) / 2, abs=1e-12)  # A and B, not C
+
+
+def test_c10_2_a_row_permutation_of_the_panel_gives_the_same_per_decision_list() -> None:
+    rng = np.random.default_rng(5)
+    ids = [f"S{i:02d}" for i in range(12)]
+    scores = np.round(rng.integers(0, 5, size=12) / 4.0, 2)  # many ties
+    panel = pd.concat([_panel([day], ids, scores, rng.normal(size=12)) for day in ("2024-01-02", "2024-02-01", "2024-03-01")])
+    base = rv.rank_validation_metrics(panel, "QV", policy=_metric_policy())["per_decision"]
+    for seed in range(3):
+        shuffled = panel.sample(frac=1.0, random_state=seed)
+        assert rv.rank_validation_metrics(shuffled, "QV", policy=_metric_policy())["per_decision"] == base
+
+
+def test_c10_3_a_duplicate_instrument_row_makes_that_date_unavailable_and_counts_it() -> None:
+    clean = _panel(["2024-02-01"], list("ABCD"), [4.0, 3.0, 2.0, 1.0], [0.1, 0.2, 0.3, 0.4])
+    twice = _panel(["2024-01-02"], list("ABCD"), [4.0, 3.0, 2.0, 1.0], [0.1, 0.2, 0.3, 0.4])
+    twice = pd.concat([twice, twice.iloc[[0]]])
+    metrics = rv.rank_validation_metrics(pd.concat([twice, clean]), "QV", policy=_metric_policy())
+    assert metrics["decision_count"] == 1 and metrics["duplicate_instrument_dates"] == 1
+    assert [item["decision_time"] for item in metrics["per_decision"]] == ["2024-02-01"]
