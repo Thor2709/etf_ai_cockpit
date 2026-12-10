@@ -296,6 +296,9 @@ class ReplayInputs:
                 frame["_known_at"] = _map_repeated(frame["known_at"], _aware_timestamp)
                 frame["_valid_from"] = _map_repeated(frame["valid_from"], _date_value)
                 frame["_valid_to"] = _map_repeated(frame["valid_to"], _optional_date_value)
+                frame["_valid_to_invalid"] = [
+                    not _blank(raw) and parsed is None for raw, parsed in zip(frame["valid_to"], frame["_valid_to"])
+                ]
                 frame["_snapshot_date"] = _map_repeated(frame["snapshot_date"], _date_value)
                 self._snapshots = frame, frame.groupby("_snapshot_date", sort=False).indices
             return self._snapshots
@@ -445,6 +448,11 @@ def replay_rank_panel(
             continue
         if snapshot["_valid_from"].isna().any():
             insufficient[cutoff_text] = "membership_effective_dates_incomplete"
+            continue
+        if snapshot["_valid_to_invalid"].any() or any(
+            end is not None and end <= start for start, end in zip(snapshot["_valid_from"], snapshot["_valid_to"])
+        ):
+            insufficient[cutoff_text] = "membership_effective_dates_invalid"
             continue
         if snapshot["instrument_id"].astype(str).duplicated().any():
             insufficient[cutoff_text] = "membership_snapshot_has_duplicate_instruments"
@@ -1830,8 +1838,19 @@ def _finite_or(value: object, default: float) -> float:
     return float(value) if _finite(value) else default
 
 
+def _blank(value: object) -> bool:
+    return (
+        value is None or value is pd.NaT
+        or (not isinstance(value, str) and pd.isna(value))
+        or (isinstance(value, str) and value.strip() == "")
+    )
+
+
 def _true_flag(value: object) -> bool:
     return value is True or (isinstance(value, bool) and value) or str(value).casefold() == "true"
+
+
+membership_flag_true = _true_flag  # the one completeness-flag parser (the service reads it too)
 
 
 def _has_columns(frame: pd.DataFrame, columns: set[str]) -> bool:
@@ -2563,6 +2582,7 @@ __all__ = [
     "fixed_terminal_holdout",
     "forward_comparator_frame",
     "lookback_sessions_required",
+    "membership_flag_true",
     "price_knowledge_gap",
     "price_momentum_risk_evidence",
     "rank_validation_report_dict",

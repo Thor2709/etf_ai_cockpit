@@ -32,7 +32,8 @@ from etf_cockpit.portfolio.costs import estimate_execution_cost, estimate_rebala
 from etf_cockpit.signals.canonical_scoring import load_score_policy
 
 END = pd.Timestamp("2026-06-26").date()
-PIT_EVIDENCE = {"status": "point_in_time_verified", "source_id": "membership-fixture"}
+PIT_EVIDENCE = {"status": "point_in_time_verified", "source_id": "membership-fixture", "dataset_sha256": "a" * 64,
+    "coverage_start": "1900-01-01", "coverage_end": "2999-12-31", "includes_delisted": True}
 
 
 @pytest.fixture(scope="module")

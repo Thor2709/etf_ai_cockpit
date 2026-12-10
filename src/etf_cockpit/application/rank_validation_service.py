@@ -40,6 +40,7 @@ from etf_cockpit.analysis.decision.rank_validation import (
     attach_fundamental_evidence,
     forward_comparator_frame,
     load_rank_validation_policy,
+    membership_flag_true,
     price_knowledge_gap,
     price_momentum_risk_evidence,
     rank_validation_report_dict,
@@ -128,7 +129,7 @@ def _interval_membership(
                       captures=tuple(row for row in history.captures if row["scope"] == scope))
     if not any(row["source_kind"] == "licensed" for row in history.revisions):  # no licensed intervals: frame as loaded
         return memberships, []
-    complete =memberships["snapshot_complete"].map(bool).groupby(memberships["snapshot_date"].astype(str)).all()
+    complete = memberships["snapshot_complete"].map(membership_flag_true).groupby(memberships["snapshot_date"].astype(str)).all()
     rows: list[dict[str, object]] = []
     used: list[str] = []
     for text in sorted(set(cutoffs)):

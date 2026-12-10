@@ -10,6 +10,7 @@ import functools
 import hashlib
 import json
 import math
+import re
 from itertools import combinations
 from pathlib import Path
 from statistics import NormalDist
@@ -242,14 +243,25 @@ class CostRegimeReport:
     execution_allowed: bool = False
 
 
-def _point_in_time_membership_verified(evidence: Mapping[str, object] | None) -> bool:
-    """Explicit point-in-time membership/delisting evidence: a verified status AND a named source."""
+def _point_in_time_membership_verified(
+    evidence: Mapping[str, object] | None, first_session: date, last_session: date
+) -> bool:
+    """Membership/delisting evidence that is verified, named, hashed, covers the panel and includes delisted names."""
 
-    return (
+    if not (
         isinstance(evidence, Mapping)
         and str(evidence.get("status") or "").strip() == _PIT_MEMBERSHIP_STATUS
         and bool(str(evidence.get("source_id") or "").strip())
-    )
+        and re.fullmatch(r"[0-9a-f]{64}", str(evidence.get("dataset_sha256") or ""))
+        and evidence.get("includes_delisted") is True
+    ):
+        return False
+    try:
+        start = date.fromisoformat(str(evidence.get("coverage_start")))
+        end = date.fromisoformat(str(evidence.get("coverage_end")))
+    except ValueError:
+        return False
+    return start <= first_session and end >= last_session
 
 
 def _cost_model_identity(config: AppConfig) -> str:
@@ -1774,7 +1786,9 @@ def run_backtest(
     )
     metadata["target_weight_source"] = "configured" if targets_configured else "equal_weight_fallback_no_targets"
     survivorship_reasons = []
-    pit_membership_verified = _point_in_time_membership_verified(point_in_time_membership_evidence)
+    pit_membership_verified = _point_in_time_membership_verified(
+        point_in_time_membership_evidence, selected_raw.index.min().date(), selected_raw.index.max().date()
+    )
     if not pit_membership_verified:
         # The universe is today's listing set: delisted/removed members are absent unless membership is evidenced.
         survivorship_reasons.append(SURVIVORSHIP_NO_PIT_REASON)
