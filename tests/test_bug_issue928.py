@@ -17,7 +17,6 @@ from etf_cockpit.validation.protocol import (
     ValidationSpec,
     _deflated_sharpe,
     _false_discovery_rate,
-    _paired_block_bootstrap,
     _pbo_probability,
     build_walk_forward_splits,
     evaluate_trials,
@@ -216,19 +215,6 @@ def test_minimum_split_rejects_fewer_than_two_post_purge_training_rows() -> None
 
     with pytest.raises(ValueError, match="two post-purge training observations"):
         build_walk_forward_splits(17, spec, strict_label_purge=True)
-
-
-def test_paired_bootstrap_block_covers_the_label_horizon() -> None:
-    rng = np.random.default_rng(3)
-    noise = np.convolve(rng.normal(size=120), np.ones(8) / 8, mode="same")
-    short = _paired_block_bootstrap(noise, _spec(block_size=2, horizon=1, bootstrap_repetitions=400), paired_with="baseline")
-    long_horizon = _paired_block_bootstrap(noise, _spec(block_size=2, horizon=8, bootstrap_repetitions=400), paired_with="baseline")
-    capped = _paired_block_bootstrap(noise[:6], _spec(block_size=2, horizon=8), paired_with="baseline")
-
-    assert short["block_size"] == 2
-    assert long_horizon["block_size"] == 8  # effective block = max(block_size, horizon)
-    assert capped["status"] == "unavailable"  # two horizon blocks do not fit: no inference (REAUDIT-008)
-    assert (long_horizon["upper_95"] - long_horizon["lower_5"]) >= (short["upper_95"] - short["lower_5"])
 
 
 def test_periods_per_year_keeps_pre_change_spec_fingerprints() -> None:

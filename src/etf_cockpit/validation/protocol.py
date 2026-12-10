@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 from datetime import date, datetime
-from functools import lru_cache
 import hashlib
 from itertools import combinations
 import json
@@ -20,7 +19,7 @@ from typing import Mapping, Sequence
 
 import numpy as np
 
-from etf_cockpit.validation.inference import MINIMUM_OBSERVATIONS, circular_block_index, mean_inference
+from etf_cockpit.validation.inference import MINIMUM_OBSERVATIONS, mean_inference
 
 
 VALIDATION_PROTOCOL_VERSION = "validation-protocol.v2"
@@ -622,51 +621,6 @@ def _paired_mean_inference(
         "confidence_level": 0.95, "sidedness": "one_sided",
         "method": "AR(1)-adjusted Student t on non-overlapping labels",
     }
-
-
-def _paired_block_bootstrap(values: np.ndarray, spec: ValidationSpec, *, paired_with: str) -> dict[str, object]:
-    """Circular-block paired mean interval and centered-null one-sided bootstrap test.
-
-    ``spec.horizon`` counts observations of ``values``: a label overlaps the next ``horizon - 1`` rows.
-    """
-    n = len(values)
-    if n < 2 or not np.isfinite(values).all():
-        return {"status": "unavailable", "reason": "at_least_two_finite_paired_dates_required", "observations": n}
-    # Blocks must cover the label horizon (overlapping forward returns) and at
-    # least two blocks must fit; a window too short for both gives no inference.
-    block = max(spec.block_size, spec.horizon)
-    if n < 2 * block:
-        return {"status": "unavailable", "reason": f"two_blocks_of_{block}_observations_required", "observations": n}
-    draws = values[_bootstrap_indices(n, block, spec.seed, spec.bootstrap_repetitions)].mean(axis=1)
-    observed = float(values.mean())
-    null_draws = draws - observed
-    return {
-        "status": "available", "observations": n, "paired_with": paired_with,
-        "repetitions": spec.bootstrap_repetitions, "block_size": block, "seed": spec.seed,
-        "mean": observed, "lower_5": float(np.quantile(draws, 0.05)),
-        "upper_95": float(np.quantile(draws, 0.95)),
-        "p_value": float((1 + np.count_nonzero(null_draws >= observed)) / (len(draws) + 1)),
-        "method": "paired circular-block bootstrap, centered null, one-sided improvement",
-    }
-
-
-@lru_cache(maxsize=8)
-def _bootstrap_indices(n: int, block: int, seed: int, repetitions: int) -> np.ndarray:
-    """Circular-block index rows, one per repetition (read-only).
-
-    Blocks wrap from the last observation to the first, so every observation has the same
-    inclusion probability and the bootstrap mean is centred on the sample mean (Politis-Romano 1992).
-
-    The generator is re-seeded for every bootstrap call, so every call with the same
-    (n, block, seed, repetitions) draws these same blocks: they are drawn once.
-    """
-    rng = np.random.default_rng(seed)
-    rows = np.empty((repetitions, n), dtype=np.int64)
-    for repetition in range(repetitions):
-        starts = rng.integers(0, n, size=math.ceil(n / block))
-        rows[repetition] = circular_block_index(starts, n, block)
-    rows.flags.writeable = False
-    return rows
 
 
 def _group_results(values: np.ndarray, labels: Sequence[str] | None, folds: tuple[ValidationFold, ...]) -> dict[str, dict[str, object]]:
