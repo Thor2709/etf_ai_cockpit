@@ -292,6 +292,7 @@ def calculate_fixed_income_analytics(
             f"day_count={item.day_count.value}",
             "prices_per_100_face",
             "contractual_cashflows_from_terms_master",
+            *(("call_redemption_includes_accrued_interest",) if item.calls else ()),
         ),
         limitations=(
             "deterministic_contractual_analysis_only",
@@ -572,22 +573,23 @@ def _yield_to_call(
 ) -> YieldToCall:
     if not (item.settlement_date < call.call_date < item.maturity_date):
         raise FixedIncomeAnalyticsError("call date must be after settlement and before maturity")
+    # The call valuation takes no price and no yield input: those belong to the
+    # contractual flows, and the call flows would contradict them.
+    without_inputs = replace(item, clean_price=None, yield_to_maturity=None, calls=())
+    # Per 100 face; zero on a coupon date.
+    accrued_at_call = accrued_interest(replace(without_inputs, settlement_date=call.call_date))
+    redemption = call.amount + accrued_at_call / Decimal("100") * item.face_value
     flows = tuple(
         flow for flow in item.cashflows if flow.payment_date <= call.call_date and flow.kind != "redemption"
     ) + (
         ContractualCashFlow(
             call.call_date,
-            call.amount,
+            redemption,
             "call_redemption",
             item.terms_version_id,
         ),
     )
-    called = replace(
-        item,
-        maturity_date=call.call_date,
-        cashflows=flows,
-        calls=(),
-    )
+    called = replace(without_inputs, maturity_date=call.call_date, cashflows=flows)
     solved = yield_from_clean_price(called, clean_price)
     return YieldToCall(
         call.call_date,
