@@ -89,6 +89,7 @@ _SHADOW_COLUMNS = ["instrument_id", "effective_at", "known_at", *_SHADOW_COMPONE
 _PRICE_COLUMNS = frozenset({
     "instrument_id", "etf_id", "date", "known_at", "adjusted_close", "delisted", "delisting_return",
     "close", "currency", "dividends", "stock_splits", "actions_evidenced", "as_traded_split_factor", "available_at",
+    "source",
 })
 # the columns the window replays read; the shadow and splice inputs are not kept through the replays
 _WINDOW_COLUMNS = ("instrument_id", "date", "known_at", "adjusted_close", "currency", "delisted", "delisting_return")
