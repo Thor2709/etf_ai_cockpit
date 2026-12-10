@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -303,7 +303,7 @@ def stage5(tmp_path_factory: pytest.TempPathFactory, stage4: BacktestReport) -> 
     values = returns.to_numpy(dtype=float)
 
     def evaluate(parameters: dict[str, float], indices: list[int], context: Any) -> float:
-        # Point in time: sample i reads only the return of its own date; the parameters only tilt the weight of the two halves.
+        # Point in time: sample i reads only the return of its own date; the two parameters only tilt the mean.
         score = float(np.mean(values[list(indices)])) * (1.0 + float(parameters["ens.x"]) - float(parameters["ens.y"]))
         context.report(0, score)
         return score
