@@ -926,6 +926,9 @@ def apply_total_return_adjustments(
         income_return = sum(item.net_cash_amount for item in chosen if item.cash_flow_classification == "investment_income") / values[0]
         security_cash = sum(item.net_cash_amount for item in chosen)
         total_return = (values[-1] * ratio + security_cash) / values[0] - 1.0
+        if ratio != 1.0 and security_cash:
+            # Undated prices cannot say whether cash is per pre- or post-split share (AUD-012.c): withhold both.
+            income_return = total_return = None
         return _mark_canonical_adjustment(AdjustmentResult(
             "available",
             # Undated prices cannot reinvest cash on its ex-date, so the total-return adjusted_close is withheld
@@ -1091,7 +1094,8 @@ def apply_total_return_adjustments(
         principal_cash = sum(item.net_cash_amount for item in day_actions if item.cash_flow_classification == "security_principal")
         # Price return is quantity-adjusted only: cash distributions never enter it.
         price_returns.append(current * quantity_factor / reference_close - 1.0)
-        local_returns.append((current * quantity_factor + net_cash) / reference_close - 1.0)
+        # The stated cash is per share held at the open of the ex-date, after a split of that date (AUD-012.c).
+        local_returns.append((current * quantity_factor + net_cash * quantity_factor) / reference_close - 1.0)
         quantities.append(quantity_factor)
         cashflows.append(net_cash)
         income.append(income_cash)
@@ -1215,10 +1219,10 @@ def _chain_index_by_day(frame: pd.DataFrame, vintage_paths: Sequence[Sequence[in
     quantities = frame["quantity_factor"].to_numpy(dtype=float)
     cash = frame["security_cash_flow"].to_numpy(dtype=float) if include_cash else np.zeros(len(frame))
     if all(isinstance(path, range) for path in vintage_paths):
-        factors = (closes[1:] * quantities[1:] + cash[1:]) / closes[:-1]
+        factors = (closes[1:] * quantities[1:] + cash[1:] * quantities[1:]) / closes[:-1]
         return pd.Series(np.r_[100.0, 100.0 * np.cumprod(factors)], index=frame.index, dtype=float)
     values = [
-        100.0 * math.prod((closes[current] * quantities[current] + cash[current]) / closes[prior]
+        100.0 * math.prod((closes[current] * quantities[current] + cash[current] * quantities[current]) / closes[prior]
                           for prior, current in zip(path, path[1:]))
         for path in vintage_paths
     ]
@@ -1289,7 +1293,8 @@ def reconcile_adjustments(
         observed = float(frame.iloc[index]["local_total_return"])
         if not math.isfinite(observed):
             return AdjustmentReconciliation("unavailable", None, len(residuals), ("missing_adjustment_return",))
-        expected_return = (float(frame.iloc[index]["raw_close"]) * float(frame.iloc[index]["quantity_factor"]) + float(frame.iloc[index]["security_cash_flow"])) / reference_close - 1.0
+        quantity = float(frame.iloc[index]["quantity_factor"])
+        expected_return = (float(frame.iloc[index]["raw_close"]) * quantity + float(frame.iloc[index]["security_cash_flow"]) * quantity) / reference_close - 1.0
         residuals.append(abs(observed - expected_return))
     maximum = max(residuals, default=0.0)
     discrepancies = () if maximum <= tolerance else (f"adjustment_identity_residual={maximum:.12g}",)

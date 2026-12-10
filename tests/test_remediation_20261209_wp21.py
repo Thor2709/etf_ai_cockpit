@@ -14,6 +14,7 @@ from etf_cockpit.data.market_adjustments import (
     FXObservation,
     apply_total_return_adjustments,
     derive_fx_cross,
+    reconcile_adjustments,
 )
 from etf_cockpit.data import import_pipeline, stock_fundamentals as store, yfinance_provider
 from etf_cockpit.data.statement_normalisation import _latest_per_period
@@ -103,6 +104,32 @@ def test_k02_2_equal_claim_lists_give_two_events_and_unequal_lists_quarantine() 
     assert differ.income_return is None
     assert differ.total_return is None
     assert any(item.startswith("quarantined_action:") for item in differ.warnings)
+
+
+def test_k02_3_a_dividend_is_per_post_split_share_in_the_frame_the_chain_index_and_the_income() -> None:
+    result = apply_total_return_adjustments(
+        _k02_prices([100.0, 55.0]),
+        (_cash_action("provider:a", "a:s", "split", ratio=2.0), _cash_action("provider:a", "a:1", "dividend", 1.0)),
+    )
+
+    assert result.status == "available"
+    assert result.price_return == pytest.approx(0.10, rel=1e-12, abs=1e-12)
+    assert result.income_return == pytest.approx(0.02, rel=1e-12, abs=1e-12)
+    assert result.total_return == pytest.approx(0.12, rel=1e-12, abs=1e-12)
+    assert result.frame.loc[1, "local_total_return"] == pytest.approx(0.12, rel=1e-12, abs=1e-12)
+    assert result.frame.loc[1, "total_return_index"] == pytest.approx(112.0, rel=1e-12, abs=1e-12)
+    assert reconcile_adjustments(result).available
+
+
+def test_k02_3_the_undated_path_with_a_split_and_cash_withholds_total_and_income() -> None:
+    result = apply_total_return_adjustments(
+        prices=(100.0, 55.0),
+        actions=(_cash_action("provider:a", "a:s", "split", ratio=2.0), _cash_action("provider:a", "a:1", "dividend", 1.0)),
+    )
+
+    assert result.price_return == pytest.approx(0.10, rel=1e-12, abs=1e-12)
+    assert result.income_return is None
+    assert result.total_return is None
 
 
 def test_k02_4_official_quote_wins_over_a_later_provider_quote_of_the_same_day() -> None:
