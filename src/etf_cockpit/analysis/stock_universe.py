@@ -481,6 +481,11 @@ def market_inputs(
         then = sm._finite(closes[closes.index <= snap_time.date()].iloc[-1]) if (closes.index <= snap_time.date()).any() else None
         now = sm._finite(last["close"])
         provider_cap = None if then is None or now is None or then <= 0 or now <= 0 else provider_cap * now / then
+    max_age = int((config.get("valuation", {}) or {}).get("provider_cap_max_age_days", 400))
+    if provider_cap is not None and (price_date - snap_time.date()).days > max_age:
+        # issuance and buybacks over a long time make the rolled cap wrong in both directions: it is no longer a check
+        provider_cap = None
+        cap_basis = None
     cap_currency = snap_currency or bar_currency
     if provider_cap is not None and reporting_currency and cap_currency:
         reporting_major, _ = sm.minor_unit(reporting_currency, minor)

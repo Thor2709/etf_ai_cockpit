@@ -198,6 +198,8 @@ valuation:
   history_min_points: 12
   # a filing share count that differs from the provider count by more than this is treated as a share-class or split mismatch
   share_count_tolerance: 0.25
+  # a provider market cap older than this many days before the price date is no cross-check (price-rolled only; share changes not evidenced)
+  provider_cap_max_age_days: 400
   # Reverse valuation inputs. Left empty on purpose: the app must not invent a cost of equity.
   # With cost_of_equity unset every reverse-valuation figure is reported unavailable with that reason.
   cost_of_equity: null

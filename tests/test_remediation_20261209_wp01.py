@@ -1,12 +1,13 @@
-"""Remediation of 2026-12-09, work package WP01 (tasks T-A03, T-A01, T-A16a, T-J08a)."""
+"""Remediation of 2026-12-09, work package WP01 (tasks T-A03, T-A01, T-A16a, T-J08a; stage 2: T-A02, T-A06, T-A15a, T-B09)."""
 
 from __future__ import annotations
 
 import copy
 import json
+import math
 import random
 from dataclasses import replace
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import pandas as pd
 import pytest
@@ -16,6 +17,7 @@ from hypothesis import strategies as st
 from etf_cockpit.analysis import stock_metrics as sm
 from etf_cockpit.analysis import stock_universe as su
 from etf_cockpit.analysis import stock_evidence as se
+from etf_cockpit.analysis.formula_registry import FORMULA_REGISTRY
 from etf_cockpit.analysis.stock_evidence import (
     MarketInputs,
     _Builder,
@@ -451,3 +453,58 @@ def test_j08_3_sec_parse_stores_temporary_equity_when_reported() -> None:
     row = _fy_row(_sec(instants={concept: ("USD", 50.0, "2026-02-10")}))
     assert row["temporary_equity"] == 50.0
     assert "temporary_equity" not in _fy_row(_sec())
+
+
+# ===== Stage 2 ===============================================================================================================
+
+# ----- A-02: price-rolled provider cap is a labelled, age-limited gross-error check ------------------------------------------
+
+PRICE_DATE = date(2026, 10, 8)
+NO_FX = pd.DataFrame(columns=store.FX_COLUMNS)
+
+
+def _bars(first: str, close: float = 50.0, *, splits: dict[str, float] | None = None) -> pd.DataFrame:
+    days = pd.bdate_range(first, "2026-10-08")
+    return pd.DataFrame({
+        "etf_id": "T", "date": days, "close": close, "currency": "EUR", "dividends": 0.0,
+        "stock_splits": [float((splits or {}).get(str(day.date()), 0.0)) for day in days], "actions_evidenced": True,
+    })
+
+
+def _cap_snapshot(days_before: int, cap: float = 1000.0) -> dict[str, object]:
+    return {"known_at": datetime.combine(PRICE_DATE - timedelta(days=days_before), datetime.min.time(), tzinfo=UTC),
+            "market_cap_provider": cap, "quote_currency": "EUR"}
+
+
+def _cap_metric(days_before: int, shares: float, *, cap: float = 1000.0) -> tuple[MarketInputs, sm.Metric]:
+    market = su.market_inputs(_bars("2025-01-02"), _cap_snapshot(days_before, cap), "EUR", DECISION, NO_FX, CONFIG)
+    periods = [_period(2025, shares_outstanding=shares, known="2026-02-15")]
+    return market, build_stock_evidence("T", periods, DECISION, market, None, CONFIG).metrics["market_cap"]
+
+
+def test_a02_1_a_reverse_split_does_not_move_the_rolled_cap() -> None:
+    bars = _bars("2025-01-02", splits={"2026-09-28": 0.5})  # stored closes are split-adjusted: equal before and after
+    market = su.market_inputs(bars, _cap_snapshot(20), "EUR", DECISION, NO_FX, CONFIG)
+    assert market.market_cap_provider == pytest.approx(1000.0, rel=1e-12)
+
+
+def test_a02_2_the_rolled_cap_is_a_labelled_cross_check() -> None:
+    market, cap = _cap_metric(20, 24.0)  # 50 x 24 = 1,200 against 1,000
+    assert cap.available and cap.value == pytest.approx(1200.0, rel=1e-12)
+    assert "rolled to the price date by price only" in str(cap.source)
+    assert "rolled to the price date by price only" in str(market.market_cap_provider_basis)
+
+
+def test_a02_3_a_filed_cap_beyond_the_tolerance_is_unavailable() -> None:
+    _market_inputs, cap = _cap_metric(20, 26.0)  # 1,300 against 1,000
+    assert not cap.available and "differ by more than 25%" in str(cap.reason)
+
+
+def test_a02_4_a_provider_cap_older_than_the_limit_is_no_cross_check() -> None:
+    market, cap = _cap_metric(401, 24.0)
+    assert market.market_cap_provider is None and market.market_cap_provider_basis is None
+    assert not cap.available and "no provider share count or market cap is known" in str(cap.reason)
+    at_the_limit, _ = _cap_metric(400, 24.0)  # the limit is inclusive
+    assert at_the_limit.market_cap_provider == pytest.approx(1000.0, rel=1e-12)
+
+
