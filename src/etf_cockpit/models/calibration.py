@@ -1125,7 +1125,7 @@ def horizon_calibration_scores(frame: pd.DataFrame, *, minimum_dates: int = MIN_
     """
 
     columns = [
-        "horizon_days", "forecasts", "effective_dates", "independent_dates", "pinball", "pinball_se", "crps", "brier", "brier_se",
+        "horizon_days", "forecasts", "invalid_quantile_rows", "effective_dates", "independent_dates", "pinball", "pinball_se", "crps", "brier", "brier_se",
         "coverage_80", "coverage_se", "sharpness_80", "status",
     ]
     if not {"forecast_date", "horizon_days", "actual"}.issubset(frame.columns):
@@ -1147,6 +1147,10 @@ def horizon_calibration_scores(frame: pd.DataFrame, *, minimum_dates: int = MIN_
         complete = group.reindex(columns=required).apply(pd.to_numeric, errors="coerce")
         valid = np.isfinite(complete).all(axis=1)
         valid &= complete["q10_return"].le(complete["q50_return"]) & complete["q50_return"].le(complete["q90_return"])
+        present = group.reindex(columns=[field for _, field in levels]).apply(pd.to_numeric, errors="coerce")
+        ordered = present.apply(lambda row: bool(np.all(np.diff(row.dropna().to_numpy(float)) >= 0)), axis=1)
+        complete_rows = valid.copy()
+        valid &= ordered
         effective_dates = int(group.loc[valid, "forecast_date"].nunique())
         valid_group = group.loc[valid]
         independent = (
@@ -1181,6 +1185,7 @@ def horizon_calibration_scores(frame: pd.DataFrame, *, minimum_dates: int = MIN_
         rows.append({
             "horizon_days": int(horizon),
             "forecasts": int(valid.sum()),
+            "invalid_quantile_rows": int((complete_rows & ~ordered).sum()),
             "effective_dates": effective_dates,
             "independent_dates": independent,
             "pinball": pinball,
