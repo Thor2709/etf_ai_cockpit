@@ -1,6 +1,6 @@
 # Expected return, risk and portfolio construction
 
-Phase `phase-05-returns-risk-portfolio` covers `ISSUE-0008, ISSUE-0028–ISSUE-0029, ISSUE-0046, ISSUE-0051–ISSUE-0052, ISSUE-0059–ISSUE-0060, ISSUE-0064–ISSUE-0065, ISSUE-0108–ISSUE-0116, ISSUE-0154, ISSUE-0156–ISSUE-0157, ISSUE-0159, ISSUE-0162, ISSUE-0164, ISSUE-0166, ISSUE-0168, ISSUE-0173–ISSUE-0174, ISSUE-0184, ISSUE-0192–ISSUE-0195, ISSUE-0198, UPDATEV2-0026`. The issue registry remains the canonical source for titles, priorities, state and acceptance criteria; this document records phase-specific implementation guidance.
+Phase `phase-05-returns-risk-portfolio` covers `ISSUE-0008, ISSUE-0028–ISSUE-0029, ISSUE-0046, ISSUE-0051–ISSUE-0052, ISSUE-0059–ISSUE-0060, ISSUE-0064–ISSUE-0065, ISSUE-0108–ISSUE-0116, ISSUE-0154, ISSUE-0156–ISSUE-0157, ISSUE-0159, ISSUE-0162, ISSUE-0164, ISSUE-0166, ISSUE-0168, ISSUE-0173–ISSUE-0174, ISSUE-0184, ISSUE-0192–ISSUE-0195, ISSUE-0198, ISSUE-0224–ISSUE-0225, ISSUE-0227, ISSUE-0230, ISSUE-0234, ISSUE-0236, ISSUE-0240, UPDATEV2-0026`. The issue registry remains the canonical source for titles, priorities, state and acceptance criteria; this document records phase-specific implementation guidance.
 
 ## Objective
 
@@ -82,4 +82,11 @@ Follow [`DELIVERY_WORKFLOW.md`](../../DELIVERY_WORKFLOW.md) for current E/O/H/C 
 | `ISSUE-0194` | `P2` | `integrated` | `portfolio-construction` | `ISSUE-0192`, `ISSUE-0193` | - | - | `ISSUE-0111`, `ISSUE-0113`, `ISSUE-0114`, `ISSUE-0166` |
 | `ISSUE-0195` | `P2` | `integrated` | `returns-and-risk` | `ISSUE-0185` | - | - | `ISSUE-0111`, `ISSUE-0115`, `ISSUE-0120`, `ISSUE-0121` |
 | `ISSUE-0198` | `P2` | `integrated` | `returns-and-risk` | `ISSUE-0182` | - | - | `ISSUE-0088`, `ISSUE-0110`, `ISSUE-0116` |
+| `ISSUE-0224` | `P1` | `planned` | `returns-and-risk` | `ISSUE-0215`, `ISSUE-0223` | - | `ISSUE-0221`, `ISSUE-0225`, `ISSUE-0229`, `ISSUE-0236`, `ISSUE-0238` | - |
+| `ISSUE-0225` | `P1` | `planned` | `portfolio-construction` | `ISSUE-0215`, `ISSUE-0223`, `ISSUE-0224` | - | `ISSUE-0229` | - |
+| `ISSUE-0227` | `P1` | `planned` | `returns-and-risk` | `ISSUE-0215` | - | `ISSUE-0229` | - |
+| `ISSUE-0230` | `P1` | `planned` | `returns-and-risk` | `ISSUE-0215` | - | `ISSUE-0229` | - |
+| `ISSUE-0234` | `P1` | `planned` | `returns-and-risk` | `ISSUE-0215`, `ISSUE-0221` | - | `ISSUE-0229` | - |
+| `ISSUE-0236` | `P0` | `planned` | `returns-and-risk` | `ISSUE-0215`, `ISSUE-0224` | - | `ISSUE-0229` | - |
+| `ISSUE-0240` | `P1` | `planned` | `returns-and-risk` | `ISSUE-0215` | - | `ISSUE-0229` | - |
 | `UPDATEV2-0026` | `P1` | `integrated` | `analysis-and-validation` | - | - | - | `ISSUE-0084`, `ISSUE-0125`, `ISSUE-0128` |
