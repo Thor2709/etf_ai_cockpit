@@ -306,7 +306,9 @@ def test_sparebank_without_confirmed_eierbrok_has_no_certified_valuation() -> No
 
 
 def test_bank_gates_require_capital_and_owner_claim() -> None:
-    assert gates.critical_asset_class("Stock", "bank") == "BANK"
+    # T-K09b (AUD-019.b): a joint-stock bank now has the class BANK_STOCK; an equity certificate keeps BANK.
+    assert gates.critical_asset_class("Stock", "bank") == "BANK_STOCK"
+    assert gates.critical_asset_class("Equity certificate", "bank") == "BANK"
     results = gates.evaluate_critical_gates("BANK", _fresh("eierbrok"), decision_time=DECISION)
     assert {result.gate_id for result in gates.failed_gates(results)} == {"capital"}
     assert gates.blocks_buy_label(results)

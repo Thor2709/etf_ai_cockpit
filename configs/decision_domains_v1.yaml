@@ -590,6 +590,17 @@ critical_evidence:
           max_age_days: 456
           evidence_any_of: [eierbrok, equity_certificates]
       inapplicable_inputs: [net_debt_to_ebitda, fcf_conversion, ebit_ev_yield]
+    BANK_STOCK:
+      gates:
+        capital:
+          group: attractiveness
+          max_age_days: 456
+          evidence_any_of: [cet1_ratio, total_capital_ratio]
+        owner_claim:
+          group: attractiveness
+          max_age_days: 456
+          evidence_any_of: [shares_outstanding, market_cap, owner_claim]
+      inapplicable_inputs: [net_debt_to_ebitda, fcf_conversion, ebit_ev_yield]
     ETF:
       gates:
         identity:

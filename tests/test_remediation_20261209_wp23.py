@@ -8,12 +8,15 @@ from pathlib import Path
 import pytest
 import yaml
 
+from etf_cockpit.analysis.decision import gates
 from etf_cockpit.analysis.financial_sector_adapters import (
     FinancialAdapterError,
     financial_formula_registry,
 )
 from etf_cockpit.data.classification import sector_adapter_route
 from tests.test_financial_sector_adapters import DECISION, _build, _context, _metric
+from tests.test_score_gates import DECISION as GATE_DECISION
+from tests.test_score_gates import _fresh
 
 _POLICY = Path(__file__).resolve().parents[1] / "configs" / "decision_domains_v1.yaml"
 _THREE = ("price_to_book", "price_to_tangible_book", "issuance_dilution")
@@ -101,3 +104,18 @@ def test_k09_5_projection_counts_available_and_configured_metrics() -> None:
     assert projection.metrics_available == 2
     assert projection.metrics_configured == 33
 
+
+# K09-6 (AUD-019.b, H-26 default): a stock with a bank model has the class BANK_STOCK.
+def test_k09_6_joint_stock_bank_gets_bank_stock_class() -> None:
+    assert gates.critical_asset_class("Stock", "bank") == "BANK_STOCK"
+    evidence = _fresh("cet1_ratio", "shares_outstanding")
+    results = gates.evaluate_critical_gates("BANK_STOCK", evidence, decision_time=GATE_DECISION)
+    assert {item.gate_id: item.status for item in results} == {"capital": "PASS", "owner_claim": "PASS"}
+    assert gates.inapplicable_inputs("BANK_STOCK") == gates.inapplicable_inputs("BANK")
+    # An equity certificate keeps the class BANK and still needs the eierbrok.
+    assert gates.critical_asset_class("Equity certificate", "bank") == "BANK"
+    certificate = gates.evaluate_critical_gates("BANK", _fresh("cet1_ratio"), decision_time=GATE_DECISION)
+    assert {item.gate_id: item.status for item in certificate} == {
+        "capital": "PASS",
+        "owner_claim": "INSUFFICIENT_EVIDENCE",
+    }
