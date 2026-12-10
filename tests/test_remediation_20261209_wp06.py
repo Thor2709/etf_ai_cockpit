@@ -379,3 +379,56 @@ def test_c10_3_a_duplicate_instrument_row_makes_that_date_unavailable_and_counts
     metrics = rv.rank_validation_metrics(pd.concat([twice, clean]), "QV", policy=_metric_policy())
     assert metrics["decision_count"] == 1 and metrics["duplicate_instrument_dates"] == 1
     assert [item["decision_time"] for item in metrics["per_decision"]] == ["2024-02-01"]
+
+
+# ---------------------------------------------------------------- T-D01
+
+def test_d01_1_the_top_is_frozen_on_the_score_before_the_outcome_join() -> None:
+    panel = _panel(["2024-01-02"], list("ABCDE"), [10.0, 9.0, 8.0, 7.0, 6.0], [np.nan, -0.20, 0.30, 0.10, 0.05])
+    metrics = rv.rank_validation_metrics(panel, "QV", policy=_metric_policy())
+    day = metrics["per_decision"][0]
+    assert day["top_net_return"] is None and day["top_minus_bottom"] is None  # present: +0.05 from B and C
+    assert metrics["top_return_unavailable_dates"] == 1
+    assert day["outcome_coverage"] == pytest.approx(0.8, abs=1e-12)
+    assert day["rank_ic"] == pytest.approx(-0.2, abs=1e-12)  # complete cases B-E only
+    assert metrics["top_net_return_mean"] is None  # the date is in no mean
+
+
+def test_d01_2_a_missing_top_stock_is_not_replaced_by_the_next_one() -> None:
+    ids = [f"S{i:02d}" for i in range(21)]
+    returns = [np.nan] + [0.10] * 5 + [0.0] * 15
+    panel = _panel(["2024-01-02"], ids, [float(21 - i) for i in range(21)], returns)
+    metrics = rv.rank_validation_metrics(panel, "QV", policy=_metric_policy(minimum_universe_support=20, top_n=5))
+    assert metrics["per_decision"][0]["top_net_return"] is None  # present: +0.10 (B to F)
+    assert metrics["top_return_unavailable_dates"] == 1
+
+
+def test_d01_3_a_complete_panel_gives_the_numbers_of_the_sorted_cross_section() -> None:
+    rng = np.random.default_rng(11)
+    ids = [f"S{i:02d}" for i in range(25)]
+    frames = [_panel([day], ids, rng.normal(size=25), rng.normal(0.01, 0.05, size=25)) for day in ("2024-01-02", "2024-02-01", "2024-03-01")]
+    panel = pd.concat(frames)
+    policy = _metric_policy(top_n=5, bottom_n=5, minimum_universe_support=20)
+    metrics = rv.rank_validation_metrics(panel, "QV", policy=policy)
+    assert metrics["top_return_unavailable_dates"] == 0
+    for frame, item in zip(frames, metrics["per_decision"]):
+        ordered = frame.sort_values(["score", "instrument_id"], ascending=[False, True], kind="stable")
+        assert item["top_net_return"] == pytest.approx(ordered["net_return"].head(5).mean(), abs=1e-12)
+        assert item["bottom_net_return"] == pytest.approx(ordered["net_return"].tail(5).mean(), abs=1e-12)
+        assert item["outcome_coverage"] == 1.0
+        assert item["rank_ic"] == pytest.approx(rv._spearman(frame["score"], frame["net_return"]), abs=1e-12)
+
+
+def test_d01_4_a_neutral_group_whose_top_row_has_no_outcome_gives_no_spread_for_the_date() -> None:
+    def date_rows(day, first_group_returns, second_group_returns):
+        ids = [f"{group}{i}" for group in ("a", "b") for i in range(4)]
+        frame = _panel([day], ids, [4.0, 3.0, 2.0, 1.0] * 2, first_group_returns + second_group_returns)
+        return frame.assign(sector=["S1"] * 4 + ["S2"] * 4)
+
+    panel = pd.concat([
+        date_rows("2024-01-02", [0.1, 0.2, 0.3, 0.4], [np.nan, 0.2, 0.3, 0.4]),  # the top row of S2 has no outcome
+        date_rows("2024-02-01", [0.4, 0.3, 0.2, 0.1], [0.4, 0.3, 0.2, 0.1]),
+    ])
+    policy = _metric_policy(top_n=1, bottom_n=1, minimum_universe_support=4, minimum_group_support=2)
+    neutral = rv._neutral_metrics(panel, "sector", policy)
+    assert neutral["top_minus_bottom_mean"] == pytest.approx(0.3, abs=1e-12)  # the second date only; present: a replacement top

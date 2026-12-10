@@ -1160,26 +1160,30 @@ def _rank_metrics(rows: pd.DataFrame, ranker: str, policy: RankValidationPolicy)
     comparators_verified: list[bool] = []
     duplicate_dates = 0
     for decision_time, group in sample.groupby("decision_time", sort=True):
-        valid = group.loc[group["score"].map(_finite) & group["net_return"].map(_finite)].copy()
-        if valid["instrument_id"].duplicated().any():  # one row per instrument and date: a repeat makes the date unavailable
+        # membership is frozen on the score, which is known at the decision time; the outcome is joined after that
+        scored = group.loc[group["score"].map(_finite)].copy()
+        if scored["instrument_id"].duplicated().any():  # one row per instrument and date: a repeat makes the date unavailable
             duplicate_dates += 1
             continue
-        if len(valid) < policy.minimum_universe_support:
+        if len(scored) < policy.minimum_universe_support:
             continue
-        valid["score"] = pd.to_numeric(valid["score"], errors="coerce")
-        valid["net_return"] = pd.to_numeric(valid["net_return"], errors="coerce")
-        ordered = valid.sort_values(["score", "instrument_id"], ascending=[False, True], kind="stable")
+        scored["score"] = pd.to_numeric(scored["score"], errors="coerce")
+        scored["net_return"] = pd.to_numeric(scored["net_return"], errors="coerce")
+        ordered = scored.sort_values(["score", "instrument_id"], ascending=[False, True], kind="stable")
         top = ordered.head(min(policy.top_n, len(ordered)))
         bottom = ordered.tail(min(policy.bottom_n, len(ordered)))
-        top_mean = float(top["net_return"].mean())
-        bottom_mean = float(bottom["net_return"].mean())
-        ic = _spearman(valid["score"], valid["net_return"])
+        # no substitute stock and no assumed loss: a selected row without an outcome leaves the date without a mean
+        top_mean = float(top["net_return"].mean()) if top["net_return"].map(_finite).all() else None
+        bottom_mean = float(bottom["net_return"].mean()) if bottom["net_return"].map(_finite).all() else None
+        valid = scored.loc[scored["net_return"].map(_finite)]  # complete cases: rank IC and buckets only
+        ic = _spearman(valid["score"], valid["net_return"]) if len(valid) >= policy.minimum_universe_support else math.nan
         entry: dict[str, object] = {
             "decision_time": str(decision_time),
             "rank_ic": float(ic) if _finite(ic) else None,
             "top_net_return": top_mean,
             "bottom_net_return": bottom_mean,
-            "top_minus_bottom": top_mean - bottom_mean,
+            "top_minus_bottom": None if top_mean is None or bottom_mean is None else top_mean - bottom_mean,
+            "outcome_coverage": len(valid) / len(scored),
             "benchmark_net_return": _mean_column(top, "benchmark_net_return"),
             "cash_net_return": _mean_column(top, "cash_net_return"),
         }
@@ -1203,11 +1207,13 @@ def _rank_metrics(rows: pd.DataFrame, ranker: str, policy: RankValidationPolicy)
     if not daily:
         return {"status": "unavailable", "reason": "no decision date has a complete cross-section"}
     daily_frame = pd.DataFrame(daily).astype({
-        "rank_ic": float, "benchmark_net_return": float, "cash_net_return": float,
+        "rank_ic": float, "top_net_return": float, "bottom_net_return": float, "top_minus_bottom": float,
+        "benchmark_net_return": float, "cash_net_return": float,
     })
     ic_values = daily_frame["rank_ic"].dropna().tolist()
-    spread_values = daily_frame["top_minus_bottom"].tolist()
-    top_values = daily_frame["top_net_return"].tolist()
+    spread_values = daily_frame["top_minus_bottom"].dropna().tolist()
+    top_values = daily_frame["top_net_return"].dropna().tolist()  # a date without a top return is in no mean, t or bootstrap
+    bottom_values = daily_frame["bottom_net_return"].dropna().tolist()
     bench_values = daily_frame["benchmark_net_return"].dropna().tolist()
     cash_values = daily_frame["cash_net_return"].dropna().tolist()
     paired_benchmark = daily_frame["top_net_return"].sub(daily_frame["benchmark_net_return"]).dropna()
@@ -1221,8 +1227,9 @@ def _rank_metrics(rows: pd.DataFrame, ranker: str, policy: RankValidationPolicy)
     quintile_monotone = [all(left <= right + 1e-12 for left, right in zip(path, path[1:])) for path in quintile_paths]
     overlap_lag = _overlap_lag(daily_frame["decision_time"].tolist(), policy.holding_period_sessions)
     return {
-        "status": "available" if len(ic_values) >= 2 else "insufficient_evidence",
+        "status": "available" if len(ic_values) >= 2 and top_values else "insufficient_evidence",
         "decision_count": len(daily),
+        "top_return_unavailable_dates": len(daily) - len(top_values),
         "duplicate_instrument_dates": duplicate_dates,
         "rank_ic_count": len(ic_values),
         "benchmark_decision_count": len(paired_benchmark),
@@ -1242,20 +1249,20 @@ def _rank_metrics(rows: pd.DataFrame, ranker: str, policy: RankValidationPolicy)
             np.asarray(ic_values, dtype=float), ValidationSpec(horizon=overlap_lag + 1), paired_with="zero"
         ),
         "rank_ic_positive_fraction": sum(value > 0 for value in ic_values) / len(ic_values) if ic_values else None,
-        "top_net_return_mean": fmean(top_values),
-        "bottom_net_return_mean": fmean(float(item["bottom_net_return"]) for item in daily),
-        "net_return_mean": fmean(top_values),
+        "top_net_return_mean": fmean(top_values) if top_values else None,
+        "bottom_net_return_mean": fmean(bottom_values) if bottom_values else None,
+        "net_return_mean": fmean(top_values) if top_values else None,
         "benchmark_net_mean": fmean(bench_values) if bench_values else None,
         "cash_net_mean": fmean(cash_values) if cash_values else None,
         "excess_vs_benchmark": excess_benchmark,
         "excess_vs_cash": excess_cash,
-        "top_minus_bottom_mean": fmean(spread_values),
+        "top_minus_bottom_mean": fmean(spread_values) if spread_values else None,
         "top_minus_bottom_t": _t_stat(spread_values, max_lag=overlap_lag),
         # A long-short spread assumes free shorting; a long-only investor cannot earn it.
         "top_minus_bottom_status": "research_only_not_investable",
         "investable_long_only": {
             "portfolio": "top_n_long_only",
-            "top_net_return_mean": fmean(top_values),
+            "top_net_return_mean": fmean(top_values) if top_values else None,
             "excess_vs_benchmark": excess_benchmark,
             "excess_vs_cash": excess_cash,
             "short_leg_included": False,
@@ -1279,34 +1286,39 @@ def _neutral_metrics(rows: pd.DataFrame, group_column: str, policy: RankValidati
         return {"status": "unavailable", "reason": f"{group_column} point-in-time groups are missing"}
     daily_ics: list[float] = []
     daily_spreads: list[float] = []
+    spread_times: list[object] = []
     daily_times: list[object] = []
     for dt_key, group in rows.groupby("decision_time", sort=True):
-        valid = group.loc[
-            group["score"].map(_finite)
-            & group["net_return"].map(_finite)
-            & group[group_column].notna()
-        ].copy()
-        if len(valid) < policy.minimum_universe_support:
+        # groups, top and bottom come from the scored rows; the outcome is joined after that (D-01)
+        scored = group.loc[group["score"].map(_finite) & group[group_column].notna()].copy()
+        if len(scored) < policy.minimum_universe_support:
             continue
-        counts = valid.groupby(group_column, dropna=True)["instrument_id"].transform("count")
-        valid = valid.loc[counts >= policy.minimum_group_support].copy()
-        if len(valid) < policy.minimum_universe_support:
+        counts = scored.groupby(group_column, dropna=True)["instrument_id"].transform("count")
+        scored = scored.loc[counts >= policy.minimum_group_support].copy()
+        if len(scored) < policy.minimum_universe_support:
             continue
-        valid["neutral_score"] = valid["score"] - valid.groupby(group_column)["score"].transform("mean")
-        ic = _spearman(valid["neutral_score"], valid["net_return"])
+        scored["net_return"] = pd.to_numeric(scored["net_return"], errors="coerce")
+        scored["neutral_score"] = scored["score"] - scored.groupby(group_column)["score"].transform("mean")
+        valid = scored.loc[scored["net_return"].map(_finite)]  # complete cases: rank IC only
+        ic = _spearman(valid["neutral_score"], valid["net_return"]) if len(valid) >= policy.minimum_universe_support else math.nan
         if not _finite(ic):
             continue
         group_spreads = []
-        for _, neutral_group in valid.groupby(group_column, sort=True):
+        for _, neutral_group in scored.groupby(group_column, sort=True):
             ordered = neutral_group.sort_values(
                 ["neutral_score", "instrument_id"], ascending=[False, True], kind="stable"
             )
             top = ordered.head(min(policy.top_n, len(ordered)))
             bottom = ordered.tail(min(policy.bottom_n, len(ordered)))
+            if not (top["net_return"].map(_finite).all() and bottom["net_return"].map(_finite).all()):
+                group_spreads = []
+                break  # a selected row without an outcome: the date gives no spread
             group_spreads.append(float(top["net_return"].mean() - bottom["net_return"].mean()))
         daily_times.append(dt_key)
         daily_ics.append(float(ic))
-        daily_spreads.append(fmean(group_spreads))
+        if group_spreads:
+            spread_times.append(dt_key)
+            daily_spreads.append(fmean(group_spreads))
     if not daily_ics:
         return {"status": "unavailable", "reason": f"{group_column} neutral sample is too small"}
     neutral_lag = _overlap_lag(daily_times, policy.holding_period_sessions)
@@ -1315,8 +1327,8 @@ def _neutral_metrics(rows: pd.DataFrame, group_column: str, policy: RankValidati
         "decision_count": len(daily_ics),
         "rank_ic_mean": fmean(daily_ics),
         "rank_ic_t": _t_stat(daily_ics, max_lag=neutral_lag),
-        "top_minus_bottom_mean": fmean(daily_spreads),
-        "top_minus_bottom_t": _t_stat(daily_spreads, max_lag=neutral_lag),
+        "top_minus_bottom_mean": fmean(daily_spreads) if daily_spreads else None,
+        "top_minus_bottom_t": _t_stat(daily_spreads, max_lag=_overlap_lag(spread_times, policy.holding_period_sessions)),
     }
 
 
@@ -2536,7 +2548,7 @@ def cutover_consumer_evidence(
 
 
 _REPORT_METRIC_KEYS = (
-    "status", "reason", "decision_count", "rank_ic_count", "benchmark_decision_count", "cash_decision_count",
+    "status", "reason", "decision_count", "top_return_unavailable_dates", "duplicate_instrument_dates", "rank_ic_count", "benchmark_decision_count", "cash_decision_count",
     "instrument_observation_count", "rank_ic_mean", "rank_ic_t",
     "rank_ic_mde", "rank_ic_ci", "rank_ic_positive_fraction", "top_net_return_mean", "bottom_net_return_mean", "benchmark_net_mean",
     "cash_net_mean", "excess_vs_benchmark", "excess_vs_cash", "top_minus_bottom_mean", "top_minus_bottom_t",
