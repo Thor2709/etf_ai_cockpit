@@ -93,7 +93,16 @@ def test_011_dsr_uses_every_horizon_th_date_when_labels_overlap(tmp_path) -> Non
     report = _registered(tmp_path, scores, spec)
     indices = np.concatenate([list(fold.validation_indices) for fold in report.folds])
     family = [values[indices][::5] for values in scores.values()]
-    expected = _deflated_sharpe(candidate[indices][::5], 2, 52, [_periodic_sharpe(values) for values in family])
+    # Expected value from the published formula on moments computed here, not from the helper under test.
+    from etf_cockpit.validation.protocol import deflated_sharpe_probability
+
+    chosen = family[1]
+    standard = (chosen - chosen.mean()) / chosen.std(ddof=0)
+    sharpes = [values.mean() / values.std(ddof=1) for values in family]
+    expected = deflated_sharpe_probability(
+        chosen.mean() / chosen.std(ddof=1), float(np.mean(standard**3)), float(np.mean(standard**4)), len(chosen),
+        float(np.var(sharpes, ddof=1)), 2,
+    )
     assert report.deflated_sharpe == pytest.approx(expected)
     assert report.deflated_sharpe != pytest.approx(
         _deflated_sharpe(candidate[indices], 2, 52, [_periodic_sharpe(values[indices]) for values in scores.values()]))

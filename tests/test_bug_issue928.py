@@ -313,27 +313,31 @@ def test_holdout_use_audit_is_append_only_and_detects_reuse(tmp_path) -> None:
 
 def test_issue928_1_chronological_clusters_and_paired_block_reference() -> None:
     # Reversing complete date clusters preserves chronological folds and paired evidence.
-    dates = np.repeat(np.arange(20), 2)
-    scores = {"baseline": np.sin(dates), "candidate": np.sin(dates) + 0.025}
-    spec = _spec(n_splits=2, test_size=2, final_test_size=2, block_size=1)
+    # The paired difference alternates 0.035, 0.015 over 12 validation dates: mean 0.025, deviations of
+    # 0.01, lag-1 autocorrelation below zero (variance factor 1), standard error sqrt(12e-4 / 11 / 12),
+    # 11 degrees of freedom and t(.95, 11) = 1.795885 (validation-protocol.v2, rule E-0).
+    dates = np.repeat(np.arange(30), 2)
+    scores = {"baseline": np.sin(dates), "candidate": np.sin(dates) + 0.025 + 0.01 * (-1.0) ** dates}
+    spec = _spec(n_splits=4, test_size=3, final_test_size=3, block_size=1)
     ascending = evaluate_trials(scores, spec=spec, date_labels=dates)
     reversed_report = evaluate_trials({key: value[::-1] for key, value in scores.items()}, spec=spec, date_labels=dates[::-1])
     assert reversed_report.uncertainty == ascending.uncertainty
     assert ascending.uncertainty["mean"] == pytest.approx(0.025)
-    assert ascending.uncertainty["lower_5"] == pytest.approx(0.025)
-    assert ascending.uncertainty["p_value"] == pytest.approx(1 / 101)
-    assert ascending.uncertainty["observations"] == 4
+    assert ascending.uncertainty["lower_5"] == pytest.approx(0.025 - 1.795885 * (12e-4 / 11 / 12) ** 0.5, abs=1e-6)
+    assert ascending.uncertainty["p_value"] < 1e-4
+    assert ascending.uncertainty["observations"] == 12
 
 
 def test_issue928_2_published_method_numeric_references() -> None:
     # These DSR/CSCV oracles are hand-derived from the named methods, not
     # reproduced published worked examples or independent implementations.
-    # DSR: symmetric returns give SR=0, skew=0, Pearson kurtosis=1.36,
-    # estimator variance=1/3; two trial SRs (-1,+1) give variance=2.
-    # Bailey/Lopez de Prado expected-max formula => probability below.
-    values = np.array([-2., -1., 1., 2.])
-    assert _deflated_sharpe(values, 2, 12, [-1., 1.]) == pytest.approx(0.10148500228858098)
-    assert _deflated_sharpe(values, 2, 252, [-1., 1.]) == pytest.approx(0.10148500228858098)
+    # DSR: the minimum is 9 non-overlapping labels (T-E03a), so the four-value hand derivation became
+    # the oracle fixture of area E (series B and the Sharpe ratios of A, B, D, from oracles/E/e_exact.rs).
+    values = np.array([0.030, 0.012, 0.025, 0.018, 0.004, 0.022, 0.035, 0.009, 0.027, 0.001, 0.031, 0.016])
+    trial_sharpes = [0.359133940826, 1.738076869776, 0.174317928887]
+    assert _deflated_sharpe(values, 3, 12, trial_sharpes) == pytest.approx(0.990224695675, abs=1e-9)
+    assert _deflated_sharpe(values, 3, 252, trial_sharpes) == pytest.approx(0.990224695675, abs=1e-9)
+    assert _deflated_sharpe(values[:8], 3, 12, trial_sharpes) is None
     # CSCV: six complementary 2-of-4 splits; OOS relative winner ranks
     # (1/4, 3/8, 5/8, 5/8, 3/8, 1/4) have four non-positive logits.
     probability, reason = _pbo_probability({
@@ -418,7 +422,7 @@ def test_issue928_8_single_trial_and_too_small_inference_guards(tmp_path) -> Non
                        spec=_spec(n_splits=1, test_size=1, final_test_size=1, periods_per_year=12))
     assert tiny.deflated_sharpe is tiny.false_discovery_rate is tiny.probability_of_backtest_overfitting is None
     assert tiny.uncertainty["status"] == "unavailable"
-    assert tiny.uncertainty["reason"] == "at_least_two_finite_paired_dates_required"
+    assert tiny.uncertainty["reason"] == "at_least_9_observations_required"
     assert _false_discovery_rate([]) is None
     assert _false_discovery_rate([float("nan")]) is None
     assert _deflated_sharpe(np.array([1., 2.]), 2, 12, [0., 1.]) is None
