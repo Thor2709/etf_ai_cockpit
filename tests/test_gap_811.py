@@ -210,7 +210,9 @@ def test_runner_leaves_settings_and_champion_files_unchanged(tmp_path):
     section = report["windows"][0]["sections"]
     assert section["price_factors"]["status"] == "insufficient_evidence"
     assert section["fundamental_factors"]["status"] == "unavailable"
-    assert section["price_factors"]["holdout"]["momentum"]["status"] in {"available", "insufficient_evidence"}
+    # T-E05b (IT-046): a challenger that was not selected on development has a sealed holdout (was: metrics)
+    assert section["price_factors"]["holdout"]["momentum"]["status"] == "sealed"
+    assert section["price_factors"]["holdout"]["momentum"]["reason"] == "holdout_not_released"
     assert runner.main(["--years", "1", "--out", str(CONFIG_DIR / "report.json")]) == 2
 
 
