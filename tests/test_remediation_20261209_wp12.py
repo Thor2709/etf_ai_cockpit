@@ -26,3 +26,16 @@ def test_c09_1_out_of_domain_total_score_holds(value: object) -> None:
 def test_c09_1_boundaries_are_valid() -> None:
     assert _legacy(1.0) == "buy"
     assert _legacy(-1.0, current_weight=0.5, trend_200=-1.0) == "sell"
+
+
+# ----- A15-5 (T-A15b, CONSOL-054): the number parser rejects input that overflows a float -----------
+
+def test_a15_5_number_parser_rejects_overflowing_input() -> None:
+    from fractions import Fraction
+
+    from etf_cockpit.signals.actions import _number
+
+    assert _number(10**400) is None
+    assert _number(Fraction(10**400)) is None
+    assert _number(10**300) == 1e300  # still representable
+    assert _legacy(0.9, confidence=10**400) == "hold"

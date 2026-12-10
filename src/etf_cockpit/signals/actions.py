@@ -31,7 +31,10 @@ def _number(value: object, low: float = -math.inf, high: float = math.inf) -> fl
     """A finite real in [low, high], else None. Booleans (also NumPy) and strings are not numbers."""
     if isinstance(value, bool) or not isinstance(value, Real):  # np.bool_ is not a Real
         return None
-    number = float(value)
+    try:
+        number = float(value)
+    except OverflowError:  # an int or Fraction beyond the float range
+        return None
     return number if math.isfinite(number) and low <= number <= high else None
 
 
