@@ -320,7 +320,8 @@ def test_allocation_nav_denominator_requires_opening_point_in_time_evidence(chro
     if available:
         assert diagnostics["cost_nav_denominator_status"] == "available"
         assert diagnostics["cost_nav_denominator_reason"] is None
-        assert report["net_return_after_explicit_costs"] == pytest.approx(report["time_weighted_return"] - 0.005)
+        # T-D10 (D-17): the cost dated 2026-01-06 leaves the book then (wealth 1.1) and misses the later growth (final 1.2).
+        assert report["net_return_after_explicit_costs"] == pytest.approx(report["time_weighted_return"] - 0.005 * 1.2 / 1.1)
     else:
         assert diagnostics["cost_nav_denominator_status"] == "unavailable"
         assert diagnostics["cost_nav_denominator_reason"]
@@ -385,7 +386,11 @@ def test_d107_n003_same_date_price_conflicts_are_flagged_and_order_independent()
     assert "same_date_price_conflict_excluded" in forward["warnings"]
     assert forward["diagnostics"]["price_conflicts"] == ["AAA@2026-01-06"]
     assert forward["time_weighted_return"] == pytest.approx(reverse["time_weighted_return"])
-    assert np.isfinite(forward["time_weighted_return"])
+    # T-D10 (D-10): an excluded (conflicted) cell is a missing return, so the figure is withheld; the observed-cells figure stays finite.
+    assert forward["time_weighted_return"] is None
+    observed_only = forward["diagnostics"]["gross_return_observed_cells_only"]
+    assert np.isfinite(observed_only)
+    assert observed_only == pytest.approx(reverse["diagnostics"]["gross_return_observed_cells_only"])
 
 
 @pytest.mark.parametrize(

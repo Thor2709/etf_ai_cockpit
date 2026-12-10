@@ -21,7 +21,10 @@ from etf_cockpit.portfolio.benchmark_reference_contract import (
 from etf_cockpit.portfolio.benchmark_reference import validate_benchmark_reference
 from etf_cockpit.portfolio.benchmark_reference import clip_to_decision_window
 
-ATTRIBUTION_MODEL_VERSION = "portfolio-attribution.v1"
+ATTRIBUTION_MODEL_VERSION = "portfolio-attribution.v2"
+ALLOCATION_HISTORY_MESSAGE = "Allocation history is not supported; pass one snapshot."
+_COST_AMOUNT_FIELDS = ("amount", "cost", "cost_eur")
+_EFFECTIVE_FIELDS = ("effective_at", "date", "as_of", "as_of_date", "trade_date", "transaction_date")
 
 
 def build_performance_attribution(
@@ -60,7 +63,11 @@ def build_performance_attribution(
     returns = _return_matrix(_clip_to_declared_window(prices, reference_context))
     weights = _weights(allocation)
     if returns.empty or weights.empty:
-        empty["message"] = "Adjusted-price returns or portfolio weights are unavailable."
+        empty["message"] = (
+            ALLOCATION_HISTORY_MESSAGE
+            if _is_allocation_history(allocation)
+            else "Adjusted-price returns or portfolio weights are unavailable."
+        )
         empty["coverage"] = {"status": "unavailable", "return_observations": int(len(returns)), "instrument_count": int(len(weights))}
         return empty
 
@@ -76,10 +83,22 @@ def build_performance_attribution(
     daily, asset_rows, wealth = _linked_contributions(observed, portfolio_weights, cash_weight)
     asset_contributions = pd.DataFrame(asset_rows, columns=["date", "instrument_id", "contribution", "return", "coverage"])
     total_return = float(wealth.iloc[-1] - 1.0) if not wealth.empty else None
+    # A held instrument without a return on some date is not a zero return: the figure is withheld.
+    unpriced = [str(name) for name in weights.index if weights[name] > 0 and name not in returns.columns]
+    gapped = [str(name) for name in common if portfolio_weights[name] > 0 and observed[name].isna().any()]
+    incomplete = sorted({*unpriced, *gapped})
+    observed_only_return = total_return
+    first_complete_date: str | None = None
+    if incomplete:
+        total_return = None
+        if not unpriced:
+            last_gap = max(observed.index[observed[name].isna()].max() for name in gapped)
+            later = observed.index[observed.index > last_gap]
+            first_complete_date = pd.Timestamp(later[0]).date().isoformat() if len(later) else None
     asset_summary = _asset_summary(asset_contributions)
     asset_sum = float(asset_summary["contribution"].sum()) if not asset_summary.empty else 0.0
     cash_contribution = float((daily["cash_contribution"]).sum()) if not daily.empty else 0.0
-    identity_residual = float((total_return or 0.0) - asset_sum - cash_contribution)
+    identity_residual = None if total_return is None else float(total_return - asset_sum - cash_contribution)
 
     factor_attribution = _factor_attribution(daily, wealth, factor_returns, factor_exposures, portfolio_weights)
     currency_attribution = _currency_attribution(asset_summary, allocation)
@@ -88,15 +107,24 @@ def build_performance_attribution(
     if bounded_costs is not None and not bounded_costs.empty and (cost_total is None or tax_total is None):
         cost_evidence_status = "invalid"
     nav_denominator, nav_reason = _nav_denominator(nav_eur, allocation, reference_context)
-    cost_return = _cost_in_return_space(cost_total, nav_denominator)
+    cost_undated = False
+    if cost_total is None:
+        cost_return = None
+    elif bounded_costs is None or bounded_costs.empty:
+        cost_return = 0.0
+    else:
+        amount_column = next(name for name in _COST_AMOUNT_FIELDS if name in bounded_costs.columns)
+        cost_return, cost_undated = _cost_in_return_space(bounded_costs, amount_column, nav_denominator, wealth)
     benchmark = _benchmark_attribution(
         total_return,
         _canonical_benchmark_returns(returns, reference_context),
         daily.index,
-        portfolio_returns=daily.get("portfolio_return"),
+        portfolio_returns=None if incomplete else daily.get("portfolio_return"),
     )
     bounded_cashflows, cashflow_evidence_status = _cashflows_in_declared_window(cashflows, reference_context)
-    if cashflow_evidence_status in {"invalid", "excluded_outside_window"}:
+    if incomplete:
+        money_weighted, money_status = None, "unavailable_held_instrument_return_missing"
+    elif cashflow_evidence_status in {"invalid", "excluded_outside_window"}:
         money_weighted, money_status = None, "unavailable_invalid_or_outside_canonical_window"
     else:
         money_weighted, money_status = _money_weighted_return(wealth, returns.attrs.get("opening_date"), bounded_cashflows, nav_denominator)
@@ -134,6 +162,10 @@ def build_performance_attribution(
         warnings.append("cost_nav_denominator_unavailable")
     if returns.attrs.get("price_conflicts"):
         warnings.append("same_date_price_conflict_excluded")
+    if incomplete:
+        warnings.append("held_instrument_return_missing")
+    if cost_undated:
+        warnings.append("explicit_cost_timing_unknown_deducted_at_end")
 
     return {
         "status": "available" if not warnings else "partial",
@@ -161,6 +193,9 @@ def build_performance_attribution(
             "instrument_count": int(len(common)),
             "missing_return_cells": int(observed.isna().sum().sum()),
             "allocation_is_dated": bool(allocation is not None and "date" in allocation.columns),
+            "weights_basis": "snapshot_weights_constant",
+            "missing_return_instruments": incomplete,
+            "first_complete_date": first_complete_date,
             "factor_status": _frame_status(factor_attribution),
             "currency_status": _frame_status(currency_attribution),
             "cost_status": cost_evidence_status,
@@ -175,6 +210,9 @@ def build_performance_attribution(
             "explicit_cost_total": cost_total,
             "explicit_tax_total": tax_total,
             "explicit_cost_return": cost_return,
+            "cost_timing_basis": "deducted_at_effective_date",
+            "gross_return_observed_cells_only": observed_only_return,
+            "return_basis": "hypothetical: the snapshot weights held constant at each observation; not the realised account return",
             "cost_nav_denominator_eur": nav_denominator,
             "cost_nav_denominator_status": "available" if nav_denominator is not None else "unavailable",
             "cost_nav_denominator_reason": nav_reason,
@@ -349,8 +387,14 @@ def _return_matrix(prices: pd.DataFrame | None) -> pd.DataFrame:
     return result
 
 
+def _is_allocation_history(allocation: pd.DataFrame | None) -> bool:
+    """A dated allocation with more than one distinct date is a history, not one snapshot."""
+
+    return bool(allocation is not None and "date" in allocation.columns and allocation["date"].nunique() > 1)
+
+
 def _weights(allocation: pd.DataFrame | None) -> pd.Series:
-    if allocation is None or allocation.empty or "etf_id" not in allocation.columns:
+    if allocation is None or allocation.empty or "etf_id" not in allocation.columns or _is_allocation_history(allocation):
         return pd.Series(dtype=float)
     column = "current_weight" if "current_weight" in allocation.columns else "target_weight" if "target_weight" in allocation.columns else None
     if column is None:
@@ -537,16 +581,30 @@ def _nav_denominator(
     return (total, None) if np.isfinite(total) and total > 0 else (None, "Allocation NAV must be finite and positive.")
 
 
-def _cost_in_return_space(cost_total: float | None, nav: float | None) -> float | None:
-    """Convert absolute EUR costs to a fractional return using the NAV denominator."""
+def _cost_in_return_space(
+    costs: pd.DataFrame,
+    amount_column: str,
+    nav: float | None,
+    wealth: pd.Series,
+) -> tuple[float | None, bool]:
+    """Wealth lost to explicit costs: each cost leaves the book at its effective date and misses the later growth.
 
-    if cost_total is None:
-        return None
-    if cost_total == 0.0:
-        return 0.0
+    Returns ``(drag, undated)``; a cost without a valid date is deducted at the end of the window
+    (``undated``). Without a NAV the drag is unavailable unless every amount is zero.
+    """
+
     if nav is None:
-        return None
-    return float(cost_total / nav)
+        return (0.0, False) if (pd.to_numeric(costs[amount_column]) == 0.0).all() else (None, False)
+    final, drag, undated = float(wealth.iloc[-1]), 0.0, False
+    for _, row in costs.iterrows():
+        effective, valid = _cost_chronology(row, _EFFECTIVE_FIELDS, aliases_must_match=True)
+        if effective is None or not valid:
+            at_cost, undated = final, True  # timing unknown: deducted at the end
+        else:
+            before = wealth.loc[: pd.Timestamp(effective.date())]
+            at_cost = float(before.iloc[-1]) if len(before) else 1.0
+        drag += float(row[amount_column]) / nav * final / at_cost
+    return drag, undated
 
 
 def _costs_in_declared_window(
@@ -573,12 +631,11 @@ def _costs_in_declared_window(
     if start > end or decision < start:
         return None, "invalid"
 
-    effective_fields = ("effective_at", "date", "as_of", "as_of_date", "trade_date", "transaction_date")
     knowledge_fields = ("known_at", "available_at", "retrieved_at", "imported_at", "published_at")
     selected: list[object] = []
     excluded = False
     for index, row in costs.iterrows():
-        effective, effective_valid = _cost_chronology(row, effective_fields, aliases_must_match=True)
+        effective, effective_valid = _cost_chronology(row, _EFFECTIVE_FIELDS, aliases_must_match=True)
         known_at, knowledge_valid = _cost_chronology(
             row,
             knowledge_fields,

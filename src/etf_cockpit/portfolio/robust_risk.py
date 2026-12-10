@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from decimal import Decimal
 
 import numpy as np
@@ -12,7 +13,7 @@ from etf_cockpit.models.volatility_models import gjr_garch_variance_forecast
 from etf_cockpit.portfolio.factor_risk import _condition_number
 
 
-ROBUST_RISK_MODEL_VERSION = "robust_risk.v1"
+ROBUST_RISK_MODEL_VERSION = "robust_risk.v2"
 ANNUALISATION_FACTOR = 252.0
 EQUAL_WEIGHT_FALLBACK_BASIS = "equal_weight_illustrative_fallback_no_allocation_evidence"
 FACTOR_MODEL_VALIDATION_NOTE = "factor_model_excluded_from_oos_selection_fit_window_not_training_only"
@@ -82,9 +83,12 @@ def build_robust_risk_report(
         # (never the priced-subset figure presented as the whole portfolio) and the report is partial.
         portfolio["priced_annualised_volatility"] = portfolio.get("annualised_volatility")
         portfolio["annualised_volatility"] = None
-    bootstrap = _bootstrap_uncertainty(returns, weights, block_size=block_size, repetitions=bootstrap_reps, seed=seed)
+    # With an unpriced holding these three describe the priced subset only, and say so.
+    scope = "priced_subset" if coverage["unpriced_instruments"] else "portfolio"
+    bootstrap = _with_scope(_bootstrap_uncertainty(returns, weights, block_size=block_size, repetitions=bootstrap_reps, seed=seed), scope)
     regimes = _regime_report(returns, weights)
-    tail_risk = _tail_risk_report(returns, weights, prices, allocation)
+    regimes["scope"] = scope
+    tail_risk = _with_scope(_tail_risk_report(returns, weights, prices, allocation), scope)
     diagnostics = {
         "model_version": ROBUST_RISK_MODEL_VERSION,
         "window": int(window),
@@ -96,6 +100,7 @@ def build_robust_risk_report(
         "out_of_sample": comparison.to_dict("records"),
         "selection_method": "lowest validation covariance Frobenius error; sample baseline if validation is unavailable",
         "weights_basis": weights_basis,
+        "covariance_basis": "weights applied to the log-return covariance (linear approximation)",
         "weight_coverage": coverage,
         "factor_model_validation": FACTOR_MODEL_VALIDATION_NOTE if not covariances["factor_model"].empty else None,
         "warnings": validation_warnings,
@@ -105,7 +110,7 @@ def build_robust_risk_report(
         warnings.append("unpriced_holdings_excluded")
     if weights_basis == EQUAL_WEIGHT_FALLBACK_BASIS:
         warnings.append(EQUAL_WEIGHT_FALLBACK_BASIS)
-    if bootstrap.get("status") != "available":
+    if bootstrap.get("status") not in {"available", "partial"}:
         warnings.append("bootstrap_uncertainty_unavailable")
     if tail_risk.get("liquidity_adjusted", {}).get("status") != "available":
         warnings.append("liquidity_adjusted_risk_unavailable")
@@ -131,6 +136,36 @@ def build_robust_risk_report(
         "warnings": warnings,
         "fixed_income_risk": fixed_income,
     }
+
+
+def _with_scope(report: dict[str, object], scope: str) -> dict[str, object]:
+    """Label what a section describes; an available section of a priced subset is partial."""
+
+    labelled = {**report, "scope": scope}
+    if scope == "priced_subset" and labelled.get("status") == "available":
+        labelled["status"] = "partial"
+    return labelled
+
+
+def expected_shortfall(returns, alpha: float = 0.05) -> float:
+    """Exact discrete expected shortfall (Acerbi-Tasche): the mean return of the worst `alpha` share of the sample.
+
+    The observation that crosses the tail probability enters with the remaining fractional mass.
+    """
+
+    ordered = np.sort(np.asarray(returns, dtype=float))
+    mass = float(alpha) * len(ordered)
+    whole = min(int(math.floor(mass + 1e-9)), len(ordered))
+    tail = float(ordered[:whole].sum())
+    if whole < len(ordered) and mass > whole:
+        tail += (mass - whole) * float(ordered[whole])
+    return tail / mass
+
+
+def _portfolio_log_returns(clean: pd.DataFrame, vector: np.ndarray) -> pd.Series:
+    """Log return of the mix of simple returns (weights restored at each observation)."""
+
+    return np.log1p(np.expm1(clean) @ vector)
 
 
 def integrate_fixed_income_risk(
@@ -557,7 +592,7 @@ def _volatility_forecast(returns: pd.DataFrame, weights: pd.Series, coverage: di
     clean = returns[held].dropna(how="any")
     if len(clean) < MIN_VOLATILITY_FORECAST_OBSERVATIONS:
         return base | {"status": "unavailable", "reason": f"at least {MIN_VOLATILITY_FORECAST_OBSERVATIONS} shared return observations are required"}
-    portfolio = pd.Series(clean @ weights.reindex(held).to_numpy(float), index=clean.index)
+    portfolio = _portfolio_log_returns(clean, weights.reindex(held).to_numpy(float))
     forecast = gjr_garch_variance_forecast(portfolio, VOLATILITY_FORECAST_HORIZON)
     volatility = float(np.sqrt(forecast.variance * ANNUALISATION_FACTOR / VOLATILITY_FORECAST_HORIZON)) if np.isfinite(forecast.variance) else None
     return base | {"annualised_volatility": volatility, "status": forecast.status, "reason": forecast.reason}
@@ -570,7 +605,7 @@ def _regime_report(returns: pd.DataFrame, weights: pd.Series) -> pd.DataFrame:
     market_abs = clean.mean(axis=1).abs()
     threshold = float(market_abs.median())
     regimes = np.where(market_abs >= threshold, "stress", "calm")
-    portfolio = clean @ weights.reindex(clean.columns).fillna(0.0).to_numpy(float)
+    portfolio = _portfolio_log_returns(clean, weights.reindex(clean.columns).fillna(0.0).to_numpy(float))
     rows = []
     for regime in ("calm", "stress"):
         values = portfolio[pd.Series(regimes, index=clean.index) == regime]
@@ -583,15 +618,15 @@ def _tail_risk_report(returns: pd.DataFrame, weights: pd.Series, prices: pd.Data
     if clean.empty:
         return {"status": "unavailable", "portfolio": {}, "tail_dependence": {}, "liquidity_adjusted": {"status": "unavailable"}}
     vector = weights.reindex(clean.columns).fillna(0.0).to_numpy(float)
-    portfolio = np.log1p(np.expm1(clean) @ vector)  # log return of the rebalanced simple-return mix
-    threshold = float(portfolio.quantile(0.05))
-    losses = portfolio[portfolio <= threshold]
+    portfolio = _portfolio_log_returns(clean, vector)
+    simple = np.expm1(portfolio)
+    threshold = float(simple.quantile(0.05))
     # Wealth starts at 1.0 before the first return so an immediate loss is a drawdown.
     cumulative = np.concatenate([[1.0], np.exp(portfolio.cumsum().to_numpy(float))])
     drawdown = cumulative / np.maximum.accumulate(cumulative) - 1.0
     # Loss-positive convention: VaR/ES are loss magnitudes floored at 0; the raw signed 5% quantile
     # return stays visible so a positive-only sample is not reported as a negative "loss".
-    expected_shortfall = float(max(0.0, -losses.mean())) if not losses.empty else None
+    shortfall = float(max(0.0, -expected_shortfall(simple.to_numpy(float))))
     tail_dependence = _tail_dependence(clean)
     liquidity = _liquidity_adjusted_risk(prices, allocation, clean, vector)
     return {
@@ -604,7 +639,9 @@ def _tail_risk_report(returns: pd.DataFrame, weights: pd.Series, prices: pd.Data
             "var_sign_convention": "loss_positive_floored_at_zero",
             "var_95": float(max(0.0, -threshold)),
             "return_quantile_05": float(threshold),
-            "expected_shortfall_95": expected_shortfall,
+            "expected_shortfall_95": shortfall,
+            "tail_return_basis": "simple_daily_return",
+            "expected_shortfall_method": "exact_discrete_tail_mass",
             "max_drawdown": float(drawdown.min()),
         },
         "tail_dependence": tail_dependence,
@@ -637,16 +674,26 @@ def _liquidity_adjusted_risk(prices: pd.DataFrame, allocation: pd.DataFrame | No
     if returns.empty:
         return {"status": "unavailable", "message": "No return window is available to bound the liquidity proxy."}
     frame = frame[frame["date"].between(pd.Timestamp(returns.index.min()), pd.Timestamp(returns.index.max()))]
-    frame["adjusted_close"] = pd.to_numeric(frame["adjusted_close"], errors="coerce")
+    # The proxy is the participation of a EUR 10,000 portfolio: the traded value must be in EUR (no FX input here).
+    held = [name for name, weight in zip(returns.columns, weights) if weight != 0.0]
+    if "currency" in frame.columns:
+        in_eur = frame["currency"].eq("EUR").groupby(frame["etf_id"]).all()
+        other = [name for name in held if name in in_eur.index and not bool(in_eur[name])]
+    else:
+        other = held
+    if other:
+        return {"status": "unavailable", "message": f"The liquidity proxy needs traded value in EUR; other quote currencies: {', '.join(sorted(str(name) for name in other))}."}
+    value_column = "close" if "close" in frame.columns else "adjusted_close"
+    frame[value_column] = pd.to_numeric(frame[value_column], errors="coerce")
     frame["volume"] = pd.to_numeric(frame["volume"], errors="coerce")
-    frame["dollar_volume"] = frame["adjusted_close"] * frame["volume"]
+    frame["dollar_volume"] = frame[value_column] * frame["volume"]
     average = frame.groupby("etf_id")["dollar_volume"].mean().reindex(returns.columns)
     if not np.isfinite(average.to_numpy(dtype=float)).all() or (average <= 0).any():
         return {"status": "unavailable", "message": "At least one instrument lacks a positive average traded-value proxy."}
     # Short positions also need to be traded: pressure uses the absolute weight.
     pressure = np.abs(weights) / np.maximum(average.to_numpy(float), 1e-12)
     multiplier = float(np.sqrt(1.0 + np.mean(np.clip(pressure * 10_000.0, 0.0, 100.0))))
-    return {"status": "available", "method": "sqrt(1 + mean(abs(weight) / average_traded_value * 10000))", "mean_pressure": float(np.mean(pressure)), "multiplier": multiplier, "portfolio_vol_multiplier": multiplier}
+    return {"status": "available", "method": "sqrt(1 + mean(participation of a EUR 10,000 portfolio in average traded value))", "mean_pressure": float(np.mean(pressure)), "multiplier": multiplier, "portfolio_vol_multiplier": multiplier}
 
 
 def _weight_column(allocation: pd.DataFrame) -> str | None:

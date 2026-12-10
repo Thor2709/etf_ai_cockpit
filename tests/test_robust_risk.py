@@ -36,6 +36,7 @@ def _fixture(periods: int = 100) -> tuple[pd.DataFrame, pd.DataFrame]:
                 "etf_id": instrument_id,
                 "adjusted_close": float(value),
                 "volume": 100_000 + index * 10_000,
+                "currency": "EUR",
             }
             for dt, value in zip(dates, values)
         )

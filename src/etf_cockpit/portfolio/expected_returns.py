@@ -69,7 +69,7 @@ def _validate_covariance(covariance: pd.DataFrame) -> tuple[list[object], np.nda
         raise ValueError("covariance must be numeric and finite") from exc
     if not np.isfinite(sigma).all():
         raise ValueError("covariance must be a finite, non-empty matrix")
-    scale = max(1.0, float(np.max(np.abs(sigma))))
+    scale = float(np.max(np.abs(sigma)))
     if not np.allclose(sigma, sigma.T, rtol=_SYMMETRY_RTOL, atol=_SYMMETRY_ATOL * scale):
         raise ValueError("covariance must be symmetric")
     sym = 0.5 * (sigma + sigma.T)
@@ -110,7 +110,10 @@ def equilibrium_returns(covariance: pd.DataFrame, market_weights: pd.Series, *, 
         raise ValueError("market_weights must be non-negative (long-only)")
     if abs(float(w.sum()) - 1.0) > _WEIGHT_SUM_TOL:
         raise ValueError("market_weights must sum to 1.0")
-    return pd.Series(delta * (sigma @ w), index=covariance.index, dtype=float)
+    result = delta * (sigma @ w)
+    if not np.isfinite(result).all():
+        raise ValueError("equilibrium returns are non-finite")
+    return pd.Series(result, index=covariance.index, dtype=float)
 
 
 def black_litterman_posterior(
