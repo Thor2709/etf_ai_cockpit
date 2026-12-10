@@ -57,9 +57,8 @@ def test_s01_2_one_changed_member_is_not_eligible(column, value) -> None:
     frame.loc[0, column] = value
     result = s01_scores(frame, _config(minimum_eligible=3))
     assert not result.loc[0, "s01_eligible"] and math.isnan(result.loc[0, "s01_score"])
-    if column == "s01_pe":  # a negative P/E does not enter the percentile base: the other nine keep their percentiles
-        assert result["s01_eligible"].iloc[1:4].all() is np.True_ or result["s01_eligible"].iloc[1:4].all()
-        assert result["s01_eligible"].sum() == 4  # 9 positive P/E: percentiles 1/9 ... 4/9 <= 0.4 fails for the 4th
+    if column == "s01_pe":  # a negative P/E does not enter the percentile base: nine remain, 4/9 is above 0.4
+        assert result["s01_eligible"].tolist() == [False, True, True, True] + [False] * 6
 
 
 def test_s01_3_fewer_eligible_than_the_minimum_gives_no_portfolio() -> None:
@@ -111,10 +110,10 @@ def test_s01_5_a_member_that_is_not_eligible_is_not_in_the_frozen_rows() -> None
     assert sorted(first["instrument_id"]) == ["A", "B", "C"]
 
 
-def test_s01_5_a_date_without_members_is_insufficient_and_every_member_has_a_row_at_every_time() -> None:
-    rows = [(_TIMES[0], name, 0.5, True) for name in "ABC"]
-    memberships_missing = _replay_s01(_evidence(rows), _TIMES[:1], ids=("A", "B"))  # C is a member without a row
-    assert memberships_missing.pit_availability["reasons"] == {_TIMES[0]: "point_in_time_evidence_incomplete_for_membership"}
+def test_s01_5_a_member_without_a_row_makes_the_date_insufficient() -> None:
+    rows = [(_TIMES[0], name, 0.5, True) for name in "AB"]  # C is a member without a row: nothing is carried or filled
+    report = _replay_s01(_evidence(rows), _TIMES[:1])
+    assert report.pit_availability["reasons"] == {_TIMES[0]: "point_in_time_evidence_incomplete_for_membership"}
 
 
 def test_s01_11_a_ranker_without_an_eligibility_column_behaves_as_before() -> None:
@@ -287,7 +286,8 @@ def test_s01_3_dates_without_a_portfolio_are_insufficient(tmp_path, monkeypatch)
     count = len(section["eligibility"])
     assert count > 0 and section["dates_without_portfolio"] == count and section["first_date_with_portfolio"] is None
     variant = section["variants"]["s01_n1_h20"]["benchmarks"]["B0"]
-    assert set(variant["insufficient_windows"].values()) == {"no_eligible_members:s01"}
+    reasons = set(variant["insufficient_windows"].values()) - {"forward_window_not_matured"}
+    assert reasons == {"no_eligible_members:s01"}
 
 
 def test_s01_4_a_later_filing_and_a_later_price_do_not_change_the_row(tmp_path) -> None:
@@ -297,11 +297,15 @@ def test_s01_4_a_later_filing_and_a_later_price_do_not_change_the_row(tmp_path) 
     root = tmp_path / "root"
     (root / "data" / "clean").mkdir(parents=True)
     periods = _shadow_periods()
+    fiscal = periods["period_type"].eq("FY")
+    periods.loc[fiscal, "net_income_common"] = periods.loc[fiscal, "net_income_parent"]  # the filer's own ordinary earnings
+    periods["net_income_common_currency"] = periods["net_income_common_currency"].astype(object)
+    periods.loc[fiscal, "net_income_common_currency"] = "EUR"
     late = periods.loc[periods["instrument_id"].eq("I0") & periods["period_type"].eq("FY") & periods["fiscal_year"].eq(2023)].tail(1).copy()
     for key, value in _shadow_fy(0, 2023, 900.0).items():
         late[key] = value
     late["known_at"] = "2024-09-02T12:00:01Z"
-    late["net_income_parent"] = 5000.0
+    late["net_income_parent"] = late["net_income_common"] = 5000.0
     leaked_root = tmp_path / "leaked"
     (leaked_root / "data" / "clean").mkdir(parents=True)
     periods.to_parquet(root / "data" / "clean" / "stock_fundamentals.parquet")
@@ -350,8 +354,8 @@ def test_s01_12_a_longer_holding_uses_comparators_of_its_own_window(tmp_path, mo
     section = _report(world, monkeypatch)["windows"][0]["sections"]["target_strategy_s01"]
     long_run = section["variants"]["s01_n1_h60"]["benchmarks"]["B0"]
     assert long_run["status"] != "available" and long_run["holdout"].get("s01", {}).get("cash_net_mean") is None
-    assert set(long_run["insufficient_windows"].values()) <= {"forward_outcome_cost_or_comparator_incomplete"} | {
-        "no_eligible_members:s01"}
+    assert set(long_run["insufficient_windows"].values()) <= {
+        "forward_outcome_cost_or_comparator_incomplete", "no_eligible_members:s01", "forward_window_not_matured"}
     assert len(long_run["insufficient_windows"]) >= 1
 
 

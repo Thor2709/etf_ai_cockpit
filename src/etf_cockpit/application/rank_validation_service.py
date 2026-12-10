@@ -823,7 +823,7 @@ def build_rank_validation_report(
 
             if s01["status"] != "built":
                 missing = {"status": "unavailable", "reason": f"s01_evidence_unavailable: {s01['reason']}"}
-                return missing, missing
+                return dict(missing), dict(missing)
             rows = s01["rows"].loc[s01["rows"]["known_at"].isin(times)]
             dependence = value_dependence(rows, VALUE_INPUTS, minimum_support=base_policy.minimum_universe_support)
             challenged = rows.join(value_challengers(rows))
