@@ -47,3 +47,10 @@ def test_D17_5_missing_validation_return_of_a_held_instrument_gives_no_figures(m
     assert row["validation_return_ann"] is None or pd.isna(row["validation_return_ann"])
     assert row["validation_vol_ann"] is None or pd.isna(row["validation_vol_ann"])
     assert row["validation_return_net_ann"] is None or pd.isna(row["validation_return_net_ann"])
+
+
+def test_E07_1_skfolio_methods_are_stated_as_risk_objectives() -> None:
+    from etf_cockpit.portfolio import optimiser_skfolio
+
+    assert optimiser_skfolio.SKFOLIO_METHODS == ("sk_mean_variance", "sk_min_cvar", "sk_hrp")
+    assert "Risk objectives only" in (optimiser_skfolio.__doc__ or "")
