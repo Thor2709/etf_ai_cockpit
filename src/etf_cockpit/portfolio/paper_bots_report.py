@@ -112,7 +112,9 @@ def build_track_report(
     base["caveat"] = track.caveat
     base["survivorship_unverified"] = False
     base["as_of"] = bots._time_text(cutoff)
-    book = price_book if price_book is not None else execution.PriceBook.from_root(root, with_observations=track.name == "forward")
+    book = price_book if price_book is not None else execution.PriceBook.from_root(
+        root, with_observations=track.name == "forward", reconstructed=track.name == "replay",
+    )
     try:
         with TransactionalStore(track.store_root, read_only=True) as store:
             decisions = [dict(item.payload) for item in store.list(track.decision_type)]
