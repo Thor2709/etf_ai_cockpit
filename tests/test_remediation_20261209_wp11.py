@@ -130,7 +130,8 @@ _REMOVED_ASSUMPTIONS = {
 }
 # sha256 of the default snapshot of tests/test_portfolio_forecast_aggregation.py before T-F09, T-F14a and T-L05,
 # without the keys that these tasks add or move (the cells variance_from_covariance, the labels, tail_dependence.basis).
-_PRESENT_DIGEST = "5967cb920f0ed2d768dc411835e4a5ba316ccb006d76a4d04c4ecbd430df99b3"
+# Floats are rounded to 10 significant digits: the 12,000-draw sums differ between Linux and Windows in the last bits.
+_PRESENT_DIGEST = "060fb3a9fcf20afab1d2cb036fbce411154c12ecddace6679dd056168f4466d9"
 
 
 def _strip(value: object, *, top: bool = False) -> object:
@@ -141,6 +142,8 @@ def _strip(value: object, *, top: bool = False) -> object:
         return cleaned
     if isinstance(value, (list, tuple)):
         return [_strip(item) for item in value]
+    if isinstance(value, float):
+        return float(f"{value:.10g}")
     return value
 
 
