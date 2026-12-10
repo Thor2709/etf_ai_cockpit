@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
+import hashlib
 import json
 import math
 import os
@@ -12,6 +13,7 @@ import sys
 import numpy as np
 import pandas as pd
 
+from etf_cockpit.analysis.decision import rank_validation as rv
 from etf_cockpit.analysis.decision.rank_validation import (
     RankReplayReport,
     RankValidationReport,
@@ -248,9 +250,9 @@ def _replay(inputs):
 
 
 def _promotion_record():
-    return {
-        "schema_version": 1,
-        "record_id": "rankpromo_test",
+    # T-E14 (IT-048): a record is valid only at schema_version 2 with the record_id of its other fields.
+    body = {
+        "schema_version": 2,
         "validation_id": "rankval_test",
         "selected_rank": "balanced_challenger",
         "status": "promoted",
@@ -261,6 +263,8 @@ def _promotion_record():
         "rank_authority": True,
         "execution_allowed": False,
     }
+    digest = hashlib.sha256(rv._canonical_json(body)).hexdigest()
+    return {**body, "record_id": "rankpromo_" + digest[:20]}
 
 
 def test_pit_replay_excludes_post_decision_data_and_keeps_delisted_members() -> None:

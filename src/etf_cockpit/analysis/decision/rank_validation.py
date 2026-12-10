@@ -31,6 +31,7 @@ import pandas as pd
 import yaml
 
 from etf_cockpit.core.paths import CONFIG_DIR
+from etf_cockpit.data.provenance import sha256_dataframe
 
 from etf_cockpit.features.forecast_lab import build_walk_forward_splits
 from etf_cockpit.models.monitoring import (
@@ -777,12 +778,16 @@ def evaluate_rank_validation(
     evidence_complete = neutralisation_sufficient and attribution_sufficient and fully_covered
     # Complete evidence on too few decision dates is underpowered (report the MDE), not missing evidence.
     status = ("available" if dates_sufficient else "underpowered") if evidence_complete else "insufficient_evidence"
+    ordered = rows.sort_values(["decision_time", "ranker", "instrument_id"], kind="stable").reset_index(drop=True)
+    replay_rows_sha256 = sha256_dataframe(ordered)  # all columns: scores, outcomes, costs, comparators and windows
     validation_material = {
         "config_hashes": dict(replay.config_hashes),
         "holdout_times": list(holdout_keys),
         "development_times": sorted(fold_dates),
         "rankers": rankers,
         "replay_rows": int(len(rows)),
+        "replay_rows_sha256": replay_rows_sha256,
+        "holdout_release": sorted(release),
     }
     validation_id = "rankval_" + hashlib.sha256(_canonical_json(validation_material)).hexdigest()[:20]
     reason = {
@@ -800,6 +805,7 @@ def evaluate_rank_validation(
         replay_config_hashes=dict(replay.config_hashes),
         reason=reason,
         holdout_release=tuple(sorted(release)),
+        replay_rows_sha256=replay_rows_sha256,
     )
 
 
@@ -935,7 +941,7 @@ def promotion_decision(
         and incremental_ic is not None
     )
     record: dict[str, object] = {
-        "schema_version": 1,
+        "schema_version": 2,
         "validation_id": report.validation_id,
         "selected_rank": selected,
         "challenger": challenger,
@@ -1946,12 +1952,18 @@ def _empty_validation(replay: RankReplayReport, holdout: tuple[str, ...], reason
     )
 
 
+def _record_id_matches(record: Mapping[str, object]) -> bool:
+    body = {key: value for key, value in record.items() if key != "record_id"}
+    return record.get("record_id") == "rankpromo_" + hashlib.sha256(_canonical_json(body)).hexdigest()[:20]
+
+
 def _valid_promotion_record(record: Mapping[str, object] | None) -> bool:
     if not isinstance(record, Mapping):
         return False
     pit = record.get("pit_availability")
     return bool(
-        record.get("schema_version") == 1
+        record.get("schema_version") == 2
+        and _record_id_matches(record)
         and isinstance(record.get("record_id"), str)
         and bool(str(record.get("record_id")).strip())
         and isinstance(record.get("validation_id"), str)
@@ -1974,7 +1986,8 @@ def _valid_stay_on_v3_record(record: Mapping[str, object] | None) -> bool:
         return False
     pit = record.get("pit_availability")
     return bool(
-        record.get("schema_version") == 1
+        record.get("schema_version") == 2
+        and _record_id_matches(record)
         and record.get("status") == "stay_on_v3"
         and record.get("selected_rank") == "v3"
         and isinstance(record.get("record_id"), str)

@@ -20,6 +20,7 @@ from etf_cockpit.data.fx_data import _parse_currency_pairs
 from etf_cockpit.features.regime import _candidate_pct_above_sma200
 from etf_cockpit.portfolio.attribution import _xirr as attribution_xirr
 from etf_cockpit.portfolio.valuation import _xirr as valuation_xirr
+from etf_cockpit.validation.inference import mean_inference
 
 
 # --- N01: regime._candidate_pct_above_sma200 duplicate-row double-counting ---
