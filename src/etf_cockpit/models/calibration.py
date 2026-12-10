@@ -976,10 +976,14 @@ def probability_admission(
     first must beat the base rate known before it (the frequency of earlier folds; the first fold is
     only a warm-up) on Brier score, and every fold's reliability gap (weighted mean absolute bin gap)
     must stay within ``MAX_RELIABILITY_GAP``. Anything else is ``unavailable`` with the reason.
+
+    The admission estimand is row-weighted (``weighting`` is ``"rows"``): the fold Brier score, the base-rate
+    score and the reliability gap are means over forecast rows. Each fold detail also reports the
+    date-balanced Brier scores (means of the per-date means) for information; they do not enter the rule.
     """
 
     def unavailable(reason: str, details: list[dict[str, object]] | None = None) -> dict[str, object]:
-        return {"status": PROBABILITY_UNAVAILABLE, "reason": reason, "folds": details or []}
+        return {"status": PROBABILITY_UNAVAILABLE, "reason": reason, "folds": details or [], "weighting": "rows"}
 
     if not {"forecast_date", "target_date", "probability", "outcome"}.issubset(frame.columns):
         return unavailable("forecast_date, target_date, probability and outcome columns are required")
@@ -1018,6 +1022,12 @@ def probability_admission(
             "effective_dates": int(len(fold_dates)),
             "brier": brier,
             "base_rate_brier": None if base_rate is None else float(((base_rate - fold["outcome"]) ** 2).mean()),
+            "date_balanced_brier": float(
+                ((fold["probability"] - fold["outcome"]) ** 2).groupby(fold["forecast_date"]).mean().mean()
+            ),
+            "date_balanced_base_rate_brier": None if base_rate is None else float(
+                ((base_rate - fold["outcome"]) ** 2).groupby(fold["forecast_date"]).mean().mean()
+            ),
             "log_loss": log_loss,
             "reliability_gap": float(gap_sum / len(fold)),
         })
@@ -1029,7 +1039,7 @@ def probability_admission(
             return unavailable(f"fold {detail['fold']} Brier does not beat the earlier-fold base rate", details)
         if float(detail["reliability_gap"]) > MAX_RELIABILITY_GAP:
             return unavailable(f"fold {detail['fold']} reliability gap exceeds {MAX_RELIABILITY_GAP}", details)
-    return {"status": PROBABILITY_CALIBRATED, "reason": None, "folds": details}
+    return {"status": PROBABILITY_CALIBRATED, "reason": None, "folds": details, "weighting": "rows"}
 
 
 def user_facing_probability(value: object, admission: Mapping[str, object] | None) -> float | None:
