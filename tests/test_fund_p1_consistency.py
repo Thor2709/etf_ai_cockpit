@@ -60,6 +60,7 @@ def _period(year: int, *, currency: str = "EUR", scale: float = 1.0, **overrides
         "capex": 70.0 * scale,
         "equity_parent": 900.0 * scale,
         "minority_interest": 0.0,
+        "preferred_equity": 0.0,
         "ib_debt": 300.0 * scale,
         "lease_liabilities": 50.0 * scale,
         "cash_sti": 150.0 * scale,

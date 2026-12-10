@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date, timedelta
 import hashlib
 import json
@@ -49,13 +50,16 @@ def _objective(seed: int, n: int, registry, target: dict[str, float] | None = No
     return evaluate
 
 
-def _decisions(tmp_path, target=None, runs=RUNS, **shape):
+def _decisions(tmp_path, target=None, runs=RUNS, horizon=1, **shape):
     registry = load_tuning_registry(DEFAULT_REGISTRY_PATH)
+    # The fixture draws independent per-date scores: one-session labels. A longer horizon declares overlapping
+    # labels, and DSR then counts only every horizon-th date (REAUDIT-011).
+    defaults = replace(registry.defaults, split=replace(registry.defaults.split, horizon=horizon))
     dates = _dates(480)
     return [
         run_walk_forward_tuning(
             tmp_path / f"s{seed}", f"gate-{seed}", registry, _objective(seed, len(dates), registry, target, **shape), dates,
-            data_provenance="synthetic",
+            data_provenance="synthetic", defaults=defaults,
         ).decision
         for seed in range(runs)
     ]
@@ -72,3 +76,5 @@ def test_tuner_still_proposes_a_planted_optimum(tmp_path) -> None:
     target = dict(current) | {"score.etf.headline.risk": 0.4583, "score.etf.headline.liquidity_cost": 0.2417}  # group total kept
     # A strong base (level 6) keeps the absolute DSR test passable against the spread of 60 trials over 10 knobs.
     assert _decisions(tmp_path, target, runs=3, level=6.0, scale=4.0) == ["propose_change"] * 3
+    # With the registry's 20-session labels, 120 evaluation dates hold ~6 independent ones: too few to prove it.
+    assert _decisions(tmp_path / "h20", target, runs=3, horizon=20, level=6.0, scale=4.0) == ["keep_current"] * 3

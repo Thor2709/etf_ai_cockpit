@@ -283,7 +283,8 @@ def _record_8k(ledger: BitemporalStore, instrument_id: str, accession: str, fili
 
 
 def _eight_k(value: dict[str, Any]) -> EightKFiling:
-    return EightKFiling(**{**value, "sec_receipt_time": datetime.fromisoformat(value["sec_receipt_time"]), "items": tuple(value["items"]), "tables": ()})
+    return EightKFiling(**{**value, "sec_receipt_time": datetime.fromisoformat(value["sec_receipt_time"]), "items": tuple(value["items"]), "tables": (),
+                           "period_ends": tuple(value.get("period_ends", ()))})  # rows stored before REAUDIT-004 carry no period evidence
 
 
 def _filing_rows(submissions: dict[str, Any]) -> list[dict[str, str]]:
