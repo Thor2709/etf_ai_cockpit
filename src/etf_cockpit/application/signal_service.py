@@ -31,7 +31,7 @@ from etf_cockpit.models.forecast_scores import (
 )
 from etf_cockpit.models.calibration import load_forecast_history
 from etf_cockpit.models.registry import model_availability
-from etf_cockpit.signals.signal_pipeline import generate_signals
+from etf_cockpit.signals.signal_pipeline import generate_signals, price_freshness_by_instrument
 from etf_cockpit.application.derived_cache import (
     _calculation_window,
     _current_universe_revision,
@@ -138,21 +138,9 @@ class SignalService:
             )
         latest = latest_features(feature_frame, effective_date)
         report = DataService(self.config).validate_prices(prices, as_of_date=effective_date, holdings=holdings)
-        price_freshness: dict[str, str] = {}
-        report_issues = getattr(report, "issues", None)
-        report_available = isinstance(report_issues, (list, tuple))
-        for issue in report_issues if report_available else ():
-            if issue.etf_id == "ALL":
-                continue
-            if issue.code == "stale_data":
-                price_freshness[issue.etf_id] = "stale"
-            elif issue.code == "stale_data_warning" and price_freshness.get(issue.etf_id) != "stale":
-                price_freshness[issue.etf_id] = "warning"
         if "etf_id" in latest.columns:
             latest = latest.copy()
-            known_ids = latest["etf_id"].dropna().astype(str).unique()
-            for instrument_id in known_ids:
-                price_freshness.setdefault(instrument_id, "ok" if report_available else "unknown")
+            price_freshness = price_freshness_by_instrument(report, latest["etf_id"].dropna().astype(str).unique())
             latest["price_freshness"] = latest["etf_id"].astype(str).map(price_freshness).fillna("unknown")
         status = model_availability(self.config)
         forecasts = (
