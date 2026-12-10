@@ -128,6 +128,12 @@ class PortfolioOptimiser:
         current_weights: Mapping[str, float] | pd.Series | None = None,
         expected_returns: Mapping[str, float] | pd.Series | None = None,
     ) -> OptimiserSolution:
+        """Solve one method.  Turnover is the full L1 distance to ``current_weights``.
+
+        Every holding must be in the universe and a turnover limit needs the holdings: both fail closed
+        (``unavailable``).  Without a limit, ``None`` holdings solve and the reported turnover is ``None``.
+        """
+
         requested = str(method).strip().lower()
         alias_warnings: tuple[str, ...] = ()
         if requested in METHOD_ALIASES:
@@ -152,12 +158,18 @@ class PortfolioOptimiser:
             )
         try:
             self._validate_inputs()
+            # L07: unknown holdings are not zero holdings, and a holding outside the universe is not dropped.
+            if current_weights is None and constraints.turnover_limit is not None:
+                raise _MethodUnavailable("current_weights_required_for_turnover_limit", "a turnover limit needs the current holdings")
+            outside = sorted(str(key) for key, value in dict({} if current_weights is None else current_weights).items() if str(key) not in self.ids and abs(float(value)) > 1e-12)
+            if outside:
+                raise _MethodUnavailable("current_weights_outside_universe", f"holdings outside the optimiser universe: {', '.join(outside)}", {"detail": outside})
             if requested in SKFOLIO_METHODS:
                 solution = self._solve_skfolio(requested, constraints, current_weights)
                 return replace(solution, warnings=(*ignored, *solution.warnings))
             if requested not in METHODS:
                 raise ValueError(f"unsupported optimiser method: {requested}")
-            current = _normalise_series(current_weights, self.ids, default=0.0)
+            current = None if current_weights is None else _normalise_series(current_weights, self.ids, default=0.0)
             current_for_fallback = current
             if requested == "robust_mean_risk" and expected_returns is not None:
                 try:
@@ -576,6 +588,8 @@ def _validate_constraints(constraints: OptimiserConstraints) -> None:
 
 
 def _normalise_series(values: Mapping[str, float] | pd.Series | None, ids: list[str], default: float | None) -> pd.Series:
+    """Values on the universe ids; a missing id is 0.  ``solve`` rejects holdings outside the universe before this."""
+
     if values is None:
         if default is None:
             return pd.Series(dtype=float)
