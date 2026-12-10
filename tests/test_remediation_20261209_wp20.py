@@ -75,3 +75,28 @@ def test_k06_5_etf_economics_proxy_spread_keeps_its_label() -> None:
     report = calculate_etf_liquidity(load_config(), prices, "VWCE")
 
     assert report.spread_source == "high_low_proxy"
+
+
+def test_k06_1_nancorr_stays_inside_minus_one_and_one() -> None:
+    import etf_kernels
+
+    x = np.array([0.345584192064786, 0.8216181435011584, 0.33043707618338714, -1.303157231604361, 0.9053558666731177])
+    pair = np.ascontiguousarray(np.column_stack([x, 1.13 * x]))
+    corr = etf_kernels.nancorr(pair, 3, 1)
+    finite = corr[np.isfinite(corr)]
+    assert np.all((finite >= -1.0) & (finite <= 1.0))
+    assert corr[0, 1] == 1.0 and corr[1, 0] == 1.0
+    # Parity with the clipped pandas oracle: 300 rows, seed 11, minimum 20 pairs.
+    rng = np.random.default_rng(11)
+    base = rng.normal(0.0, 0.01, 300)
+    frame = pd.DataFrame({name: base * scale + rng.normal(0.0, 0.002, 300) for name, scale in (("A", 1.0), ("B", 0.5), ("C", -1.0), ("D", 3.0))})
+    oracle = frame.corr(min_periods=20).clip(-1, 1).to_numpy()
+    got = etf_kernels.nancorr(np.ascontiguousarray(frame.to_numpy()), 20, 1)
+    assert np.nanmax(np.abs(got - oracle)) <= 1e-12
+
+
+def test_k06_2_rolling_max_drawdown_wrapper_masks_non_positive_prices() -> None:
+    from etf_cockpit.features.drawdown import rolling_max_drawdown
+
+    assert np.isnan(rolling_max_drawdown(pd.Series([-10.0, -2.0, -5.0]), 3).iloc[-1])
+    assert np.isnan(rolling_max_drawdown(pd.Series([10.0, 0.0, 5.0]), 3).iloc[-1])
