@@ -12,7 +12,7 @@ explicit ``known_at`` is no later than that cutoff.
 from __future__ import annotations
 
 from bisect import bisect_right
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -55,6 +55,7 @@ _FEATURE_COLUMNS = {
     "risk": "risk_score",
 }
 _REPLAY_RANKERS = {"QV", "QVM", "v3"}
+_SEALED_HOLDOUT = {"status": "sealed", "reason": "holdout_not_released"}
 _CUTOVER_CONSUMERS = {"screener", "score_history", "instrument_detail"}
 _MEMBERSHIP_COLUMNS = {
     "instrument_id",
@@ -135,6 +136,8 @@ class RankValidationReport:
     replay_config_hashes: Mapping[str, str]
     reason: str | None = None
     execution_allowed: bool = False
+    holdout_release: tuple[str, ...] = ()  # rankers whose holdout metrics are computed; the others are sealed (IT-046)
+    replay_rows_sha256: str = ""  # digest of all replay rows; the validation_id depends on it (REAUDIT-036)
 
 
 @dataclass(frozen=True)
@@ -654,13 +657,16 @@ def evaluate_rank_validation(
     policy: RankValidationPolicy | None = None,
     policy_path: str | Path = _DEFAULT_POLICY_PATH,
     inputs: ReplayInputs | None = None,
+    holdout_release: Collection[str] | None = None,
 ) -> RankValidationReport:
     """Evaluate walk-forward development data and a fixed, untouched holdout.
 
     ``holdout_decision_times`` must be fixed before inspecting returns.  The
     development selector receives only expanding-window test folds from the
     shared Forecast Lab split builder; holdout outcomes are summarized
-    separately and never enter candidate selection.
+    separately and never enter candidate selection.  The holdout metrics are
+    computed for the released rankers only (default: QV, QVM, v3 and the
+    development choice); every other entry is sealed.
     """
 
     active_policy = policy or load_rank_validation_policy(policy_path)
@@ -718,8 +724,13 @@ def evaluate_rank_validation(
         name: _rank_metrics(dev_rows, name, active_policy)
         for name in rankers
     }
+    selected = _select_from_development(development)
+    release = (
+        set(holdout_release) if holdout_release is not None
+        else (_REPLAY_RANKERS & set(rankers)) | ({selected} - {None})
+    ) & set(rankers)
     holdout = {
-        name: _rank_metrics(holdout_rows, name, active_policy)
+        name: _rank_metrics(holdout_rows, name, active_policy) if name in release else dict(_SEALED_HOLDOUT)
         for name in rankers
     }
     if prices is not None:
@@ -728,6 +739,7 @@ def evaluate_rank_validation(
         holdout = {
             name: dict(metrics)
             | {"factor_attribution": _factor_attribution(holdout_rows, name, shared, active_policy)}
+            if name in release else metrics
             for name, metrics in holdout.items()
         }
         development = {
@@ -739,6 +751,7 @@ def evaluate_rank_validation(
         holdout = {
             name: dict(metrics)
             | {"factor_attribution": {"status": "unavailable", "reason": "point-in-time price history was not supplied", "factors": []}}
+            if name in release else metrics
             for name, metrics in holdout.items()
         }
         development = {
@@ -750,14 +763,15 @@ def evaluate_rank_validation(
         len(fold_dates) >= active_policy.minimum_decision_dates
         and len(available_holdout) >= active_policy.minimum_decision_dates
     )
+    evidence_items = (*development.values(), *(item for name, item in holdout.items() if name in release))
     neutralisation_sufficient = all(
         item.get("sector_neutral", {}).get("status") == "available"
         and item.get("size_neutral", {}).get("status") == "available"
-        for item in (*development.values(), *holdout.values())
+        for item in evidence_items
     )
     attribution_sufficient = all(
         item.get("factor_attribution", {}).get("status") == "available"
-        for item in (*development.values(), *holdout.values())
+        for item in evidence_items
     )
     fully_covered = replay.status == "complete" and bool(replay.pit_availability.get("complete"))
     evidence_complete = neutralisation_sufficient and attribution_sufficient and fully_covered
@@ -785,6 +799,7 @@ def evaluate_rank_validation(
         pit_availability=dict(replay.pit_availability),
         replay_config_hashes=dict(replay.config_hashes),
         reason=reason,
+        holdout_release=tuple(sorted(release)),
     )
 
 
@@ -803,12 +818,16 @@ def rank_validation_metrics(
 def select_challenger(report: RankValidationReport) -> str | None:
     """Choose from development walk-forward results only; the holdout is unread."""
 
-    baseline_qv = report.development.get("QV", {})
-    baseline_qvm = report.development.get("QVM", {})
+    return _select_from_development(report.development)
+
+
+def _select_from_development(development: Mapping[str, Mapping[str, object]]) -> str | None:
+    baseline_qv = development.get("QV", {})
+    baseline_qvm = development.get("QVM", {})
     if not _metric_available(baseline_qv) or not _metric_available(baseline_qvm):
         return None
     candidates = []
-    for ranker, metrics in report.development.items():
+    for ranker, metrics in development.items():
         if ranker in _REPLAY_RANKERS or not _metric_available(metrics):
             continue
         if (
