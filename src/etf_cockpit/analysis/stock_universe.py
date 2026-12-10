@@ -628,7 +628,7 @@ def build_universe_evidence(
     out_of_scope: set[str] = set()
     for record in records:
         iid = record.instrument_id
-        label = sector_label(result.profiles[iid].sector)
+        label = sector_label(getattr(result.profiles[iid], "sector", None))
         if label.casefold() in blocked:
             basis = "snapshot_known_at_decision" if sector_label((result.snapshots[iid] or {}).get("sector")) else "universe_current"
             result.excluded[iid] = f"out_of_scope_sector: {label} ({basis})"
