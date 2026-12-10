@@ -160,9 +160,10 @@ def test_performance_metrics_tail_path_does_not_bridge_invalid_equity_gap() -> N
     assert metrics["diagnostic_status"] == "available"
     assert metrics["max_drawdown"] == pytest.approx(-0.2)
     # Only 80 -> 81 is an adjacent observation: the bridged 100 -> 80 return is never used, so the
-    # annualised figures stay unavailable (0.0) instead of being fabricated across the gap.
-    assert metrics["cagr"] == 0.0
-    assert metrics["volatility"] == 0.0
+    # annualised figures stay unavailable instead of being fabricated across the gap.
+    # T-D04 (G-07, D-14): unavailable is None with a reason, no longer 0.0.
+    assert metrics["cagr"] is None
+    assert metrics["volatility"] is None
 
 
 def test_performance_metrics_reports_total_loss_when_equity_reaches_zero() -> None:
