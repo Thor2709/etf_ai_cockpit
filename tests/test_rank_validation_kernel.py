@@ -348,11 +348,14 @@ def _oracle_momentum_risk_evidence(prices, decision_times):
                           "volatility_raw": vol})
         if reasons:
             skipped[text] = reasons
-        if not cross:
+        if not cross and not reasons:
             continue
-        block = pd.DataFrame(cross)
+        block = pd.DataFrame(cross, columns=["instrument_id", "momentum_raw", "volatility_raw"])
         block["momentum_score"] = block["momentum_raw"].rank(method="average", pct=True)
-        block["risk_score"] = 1.0 - block["volatility_raw"].rank(method="average", pct=True) + 1.0 / len(block)
+        block["risk_score"] = 1.0 - block["volatility_raw"].rank(method="average", pct=True) + 1.0 / max(len(block), 1)
+        # T-X04 (X-04): an instrument with a reason at this cut-off gets a row without scores, after the scored rows
+        for instrument in sorted(reasons):
+            block.loc[len(block), "instrument_id"] = instrument
         block["effective_at"] = text
         block["known_at"] = text
         block["quality_score"] = float("nan")
