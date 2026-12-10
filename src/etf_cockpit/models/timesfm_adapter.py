@@ -405,7 +405,7 @@ def timesfm_level_forecast_to_results(
                 forecast_date=forecast_date,
                 horizon_days=horizon,
                 expected_return=q50_value,
-                expected_excess_return=q50_value,
+                expected_excess_return=None,  # no benchmark in this model
                 q10_return=q10,
                 q50_return=q50_value,
                 q90_return=q90,
