@@ -173,6 +173,10 @@ class PortfolioOptimiser:
             diagnostics.update(self._method_context(requested))
             objective, objective_name = _objective(requested, weights, self.returns, self.covariance, expected, self.expected_returns)
             diagnostics["objective_name"] = objective_name
+            if requested == "robust_mean_risk":
+                terms = _robust_terms(weights, self.returns, self.covariance, expected, self.expected_returns)
+                if terms is not None:
+                    diagnostics.update({key: terms[key] for key in ("expected_return", "estimation_penalty", "mean_variance_utility")})
             return OptimiserSolution(
                 requested,
                 weights,
@@ -851,12 +855,7 @@ def _robust_mean_risk(means: pd.Series, covariance: pd.DataFrame, observations: 
             "no instrument has a positive mean after the estimation-error penalty; no equal-weight stand-in is produced",
             {"robust_scores": {identifier: float(value) for identifier, value in zip(ids, score)}},
         )
-    vector = np.linalg.pinv(matrix) @ score
-    vector = np.where(np.isfinite(vector), np.maximum(vector, 0.0), 0.0)
-    if float(vector.sum()) <= 0:
-        raise _MethodUnavailable("no_positive_robust_score", "mean-risk solution has no positive long-only weight")
-    vector = vector / float(vector.sum()) * (1.0 - constraints.cash_weight)
-    return _project_weights(pd.Series(vector, index=ids), constraints, ids, current)
+    return _maximum_ratio(score, covariance, constraints, ids, current, "no_positive_robust_score")
 
 
 def _project_weights(values: pd.Series, constraints: OptimiserConstraints, ids: list[str], current: pd.Series | None) -> pd.Series:
@@ -1023,13 +1022,34 @@ def _objective(
         return float(vector @ volatility / denominator), "diversification_ratio"
     if method in {"minimum_variance", "equal_risk_contribution", "hrp_like", "inverse_volatility", "equal_weight"}:
         return variance, "annual_variance"
+    terms = _robust_terms(weights, returns, covariance, expected, default_expected)
+    if terms is None or terms["volatility"] <= 1e-12:
+        return None, "robust_mean_to_volatility_ratio"
+    return float((terms["expected_return"] - terms["estimation_penalty"]) / terms["volatility"]), "robust_mean_to_volatility_ratio"
+
+
+def _robust_terms(
+    weights: pd.Series,
+    returns: pd.DataFrame,
+    covariance: pd.DataFrame,
+    expected: pd.Series | None,
+    default_expected: pd.Series | None,
+) -> dict[str, float] | None:
+    """Mean, estimation penalty and volatility of a robust-method portfolio; ``None`` when a mean is missing."""
+
+    vector = weights.reindex(covariance.index).fillna(0.0).to_numpy(float)
+    matrix = covariance.to_numpy(float)
     given = expected if expected is not None and not expected.empty else default_expected
     if given is None or given.empty:
         given = returns.mean() * ANNUALISATION
-    mean_series = given.reindex(covariance.index)
-    if mean_series.isna().any() or not np.isfinite(mean_series.to_numpy(float)).all():
-        return None, "mean_risk_utility"
-    return float(vector @ mean_series.to_numpy(float) - 0.5 * variance), "mean_risk_utility"
+    means = given.reindex(covariance.index)
+    if means.isna().any() or not np.isfinite(means.to_numpy(float)).all():
+        return None
+    years = max(len(returns), 1) / ANNUALISATION
+    mean = float(vector @ means.to_numpy(float))
+    variance = float(max(0.0, vector @ matrix @ vector))
+    penalty = ROBUST_ESTIMATION_ERROR_Z * float(vector @ np.sqrt(np.maximum(np.diag(matrix), 1e-12) / years))
+    return {"expected_return": mean, "estimation_penalty": penalty, "mean_variance_utility": mean - 0.5 * variance, "volatility": math.sqrt(variance)}
 
 
 def _reference_solutions(ids: list[str], core_id: str, core_weight: float, constraints: OptimiserConstraints, covariance: pd.DataFrame, current: pd.Series | None = None) -> list[tuple[str, OptimiserSolution]]:
