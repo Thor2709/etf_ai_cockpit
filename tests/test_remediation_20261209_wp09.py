@@ -1111,7 +1111,7 @@ def test_e13_1_the_interval_uses_the_canonical_standard_error() -> None:
 
 
 def test_e13_2_the_result_names_the_interval_and_the_retrospective_bands() -> None:
-    from scipy.stats import t
+    from etf_cockpit.portfolio.paper_bots_report import _t_value
 
     result = _uncertainty(*_paired_months(SERIES_G), _paper_config())
     assert result["interval"] == "two_sided"
@@ -1119,7 +1119,7 @@ def test_e13_2_the_result_names_the_interval_and_the_retrospective_bands() -> No
     assert result["bands_basis"] == "retrospective_pointwise_full_sample_volatility_independent_months_not_a_forecast"
     # The band numbers keep the independent-months formula of the present report.
     logs = np.log1p(np.array(SERIES_G))
-    critical = float(t.ppf(0.5 + float(_paper_config()["uncertainty"]["confidence"]) / 2.0, len(logs) - 1))
+    critical = _t_value(len(logs) - 1, float(_paper_config()["uncertainty"]["confidence"]))
     deviation = float(logs.std(ddof=1))
     cumulative = np.cumsum(logs)
     assert len(result["bands"]) == 12
@@ -1159,18 +1159,20 @@ def test_k14_1_the_replay_report_reads_the_prices_under_the_reconstructed_rule(t
     config = _exec_config()
     replay_track = _execution.replay_track(tmp_path, config)
     _allow(tmp_path, replay_track)
-    book = _book(known_at=as_of)
-    run_historical_replay(as_of, root=tmp_path, history=pd.DataFrame(history), price_book=book, now=as_of)
     # The stored bars were fetched long after their session: the strict rule does not see them at the cut-off.
-    stored = book._frame.drop(columns=[column for column in book._frame.columns if column.startswith("_")])
+    frame = _book(known_at=as_of)._frame
+    stored = frame.drop(columns=[column for column in frame.columns if column.startswith("_")])
     stored["known_at"] = (pd.to_datetime(stored["date"]) + pd.Timedelta(days=400)).dt.tz_localize("UTC").dt.strftime("%Y-%m-%dT%H:%M:%SZ")
     path = tmp_path / _execution.PRICE_FILE_RELATIVE
     path.parent.mkdir(parents=True, exist_ok=True)
     stored.to_parquet(path)
+    reconstructed = _execution.PriceBook.from_root(tmp_path, reconstructed=True)
+    run = run_historical_replay(as_of, root=tmp_path, history=pd.DataFrame(history), price_book=reconstructed, now=as_of)
+    assert run.status in {"available", "partial"}, (run.reason, run.warnings)
 
-    explicit = build_track_report(tmp_path, replay_track, config, as_of, price_book=_execution.PriceBook.from_root(tmp_path, reconstructed=True))
+    explicit = build_track_report(tmp_path, replay_track, config, as_of, price_book=reconstructed)
     default = build_track_report(tmp_path, replay_track, config, as_of)
-    assert explicit["status"] in {"available", "partial"}, explicit.get("reason")
+    assert explicit["status"] in {"available", "partial"}, (explicit.get("reason"), [(bot.get("status"), bot.get("reason")) for bot in explicit.get("bots", [])])
     assert default == explicit
 
 
@@ -1190,8 +1192,8 @@ from test_factor_risk import _fixture as _factor_fixture  # noqa: E402
 
 def test_l08_5_the_factor_fit_reports_its_basis_and_the_rank_of_the_design() -> None:
     prices, allocation, features = _factor_fixture()
-    allocation["currency"] = ["USD"] * 4 + ["EUR"] * 4
-    report = factor_risk.build_factor_risk_report(prices, allocation, features)
+    holdings = pd.DataFrame({"instrument_id": allocation["etf_id"], "weight": 1.0, "currency": ["USD"] * 4 + ["EUR"] * 4})
+    report = factor_risk.build_factor_risk_report(prices, allocation, features, holdings)
     assert report["status"] in {"available", "partial"}
     selected = report["diagnostics"]["selected_factors"]
     assert {"market", "currency:EUR", "currency:USD"} <= set(selected)
