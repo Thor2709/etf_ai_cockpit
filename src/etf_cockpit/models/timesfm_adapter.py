@@ -542,7 +542,8 @@ def _level_to_log_return(level: float | None, last_value: float) -> float | None
 
 
 def _quantile_vol_proxy(q10: float | None, q90: float | None, horizon: int) -> float | None:
-    """Normal-approximation horizon sigma in log-return units; never annualised."""
+    """Normal-equivalent scale of the q10-q90 width in log-return units (the standard deviation only for a
+    normal distribution); never annualised."""
     if q10 is None or q90 is None or horizon <= 0 or not np.isfinite([q10, q90]).all() or q90 < q10:
         return None
     sigma = (q90 / 2 - q10 / 2) / 1.2816

@@ -9,7 +9,8 @@ variance, so thresholds on it are calibrated on this scale, not on a measured si
 population standard deviation of independent model medians, and the
 data-quality term scales the aleatoric width by the larger of missing
 coverage and forecast age as a fraction of its configured maximum. The
-total combines the three orthogonal components by root-sum-square.
+total is a heuristic root-sum-square of the three terms. It is a ranking scale, not a variance
+decomposition: the data-quality term is a multiple of the aleatoric term.
 """
 
 from __future__ import annotations
@@ -109,6 +110,8 @@ def decompose_forecast_uncertainty(
         "data_quality_uncertainty": data_quality,
         "total_uncertainty": total,
         "combination_rule": "root_sum_square",
+        "aleatoric_basis": "normal_equivalent_scale_q10_q90",
+        "total_basis": "heuristic_scale_not_variance",
         "model_disagreement": disagreement,
         "disagreement_threshold": float(threshold),
         "disagreement_flagged": flagged,
