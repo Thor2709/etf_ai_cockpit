@@ -45,3 +45,27 @@ def test_r01_3_a_retraction_recorded_later_does_not_hide_the_value_earlier(tmp_p
     _ledger(tmp_path, (_available(1.5), FIRST), ({"status": "unavailable", "reason": "x"}, WITHDRAWN))
     value, _detail, reason = sec.sue_revenue_feature(tmp_path, "AAA", datetime(2024, 7, 1, tzinfo=UTC))
     assert value == 1.5 and reason is None  # R01-3: point in time, the retraction is not yet known
+
+
+def test_r02_a_negative_nci_gives_the_nci_reason_for_parent_income() -> None:
+    """T-R02 (B-02 review F2): a loss share (negative NCI) blocks parent income and the reason names it."""
+    from copy import deepcopy
+
+    from etf_cockpit.analysis import stock_metrics as sm
+    from etf_cockpit.analysis.stock_evidence import MarketInputs, build_stock_evidence
+    from etf_cockpit.data import stock_fundamentals as store
+    from etf_cockpit.data import stock_sources as sources
+    from tests.test_fund_p0_semantics import CONFIG, DECISION, _nci_payload
+
+    config = deepcopy(CONFIG)
+    config["sec_edgar_concepts"]["net_income_parent"] = ["ProfitLoss"]  # consolidated income only: no parent income reported
+    payload = _nci_payload()
+    gaap = payload["facts"]["us-gaap"]
+    gaap["ProfitLoss"] = gaap["NetIncomeLoss"]
+    gaap["MinorityInterest"]["units"]["USD"][0]["val"] = -20.0
+    gaap["Assets"]["units"]["USD"][0]["val"] = 160.0  # the residual follows the minority interest
+    row = next(r for r in sources.parse_edgar_companyfacts(payload, config, source_ref="test") if r["period_type"] == "FY")
+    periods = store.periods_for("T", pd.DataFrame([{**row, "instrument_id": "T"}]), ["sec_edgar"])
+    evidence = build_stock_evidence("T", periods, DECISION, MarketInputs(), None, CONFIG)
+    assert evidence.metrics["net_income"].status == sm.UNAVAILABLE
+    assert "non-controlling interests" in str(evidence.metrics["net_income"].reason)  # R02
