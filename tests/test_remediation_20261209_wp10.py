@@ -318,6 +318,7 @@ def test_F03_5_cvar_guard_of_five_tail_observations_is_unchanged() -> None:
 # ----- T-E12: stability needs at least half of the resamples (rounded up); circular block draw ---------------
 
 def _stability_with_successes(monkeypatch: pytest.MonkeyPatch, successes: int, repetitions: int) -> dict[str, object]:
+    monkeypatch.undo()  # the helper runs several times in one test: wrap the real solve each time
     real = PortfolioOptimiser.solve
     calls = {"count": 0}
 
