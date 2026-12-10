@@ -880,12 +880,17 @@ def adjusted_log_return_target(
     calendar: str = "instrument_sessions",
     benchmark_id: str | None = None,
 ) -> ForecastTarget:
-    """Registered horizon target: adjusted-close log return, dividends in the adjusted price, FX once."""
+    """Registered horizon target: adjusted-close log return, dividends in the adjusted price, FX once.
+
+    The id names every field this factory can vary (currency, calendar, benchmark); only the default
+    specification is in ``TARGET_REGISTRY``."""
 
     if isinstance(horizon_days, bool) or not isinstance(horizon_days, int) or horizon_days <= 0:
         raise ValueError("horizon_days must be a positive integer")
+    base = f"adj_close_log_return_{horizon_days}d"
+    default = currency == "listing" and calendar == "instrument_sessions" and benchmark_id is None
     return ForecastTarget(
-        target_id=f"adj_close_log_return_{horizon_days}d",
+        target_id=base if default else f"{base}[{currency}|{calendar}|{benchmark_id or 'none'}]",
         return_space=LOG_RETURN_SPACE,
         horizon_days=horizon_days,
         calendar=calendar,
