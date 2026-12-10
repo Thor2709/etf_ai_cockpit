@@ -412,6 +412,8 @@ def toto_quantiles_to_log_return_results(
     target = values[:, 0, 0, :]
     if not np.isfinite(target).all():
         raise ValueError("Toto returned nonfinite target quantiles; no return can be reported.")
+    if np.any(np.diff(target, axis=0) < 0.0):  # equal neighbouring deciles are valid
+        raise ValueError("Toto returned decreasing target quantiles; no return can be reported.")
     coverage = history_coverage_ratio(observed_returns)
     results: list[ForecastResult] = []
     for horizon in horizons:
@@ -461,7 +463,7 @@ def toto_quantiles_to_log_return_results(
                 forecast_date=forecast_date,
                 horizon_days=horizon,
                 expected_return=q50,
-                expected_excess_return=q50,
+                expected_excess_return=None,  # no benchmark in this model
                 q10_return=q10,
                 q50_return=q50,
                 q90_return=q90,
