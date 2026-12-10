@@ -290,17 +290,19 @@ def test_rank_ic_interval_uses_only_non_overlapping_decisions_of_overlapping_ret
 
 def test_validation_is_underpowered_when_only_the_decision_count_is_short(monkeypatch) -> None:
     monkeypatch.setattr(rv, "_factor_attribution", lambda *args: {"status": "available", "factors": []})
+    # T-E08 (IT-016): the MDE needs at least 9 values, so the holdout has 10 decisions (was 2) and the
+    # 1-session holding period keeps every decision (stride 1).
     replay = RankReplayReport(
-        rows=_ic_rows(10), status="complete", insufficient_decision_times=(), config_hashes={}, config_versions={},
+        rows=_ic_rows(30), status="complete", insufficient_decision_times=(), config_hashes={}, config_versions={},
         pit_availability={"complete": True, "coverage_fraction": 1.0},
     )
-    base = load_rank_validation_policy()
-    holdout = ["2024-01-09T23:59:59Z", "2024-01-10T23:59:59Z"]
+    base = replace(load_rank_validation_policy(), holding_period_sessions=1)
+    holdout = [f"2024-01-{day}T23:59:59Z" for day in range(21, 31)]
     short = evaluate_rank_validation(replay, holdout_decision_times=holdout, prices=pd.DataFrame(),
-                                     policy=replace(base, minimum_decision_dates=3, minimum_universe_support=2,
+                                     policy=replace(base, minimum_decision_dates=12, minimum_universe_support=2,
                                                        top_n=1, bottom_n=1, minimum_group_support=1))
     enough = evaluate_rank_validation(replay, holdout_decision_times=holdout, prices=pd.DataFrame(),
-                                      policy=replace(base, minimum_decision_dates=2, minimum_universe_support=2,
+                                      policy=replace(base, minimum_decision_dates=10, minimum_universe_support=2,
                                                         top_n=1, bottom_n=1, minimum_group_support=1))
     assert enough.status == "available"
     assert short.status == "underpowered"
