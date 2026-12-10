@@ -542,7 +542,8 @@ def parse_edgar_companyfacts(payload: Mapping[str, Any], config: Mapping[str, An
     # Exclude late comparative-only facts: retaining them would postpone every
     # original value on a row because the storage contract has one known_at.
     max_lag = int((config.get("sec_edgar_rules", {}) or {}).get("max_original_filing_lag_days", 120))
-    filing_ends: dict[tuple[str, str], str] = {}
+    duration_ends: dict[tuple[str, str], str] = {}
+    instant_ends: dict[tuple[str, str], str] = {}
     # A filing's end comes from the existing concepts only, so a line-item or lease-inclusive debt tag never moves it.
     for concept_name in {name for key, names in concepts.items() if key not in LINE_ITEM_FIELDS for name in names} - _LEASE_DEBT_TAGS:
         for unit, facts in (gaap.get(concept_name, {}).get("units", {}) or {}).items():
@@ -552,7 +553,10 @@ def parse_edgar_companyfacts(payload: Mapping[str, Any], config: Mapping[str, An
                 end, filed = _valid_filed(fact.get("end")), _valid_filed(fact.get("filed"))
                 if end and filed and end <= filed:
                     key = (filed, str(fact.get("accn") or ""))
-                    filing_ends[key] = max(end, filing_ends.get(key, end))
+                    ends = duration_ends if fact.get("start") else instant_ends
+                    ends[key] = max(end, ends.get(key, end))
+    # The filing end comes from the duration facts; an instant fact dated after the year end (a subsequent event) cannot move it.
+    filing_ends = {**instant_ends, **duration_ends}
 
     def original(end: str, filed: str, fact: Mapping[str, Any]) -> bool:
         if preselected_vintage:
@@ -857,7 +861,7 @@ def parse_edgar_companyfacts(payload: Mapping[str, Any], config: Mapping[str, An
                     entry["preferred_equity"], entry["preferred_equity_currency"] = 0.0, equity_unit
                     statuses[(end, ptype)]["preferred_equity"] = "derived"
         minority_item = pick(minority, "minority_interest")
-        if minority_item is not None and minority_item[0] > 0:
+        if minority_item is not None and minority_item[0] != 0:
             if "net_income_parent" in entry and entry.get("_income_concepts") == {"NetIncomeLoss"}:
                 # us-gaap NetIncomeLoss is "attributable to the parent" by definition (ProfitLoss is the consolidated
                 # total). The explicit state tells the store the scope is verified; a derived quarter keeps "derived".
@@ -1120,6 +1124,8 @@ def parse_esef_statement_facts(facts: pd.DataFrame, config: Mapping[str, Any], *
     latest ``known_at`` among its values. Only consolidated, undimensioned ifrs-full facts qualify (plus the
     equity-axis member fallbacks named in ``esef_concepts``). A fact without a valid ``known_at`` or a numeric
     value is dropped; a field nobody tagged is simply absent (never zero), a disagreement is ``conflicted``.
+    The share count pools every filing of one period end, so a later filing can withhold a count that was available
+    before (fail closed; the alternative mixes two share bases).
     """
 
     concepts: dict[str, list[str]] = {name: list(items or []) for name, items in (config.get("esef_concepts", {}) or {}).items()}
