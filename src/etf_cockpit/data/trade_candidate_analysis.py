@@ -663,12 +663,16 @@ def _fundamental_row(instrument_id: str, yahoo_symbol: str, info: dict[str, obje
     forward_to_trailing = (
         trailing_pe / forward_pe if trailing_pe is not None and forward_pe is not None and trailing_pe > 0 and forward_pe > 0 else None
     )
-    value_score = _value_score_10(trailing_pe=trailing_pe, forward_pe=forward_pe, price_to_book=price_to_book, fcf_yield=fcf_yield)
+    value_score = _value_score_10(
+        trailing_pe=trailing_pe, forward_pe=forward_pe, price_to_book=price_to_book, fcf_yield=fcf_yield,
+        profit_margin=profit_margin,
+    )
     quality_score = _quality_score_10(
         roe=roe,
         operating_margin=operating_margin,
         profit_margin=profit_margin,
         debt_to_equity=debt_to_equity,
+        price_to_book=price_to_book,
     )
     required_fields = {
         "trailing_pe": trailing_pe,
@@ -734,14 +738,18 @@ def _value_score_10(
     forward_pe: float | None,
     price_to_book: float | None,
     fcf_yield: float | None,
+    profit_margin: float | None = None,
 ) -> float | None:
+    # An adverse known fact scores 0.0; a missing value stays missing.
     scores: list[float] = []
-    if trailing_pe is not None and trailing_pe > 0:
-        scores.append(_lower_is_better_score(trailing_pe, good=12.0, bad=45.0))
-    if forward_pe is not None and forward_pe > 0:
-        scores.append(_lower_is_better_score(forward_pe, good=10.0, bad=40.0))
-    if price_to_book is not None and price_to_book > 0:
-        scores.append(_lower_is_better_score(price_to_book, good=1.5, bad=10.0))
+    if trailing_pe is not None:
+        scores.append(_lower_is_better_score(trailing_pe, good=12.0, bad=45.0) if trailing_pe > 0 else 0.0)
+    elif profit_margin is not None and profit_margin < 0:
+        scores.append(0.0)  # known loss; Yahoo gives no P/E for it
+    if forward_pe is not None:
+        scores.append(_lower_is_better_score(forward_pe, good=10.0, bad=40.0) if forward_pe > 0 else 0.0)
+    if price_to_book is not None:
+        scores.append(_lower_is_better_score(price_to_book, good=1.5, bad=10.0) if price_to_book > 0 else 0.0)
     if fcf_yield is not None:
         scores.append(_higher_is_better_score(fcf_yield, good=0.08, bad=-0.02))
     return _mean_score(scores)
@@ -753,17 +761,25 @@ def _quality_score_10(
     operating_margin: float | None,
     profit_margin: float | None,
     debt_to_equity: float | None,
+    price_to_book: float | None = None,
 ) -> float | None:
     scores: list[float] = []
+    loss = profit_margin is not None and profit_margin < 0
+    negative_equity = (price_to_book is not None and price_to_book <= 0) or (debt_to_equity is not None and debt_to_equity < 0)
     if roe is not None:
-        scores.append(_higher_is_better_score(roe, good=0.18, bad=-0.05))
+        if roe > 0 and (loss or negative_equity):
+            scores.append(0.0)  # positive ratio of two negative legs, or of a profit on negative equity
+        elif roe > 0 and profit_margin is None and price_to_book is None:
+            pass  # the sign of the legs cannot be verified: not scored
+        else:
+            scores.append(_higher_is_better_score(roe, good=0.18, bad=-0.05))
     if operating_margin is not None:
         scores.append(_higher_is_better_score(operating_margin, good=0.20, bad=0.0))
     if profit_margin is not None:
         scores.append(_higher_is_better_score(profit_margin, good=0.12, bad=-0.05))
-    if debt_to_equity is not None and debt_to_equity >= 0:
+    if debt_to_equity is not None:
         # Yahoo reports this as a percentage for many equities.
-        scores.append(_lower_is_better_score(debt_to_equity, good=40.0, bad=250.0))
+        scores.append(_lower_is_better_score(debt_to_equity, good=40.0, bad=250.0) if debt_to_equity >= 0 else 0.0)
     return _mean_score(scores)
 
 
