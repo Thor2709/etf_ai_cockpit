@@ -438,7 +438,7 @@ class _RunPrices:
         return cls(prices, membership, dates, pd.to_datetime(dates).to_numpy(dtype="datetime64[D]"), codes, pd.Index(ids))
 
 
-def _write_run_frame(path: Path, run: _RunPrices) -> None:
+def _write_run_frame(path: Path, run: _RunPrices) -> str:
     """One Arrow IPC file of ``run``. Text columns go as codes + a dictionary; any column whose values or
     missing markers Arrow would not return exactly (e.g. NaN in a text column, ``None`` in a bool column) goes pickled."""
 
@@ -465,22 +465,24 @@ def _write_run_frame(path: Path, run: _RunPrices) -> None:
         pickled[name], kinds[name] = values, "pickle"
     arrays["__days"] = pa.array(run.days.view("int64"))
     arrays["__codes"] = pa.array(np.asarray(run.codes, dtype="int64"))
-    metadata = {
-        "columns": json.dumps(kinds), "ids": json.dumps([str(value) for value in run.ids]),
-        "pickled": pickle.dumps(pickled, protocol=pickle.HIGHEST_PROTOCOL),
-    }
+    payload = pickle.dumps(pickled, protocol=pickle.HIGHEST_PROTOCOL)
+    metadata = {"columns": json.dumps(kinds), "ids": json.dumps([str(value) for value in run.ids]), "pickled": payload}
     table = pa.Table.from_arrays(list(arrays.values()), names=list(arrays), metadata=metadata)
     with pa.OSFile(str(path), "wb") as sink, pa.ipc.new_file(sink, table.schema) as writer:
         writer.write_table(table)
+    return hashlib.sha256(payload).hexdigest()  # the parent hands it to the workers: a file replaced after this write is refused
 
 
-def _read_run_frame(path: Path, membership: ListingHistory) -> _RunPrices:
+def _read_run_frame(path: Path, membership: ListingHistory, expected_digest: str) -> _RunPrices:
     """The run frame of ``path``, memory-mapped (numeric columns without a copy)."""
 
     table = pa.ipc.open_file(pa.memory_map(str(path))).read_all()
     metadata = table.schema.metadata
     kinds = json.loads(metadata[b"columns"])
-    pickled = pickle.loads(metadata[b"pickled"])
+    payload = metadata[b"pickled"]
+    if hashlib.sha256(payload).hexdigest() != expected_digest:
+        raise ValueError("run frame metadata changed after it was written")
+    pickled = pickle.loads(payload)
     ids = pd.Index(json.loads(metadata[b"ids"]), dtype=object)
 
     def numpy(name: str) -> np.ndarray:
@@ -510,9 +512,9 @@ def _read_run_frame(path: Path, membership: ListingHistory) -> _RunPrices:
 _WORKER_STATE: dict[str, Any] = {}
 
 
-def _worker_init(config: AppConfig, frame_file: Path, fx_rates: pd.DataFrame | None, registry_signature: str, excluded: Mapping[str, str] | None, membership: ListingHistory, reference_order_value_eur: float | None = None, known_by: datetime | None = None) -> None:
+def _worker_init(config: AppConfig, frame_file: Path, fx_rates: pd.DataFrame | None, registry_signature: str, excluded: Mapping[str, str] | None, membership: ListingHistory, reference_order_value_eur: float | None = None, known_by: datetime | None = None, frame_digest: str = "") -> None:  # "" never matches a digest: refused
     os.environ["CUDA_VISIBLE_DEVICES"] = "-1"  # an empty value deletes the variable on Windows: the GPU stays visible
-    _WORKER_STATE.update(config=config, frame_file=frame_file, fx=fx_rates, registry=registry_signature, excluded=excluded, membership=membership, reference=reference_order_value_eur, known_by=known_by)
+    _WORKER_STATE.update(config=config, frame_file=frame_file, frame_digest=frame_digest, fx=fx_rates, registry=registry_signature, excluded=excluded, membership=membership, reference=reference_order_value_eur, known_by=known_by)
 
 
 def _score_one(config: AppConfig, prices: pd.DataFrame, session: date, fx_rates: pd.DataFrame | None, registry_signature: str, excluded: Mapping[str, str] | None, membership: ListingHistory, completed_at: datetime | None = None, reference_order_value_eur: float | None = None, run_prices: _RunPrices | None = None):
@@ -530,7 +532,7 @@ def _score_one(config: AppConfig, prices: pd.DataFrame, session: date, fx_rates:
 def _worker_score(session: date):
     state = _WORKER_STATE
     if "run_prices" not in state:  # once per worker: map the run frame and open the run FX memo for all its sessions
-        run_prices = _read_run_frame(state["frame_file"], state["membership"])
+        run_prices = _read_run_frame(state["frame_file"], state["membership"], state["frame_digest"])
         scopes = ExitStack()
         scopes.enter_context(fx_cross_rate_memo())
         scopes.enter_context(fx_run_memo(state["fx"], known_by=state["known_by"]))
@@ -563,13 +565,13 @@ def _score_sessions(config, frame, todo, fx, registry_signature, excluded, worke
     os.close(handle)
     frame_file = Path(name)
     try:
-        _write_run_frame(frame_file, run_prices)
+        frame_digest = _write_run_frame(frame_file, run_prices)
         try:
             pool = ProcessPoolExecutor(
                 max_workers=min(workers, len(todo)),
                 mp_context=multiprocessing.get_context("spawn"),
                 initializer=_worker_init,
-                initargs=(config, frame_file, fx, registry_signature, excluded, run_prices.membership, reference_order_value_eur, _session_close(max(session for _index, session in todo))),
+                initargs=(config, frame_file, fx, registry_signature, excluded, run_prices.membership, reference_order_value_eur, _session_close(max(session for _index, session in todo)), frame_digest),
             )
         except PermissionError:
             # Some Windows sandboxes deny multiprocessing's named pipes. No tasks

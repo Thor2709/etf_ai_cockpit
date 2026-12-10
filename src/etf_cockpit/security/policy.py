@@ -147,10 +147,8 @@ def read_bounded_file(path: Path, *, max_bytes: int, root: Path | None = None) -
     if max_bytes <= 0:
         raise SecurityPolicyError("max_bytes must be positive")
     try:
-        size = resolved.stat().st_size
-        if size > max_bytes:
-            raise SecurityPolicyError(f"file exceeds the {max_bytes}-byte safety limit")
-        payload = resolved.read_bytes()
+        with resolved.open("rb") as handle:
+            payload = handle.read(max_bytes + 1)  # one handle, one bounded read: a growing file is never read whole
     except OSError as exc:
         raise SecurityPolicyError(f"file could not be read safely: {exc}") from exc
     if len(payload) > max_bytes:

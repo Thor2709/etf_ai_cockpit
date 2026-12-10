@@ -29,6 +29,7 @@ from etf_cockpit.data.manual_notes import MANUAL_NEWS_CLEAN_PATH, load_manual_ne
 from etf_cockpit.data.fundamentals import FUNDAMENTAL_CLEAN_PATH, FUNDAMENTAL_RAW_DIR, load_fundamental_evidence
 from etf_cockpit.data.news_context import NEWS_RAW_DIR, build_news_macro_contradictions, load_news_items
 from etf_cockpit.data.reference_data import reference_data_inventory
+from etf_cockpit.data.export_tables import sanitize_csv_frame
 from etf_cockpit.data.score_history import project_classification_score_frame
 from etf_cockpit.data.trust_artifacts import (
     BENCHMARK_ATTRIBUTION_PATH,
@@ -399,7 +400,7 @@ def _stage_review_pack(
     publish(lambda: (export_dir / "00_prompt.md").write_text(CHATGPT_REVIEW_PROMPT, encoding="utf-8"))
     publish(lambda: (export_dir / "01_portfolio_summary.json").write_text(json.dumps(portfolio_summary, indent=2, default=str), encoding="utf-8"))
     signal_table = pd.DataFrame(_signal_rows(signals, config), columns=SIGNAL_TABLE_COLUMNS)
-    publish(lambda: signal_table.to_csv(export_dir / "02_signal_table.csv", index=False))
+    publish(lambda: sanitize_csv_frame(signal_table).to_csv(export_dir / "02_signal_table.csv", index=False))
     latest_features = _features_known_by(features, as_of_date).sort_values("date").groupby("etf_id").tail(1)
     metric_columns = [
         "etf_id",
@@ -417,10 +418,10 @@ def _stage_review_pack(
         "relative_strength_60d",
         "liquidity_score",
     ]
-    publish(lambda: latest_features[[col for col in metric_columns if col in latest_features.columns]].to_csv(
+    publish(lambda: sanitize_csv_frame(latest_features[[col for col in metric_columns if col in latest_features.columns]]).to_csv(
         export_dir / "03_etf_detail_metrics.csv", index=False
     ))
-    publish(lambda: pd.DataFrame(
+    publish(lambda: sanitize_csv_frame(pd.DataFrame(
         [
             {
                 "model_name": model,
@@ -440,7 +441,7 @@ def _stage_review_pack(
             for signal in signals
             for model, version in signal.model_versions_used.items()
         ]
-    ).to_csv(export_dir / "04_model_forecasts.csv", index=False))
+    )).to_csv(export_dir / "04_model_forecasts.csv", index=False))
     if "strategy_name" in backtest.results.columns:
         main_strategy = backtest.results[backtest.results["strategy_name"] == "signal_strategy"].to_dict(orient="records")
         benchmark_rows = backtest.results[backtest.results["strategy_name"] != "signal_strategy"].to_dict(orient="records")
@@ -536,7 +537,7 @@ def _stage_review_pack(
         )
         if column in signal_table.columns
     ]
-    publish(lambda: signal_table[edge_columns].to_csv(edge_cost_path, index=False))
+    publish(lambda: sanitize_csv_frame(signal_table[edge_columns]).to_csv(edge_cost_path, index=False))
     _include_file(edge_cost_path, "edge_cost.csv", evidence_manifest)
     vintage_manifest_path = export_dir / "evidence_export" / "bitemporal_vintage_manifest.json"
     publish(lambda: _write_bitemporal_manifest(vintage_manifest_path))
@@ -561,7 +562,7 @@ def _stage_review_pack(
         "",
         "## Signal Table",
         "```csv",
-        signal_table.to_csv(index=False),
+        sanitize_csv_frame(signal_table).to_csv(index=False),
         "```",
         "",
         "## Recent Manual Thesis/News Notes",
@@ -809,7 +810,7 @@ def _export_derived_evidence(export_dir: Path) -> dict[str, object]:
     if scoreboard_path.exists():
         try:
             scoreboard = load_simple_scoreboard(scoreboard_path, root=ROOT)
-            scoreboard.to_csv(export_dir / "14_scoreboard.csv", index=False)
+            sanitize_csv_frame(scoreboard).to_csv(export_dir / "14_scoreboard.csv", index=False)
             scoreboard.to_json(export_dir / "14_scoreboard.json", orient="records", indent=2)
             evidence_dir = export_dir / "instrument_evidence"
             evidence_dir.mkdir(parents=True, exist_ok=True)
@@ -1121,7 +1122,7 @@ def _copy_evidence_file(source_path: Path, evidence_root: Path, manifest: dict[s
             if source_path.resolve() == SCORE_HISTORY_PATH.resolve():
                 try:
                     frame = _project_score_history_export(pd.read_csv(csv_mirror))
-                    frame.to_csv(target, index=False)
+                    sanitize_csv_frame(frame).to_csv(target, index=False)
                 except Exception as exc:
                     marker = evidence_root / f"{source_path.stem}_export_failed.txt"
                     _write_unavailable_marker(
@@ -1146,7 +1147,7 @@ def _copy_evidence_file(source_path: Path, evidence_root: Path, manifest: dict[s
                 frame = _project_score_history_export(frame)
             csv_target = evidence_root / f"{source_path.stem}.csv"
             json_target = evidence_root / f"{source_path.stem}.json"
-            frame.to_csv(csv_target, index=False)
+            sanitize_csv_frame(frame).to_csv(csv_target, index=False)
             frame.to_json(json_target, orient="records", indent=2)
             _include_file(csv_target, csv_target.name, manifest)
             _include_file(json_target, json_target.name, manifest)
@@ -1159,7 +1160,7 @@ def _copy_evidence_file(source_path: Path, evidence_root: Path, manifest: dict[s
                 if source_path.resolve() == SCORE_HISTORY_PATH.resolve():
                     try:
                         frame = _project_score_history_export(pd.read_csv(csv_mirror))
-                        frame.to_csv(target, index=False)
+                        sanitize_csv_frame(frame).to_csv(target, index=False)
                     except Exception as csv_exc:
                         marker = evidence_root / f"{source_path.stem}_export_failed.txt"
                         _write_unavailable_marker(
