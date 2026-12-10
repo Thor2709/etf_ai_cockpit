@@ -289,7 +289,7 @@ def test_k08_2_net_quantile_is_not_below_minus_one() -> None:
     assert result.q10_return == pytest.approx(-0.995)
     assert result.net_q10_return == -1.0
     assert result.net_expected_return == pytest.approx(-0.01)  # a quantile above the floor is unchanged
-    assert result.net_q90_return == pytest.approx(0.01005 - 0.01, abs=1e-9)
+    assert result.net_q90_return == pytest.approx(math.expm1(0.01) - 0.01)
 
 
 def test_k08_3_replay_charges_one_round_trip_per_record() -> None:
