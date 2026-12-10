@@ -7,6 +7,7 @@ from the code under test. Task ids: T-E01a (E01-*, E07-2), T-E03a (E03-*), T-E04
 from __future__ import annotations
 
 import math
+from datetime import date
 
 import numpy as np
 import pytest
@@ -383,3 +384,291 @@ def test_a_trial_identical_to_the_baseline_gets_p_one_not_an_unavailable_family(
     report = _registered(tmp_path, scores, _spec(periods_per_year=12))
     assert report.false_discovery_rate is not None
     assert report.uncertainty["false_discovery_q_values"]["same"] == 1.0
+
+
+# ----- T-L04a: the final test is read only after the development checks pass -----------------------
+
+def _gate_run(root, *, run_id="gate"):
+    import hashlib
+    from etf_cockpit.features.training_centre import LocalTrainingRegistry
+
+    registry = LocalTrainingRegistry(root)
+    experiment = registry.create_experiment("wp08-l04", experiment_id="experiment-wp08-l04")
+    digest = lambda value: hashlib.sha256(value.encode()).hexdigest()  # noqa: E731
+    registry.create_run(str(experiment["experiment_id"]), run_id=run_id, dataset_hash=digest("data"),
+                        feature_hash=digest("f"), code_hash=digest("c"), environment_hash=digest("e"))
+    return registry
+
+
+def _gate_options(**changes: object) -> dict[str, object]:
+    from datetime import date, timedelta
+
+    options: dict[str, object] = {
+        "spec": _spec(), "date_labels": [date(2025, 1, 1) + timedelta(days=i) for i in range(80)],
+        "frozen_candidate_id": "a", "predeclared_comparator_ids": ("baseline",), "holdout_id": "h1",
+    }
+    options.update(changes)
+    return options
+
+
+def test_l04_1_the_registry_reads_the_final_test_only_when_the_gate_accepts(tmp_path) -> None:
+    registry = _gate_run(tmp_path)
+    scores = {"baseline": np.full(80, 0.01), "a": np.full(80, 0.02)}
+    refused = registry.evaluate_validation_trials("gate", scores, holdout_gate=lambda report: False, **_gate_options())
+    assert registry.list_validation_holdout_uses() == ()
+    assert refused.holdout_status == "unavailable" and "development_gate_not_passed" in refused.warnings
+    assert refused.final_test_score is None and all(row.final_test_score is None for row in refused.trials)
+    accepted = registry.evaluate_validation_trials("gate", scores, holdout_gate=lambda report: True, **_gate_options())
+    uses = registry.list_validation_holdout_uses()
+    assert len(uses) == 1 and uses[0]["reused"] is False
+    assert accepted.holdout_status == "scored" and accepted.final_test_score == pytest.approx(0.02)
+
+
+def test_l04_2_the_gate_receives_a_report_without_final_test_values(tmp_path) -> None:
+    registry = _gate_run(tmp_path)
+    final = np.zeros(80)
+    final[-10:] = 1e6
+    scores = {"baseline": np.full(80, 0.01), "a": np.full(80, 0.02) + final}
+    seen = []
+
+    def gate(report) -> bool:
+        seen.append(report)
+        return False
+
+    registry.evaluate_validation_trials("gate", scores, holdout_gate=gate, **_gate_options())
+    assert len(seen) == 1
+    assert seen[0].final_test_score is None and all(row.final_test_score is None for row in seen[0].trials)
+    assert seen[0].holdout_status != "scored"
+
+
+# ----- tuner helpers (L04-3 to L04-6) --------------------------------------------------------------
+
+def _tuner_setup(horizon: int = 1):
+    from dataclasses import replace
+
+    from etf_cockpit.validation.tuning_registry import DEFAULT_REGISTRY_PATH, load_tuning_registry
+    from tests.test_tuner_null_gate import _dates
+
+    registry = load_tuning_registry(DEFAULT_REGISTRY_PATH)
+    defaults = replace(registry.defaults, split=replace(registry.defaults.split, horizon=horizon))
+    return registry, defaults, _dates(480)
+
+
+_PLANTED_SHAPE = {"level": 6.0, "scale": 4.0}
+
+
+def _planted_target(registry) -> dict[str, float]:
+    return dict(registry.current_values()) | {"score.etf.headline.risk": 0.4583, "score.etf.headline.liquidity_cost": 0.2417}
+
+
+def _tuner_run(root, name, registry, defaults, dates, *, target=None, provenance="synthetic", cutoffs=None, **shape):
+    from etf_cockpit.validation.optimisation import run_walk_forward_tuning
+    from tests.test_tuner_null_gate import _objective
+
+    evaluate = _objective(0, len(dates), registry, target, **shape)
+    return run_walk_forward_tuning(root, name, registry, evaluate, dates, data_provenance=provenance,
+                                   defaults=defaults, model_cutoffs=cutoffs)
+
+
+def test_l04_3_the_tuner_seals_the_final_test_until_the_development_checks_pass(tmp_path) -> None:
+    from etf_cockpit.features.training_centre import LocalTrainingRegistry
+
+    registry, defaults, dates = _tuner_setup()
+    noise = _tuner_run(tmp_path, "noise-0", registry, defaults, dates)
+    assert noise.out_of_sample is not None and noise.out_of_sample["selected_trial_id"] != "baseline"
+    assert noise.decision == "keep_current" and noise.reasons == ("development_checks_not_passed",)
+    assert noise.out_of_sample["final_test"] == "sealed_development_checks_not_passed"
+    assert LocalTrainingRegistry(tmp_path).list_validation_holdout_uses() == ()
+    planted = _tuner_run(tmp_path, "planted-0", registry, defaults, dates, target=_planted_target(registry), **_PLANTED_SHAPE)
+    assert planted.decision == "propose_change"
+    assert planted.out_of_sample["holdout_status"] == "scored"
+    uses = LocalTrainingRegistry(tmp_path).list_validation_holdout_uses()
+    assert len(uses) == 1 and uses[0]["reused"] is False
+
+
+# ----- T-L04b: actionable flag, unit and guard labels, refinement in value order -------------------
+
+def test_l04_4_actionable_needs_promotion_grade_evidence(tmp_path) -> None:
+    from etf_cockpit.validation.optimisation import render_tuning_report
+
+    registry, defaults, dates = _tuner_setup()
+    target = _planted_target(registry)
+    synthetic = _tuner_run(tmp_path / "s", "planted", registry, defaults, dates, target=target, **_PLANTED_SHAPE)
+    assert synthetic.decision == "propose_change"
+    assert synthetic.to_dict()["actionable"] is False
+    assert "- Actionable: no" in render_tuning_report(synthetic)
+    cutoffs = {model: date(2000, 1, 1) for model in registry.models_in_scope()}
+    market = _tuner_run(tmp_path / "m", "planted", registry, defaults, dates, target=target, provenance="market",
+                        cutoffs=cutoffs, **_PLANTED_SHAPE)
+    assert market.decision == "propose_change" and market.evidence["promotion_evidence_eligible"] is True
+    assert market.to_dict()["actionable"] is True
+    assert "- Actionable: yes" in render_tuning_report(market)
+    noise = _tuner_run(tmp_path / "n", "noise", registry, defaults, dates)
+    assert noise.decision == "keep_current" and noise.to_dict()["actionable"] is False
+    assert "- Actionable: no" in render_tuning_report(noise)
+
+
+def test_l04_5_the_edge_and_the_penalty_are_published_in_yearly_units(tmp_path) -> None:
+    registry, defaults, dates = _tuner_setup()
+    proposal = _tuner_run(tmp_path, "planted", registry, defaults, dates, target=_planted_target(registry), **_PLANTED_SHAPE)
+    oos = proposal.out_of_sample
+    assert oos is not None and proposal.candidate is not None
+    periods_per_year = (len(dates) - 1) * 365.25 / (dates[-1] - dates[0]).days
+    horizon = defaults.split.horizon
+    mean_margin = oos["paired_inference"]["mean"]
+    distance = registry.distance_from_current(proposal.candidate)
+    assert oos["annualised_edge"] == pytest.approx(mean_margin * periods_per_year / horizon, abs=1e-12)
+    assert oos["change_penalty_per_year"] == pytest.approx(defaults.guards.change_penalty * distance * periods_per_year / horizon, abs=1e-12)
+    assert oos["annualised_edge"] + oos["change_penalty_per_year"] == pytest.approx(oos["annualised_edge_before_penalty"], abs=1e-12)
+    assert oos["annualisation_basis"] == "mean_margin_per_label_times_rows_per_year_over_horizon_rows"
+    assert 0.02 * 0.25 * 252 / 20 == pytest.approx(0.063)  # the example of the record: 6.3 % a year at distance 0.25
+
+
+def test_l04_6_the_block_win_fraction_is_labelled_descriptive(tmp_path) -> None:
+    registry, defaults, dates = _tuner_setup()
+    proposal = _tuner_run(tmp_path, "planted", registry, defaults, dates, target=_planted_target(registry), **_PLANTED_SHAPE)
+    assert proposal.out_of_sample["block_win_fraction_basis"] == "descriptive_not_a_gate"
+    assert proposal.guards["min_block_win_fraction_enforced"] is False
+    assert "win_fraction" not in proposal.out_of_sample["checks"]
+
+
+@pytest.mark.parametrize("seed", range(50))
+def test_l04_7_refinement_steps_in_value_order(seed) -> None:
+    from etf_cockpit.validation.optimisation import _refined_parameters
+    from etf_cockpit.validation.tuning_registry import TunableParameter
+
+    point = TunableParameter("k", "f.yaml", ("k",), 0.1, 0.9, 0.2, 0.5)
+    assert point.grid() == (0.5, 0.1, 0.3, 0.7, 0.9)  # current first: unchanged
+    values = {"k": (0.5, 0.1, 0.9, 0.3, 0.7)}
+
+    def best(at: float):
+        return {"t": {"trial_id": "t", "status": "completed", "score": 1.0, "parameters": {"k": at}}}
+
+    assert _refined_parameters(values, best(0.5), seed, 1)["k"] in (0.3, 0.7)
+    assert _refined_parameters(values, best(0.9), seed, 1)["k"] == 0.7
+    assert _refined_parameters(values, best(0.1), seed, 1)["k"] == 0.3
+
+
+# ----- T-E09: walk-forward splits state and pin their purge and embargo ----------------------------
+
+def _accepted_splits():
+    import itertools
+
+    from etf_cockpit.validation.protocol import build_walk_forward_splits
+
+    for n_splits, test_size, horizon, embargo, expanding, strict in itertools.product(
+        (2, 3, 5), (5, 12, 20), (1, 5, 20), (0, 2, 5), (True, False), (False, True),
+    ):
+        spec = ValidationSpec(n_splits=n_splits, test_size=test_size, horizon=horizon, embargo=embargo,
+                              final_test_size=20, expanding=expanding, train_size=None if expanding else 60)
+        try:
+            folds = build_walk_forward_splits(400, spec, strict_label_purge=strict)
+        except ValueError:
+            continue
+        yield spec, strict, folds
+
+
+def test_e09_1_no_training_label_reaches_the_validation_block() -> None:
+    seen = 0
+    for spec, strict, folds in _accepted_splits():
+        seen += 1
+        previous_end = -1
+        for fold in folds:
+            first = min(fold.validation_indices)
+            blocked = set(fold.purged_indices) | set(fold.embargoed_indices) | set(fold.validation_indices)
+            assert fold.train_indices and max(fold.train_indices) + spec.horizon <= first
+            assert not blocked.intersection(fold.train_indices)
+            assert first > previous_end  # folds are in time order
+            previous_end = max(fold.validation_indices)
+    assert seen > 100
+
+
+def test_e09_2_an_embargoed_row_trains_a_later_fold_only_with_complete_labels() -> None:
+    for spec, strict, folds in _accepted_splits():
+        for fold, later in zip(folds, folds[1:]):
+            first = min(later.validation_indices)
+            for row in set(fold.embargoed_indices).intersection(later.train_indices):
+                assert row + spec.horizon <= first
+        if strict:
+            assert max(folds[-1].validation_indices) + spec.horizon < 400 - spec.final_test_size
+
+
+# ----- T-S02a: inference protocol S-02, pure functions ---------------------------------------------
+
+def test_s02_constants() -> None:
+    from etf_cockpit.validation.inference import LEVEL, POWER, S02_VERSION
+
+    assert (S02_VERSION, LEVEL, POWER) == ("s02-inference-v1", 0.95, 0.80)
+
+
+def test_s02_1_two_benchmarks_not_supported() -> None:
+    from etf_cockpit.validation.inference import evaluate_claim
+
+    claim = evaluate_claim({"VWCE": SERIES_A, "VUSA": SERIES_B})
+    assert claim["benchmarks"]["VWCE"]["lower"] == pytest.approx(-0.003696238200, abs=1e-9)
+    assert claim["benchmarks"]["VUSA"]["lower"] == pytest.approx(0.013449702553, abs=1e-9)
+    assert claim["joint_lower"] == pytest.approx(-0.003696238200, abs=1e-9)
+    assert claim["joint_p"] == pytest.approx(0.119664485381, abs=1e-9)
+    assert claim["status"] == "not_supported"
+
+
+def test_s02_2_two_benchmarks_supported_and_annualised() -> None:
+    from etf_cockpit.validation.inference import evaluate_claim
+
+    claim = evaluate_claim({"VWCE": SERIES_B, "VUSA": SERIES_B2})
+    assert claim["joint_lower"] == pytest.approx(0.009449702553, abs=1e-9)
+    assert claim["joint_p"] == pytest.approx(0.000292995332, abs=1e-9)
+    assert claim["status"] == "supported"
+    assert claim["joint_lower"] * 252.0 / 21 == pytest.approx(0.113396430631, abs=1e-9)
+    assert claim["joint_lower"] * 252.0 / 63 == pytest.approx(0.037798810210, abs=1e-9)
+
+
+def test_s02_3_family_of_eight() -> None:
+    from etf_cockpit.validation.inference import evaluate_claim
+
+    level = 1 - 0.05 / 8
+    claim = evaluate_claim({"VWCE": SERIES_B, "VUSA": SERIES_B2}, level=level)
+    assert claim["benchmarks"]["VWCE"]["lower"] == pytest.approx(0.009677449689, abs=1e-9)
+    assert claim["benchmarks"]["VUSA"]["lower"] == pytest.approx(0.005677449689, abs=1e-9)
+    assert min(1.0, 8 * claim["joint_p"]) == pytest.approx(0.002343962660, abs=1e-9)
+    plain = evaluate_claim({"VWCE": SERIES_G, "VUSA": SERIES_G})
+    assert plain["joint_lower"] == pytest.approx(0.003181495231, abs=1e-9)
+    adjusted = evaluate_claim({"VWCE": SERIES_G, "VUSA": SERIES_G}, level=level)
+    assert adjusted["joint_lower"] == pytest.approx(-0.001856154844, abs=1e-9)
+    assert adjusted["status"] == "not_supported"
+
+
+def test_s02_4_not_evaluable_cases_fill_and_drop_nothing() -> None:
+    from etf_cockpit.validation.inference import evaluate_claim
+
+    short = evaluate_claim({"VWCE": SERIES_A[:8], "VUSA": SERIES_B})
+    assert short == {"status": "not_evaluable", "reason": "at_least_9_observations_required:VWCE"}
+    gap = evaluate_claim({"VWCE": SERIES_A, "VUSA": [*SERIES_B[:5], None, *SERIES_B[6:]]})
+    assert gap == {"status": "not_evaluable", "reason": "period_without_return:VUSA"}
+    flat = evaluate_claim({"VWCE": [0.01] * 12, "VUSA": SERIES_B})
+    assert flat["status"] == "not_evaluable" and flat["reason"].startswith("zero_variance")
+
+
+def test_s02_5_select_trial_takes_the_largest_annualised_bound() -> None:
+    from etf_cockpit.validation.inference import select_trial
+
+    claims = {name: {"status": "not_supported", "joint_lower": bound} for name, bound in (("b", 0.004), ("c", 0.010), ("a", 0.004))}
+    holding = {"a": 21, "b": 21, "c": 63}
+    assert select_trial(claims, holding) == "a"
+    claims["a"] = {"status": "not_evaluable", "reason": "period_without_return:VUSA"}
+    assert select_trial(claims, holding) == "b"
+    assert select_trial({"a": claims["a"]}, holding) is None
+    assert select_trial({}, holding) is None
+
+
+def test_s02_10_minimum_detectable_effect() -> None:
+    from etf_cockpit.validation.inference import evaluate_claim
+
+    claim = evaluate_claim({"VWCE": SERIES_A, "VUSA": SERIES_B})
+    assert claim["benchmarks"]["VWCE"]["mde"] == pytest.approx(0.017894229663, abs=1e-9)
+    assert claim["benchmarks"]["VWCE"]["mde"] * 12 == pytest.approx(0.214730755953, abs=1e-9)
+    assert claim["benchmarks"]["VUSA"]["mde"] == pytest.approx(0.008504099131, abs=1e-9)
+    assert claim["benchmarks"]["VWCE"]["mde_basis"] == "approximate_small_sample"
+    long = [*SERIES_A, *SERIES_B, 0.01, 0.02]
+    assert len(long) == 26
+    assert evaluate_claim({"VWCE": long, "VUSA": long})["benchmarks"]["VWCE"]["mde_basis"] == "formula"
