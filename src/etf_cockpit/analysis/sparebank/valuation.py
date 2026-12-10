@@ -253,7 +253,7 @@ def capital_release(book_value: float, earnings: float, release: float, earnings
 
 def buyback_accretion(book_value: float, intrinsic_value: float, count: float, quantity: float, price: float) -> dict[str, object]:
     book, value, n, q, px = map(_num, (book_value, intrinsic_value, count, quantity, price))
-    if None in (book, value, n, q, px) or n <= 0 or q <= 0 or q >= n:
+    if None in (book, value, n, q, px) or n <= 0 or q <= 0 or q >= n or px <= 0:
         raise ValueError("valid pre-buyback book, value and counts are required")
     post_book_per_ec = (book - q * px) / (n - q)
     post_value_per_ec = (value - q * px) / (n - q)
@@ -316,21 +316,33 @@ def decision_price(value: float, hurdle: float, *, years: float = 1.0, exit_cost
 
 
 def expected_irr(price: float, cash_flows: Iterable[float], *, guess: float = 0.1) -> float | None:
+    """Bisection on [-0.99, 10]; ``guess`` is kept for the signature and not used; None when no sign change is inside the bracket."""
+
     px = _num(price)
     flows = tuple(_num(item) for item in cash_flows)
     if px is None or px <= 0 or not flows or any(item is None for item in flows):
         return None
+
     def npv(rate: float) -> float:
-        return -px + sum(item / (1 + rate) ** (index + 1) for index, item in enumerate(flows))
+        # Horner's rule in x = 1 / (1 + rate): no division by a power that can underflow to zero.
+        x, total = 1.0 / (1.0 + rate), 0.0
+        for item in reversed(flows):
+            total = (total + item) * x
+        return total - px
+
     low, high = -0.99, 10.0
-    if npv(low) * npv(high) > 0:
+    at_low, at_high = npv(low), npv(high)
+    if math.isnan(at_low) or math.isnan(at_high) or at_low * at_high > 0:
         return None
     for _ in range(100):
         mid = (low + high) / 2
-        if npv(low) * npv(mid) <= 0:
+        at_mid = npv(mid)
+        if math.isnan(at_mid):
+            return None
+        if (at_mid > 0) != (at_low > 0):
             high = mid
         else:
-            low = mid
+            low, at_low = mid, at_mid
     return (low + high) / 2
 
 
@@ -511,12 +523,15 @@ def valuation(claim: ECClaimState | Mapping[str, object], *, price: float | None
             "execution_allowed": False,
         }
     reverse = None
-    if "price_to_book" in assumptions and "k" in assumptions and "g" in assumptions:
-        reverse = reverse_valuation(float(assumptions["price_to_book"]), k=float(assumptions["k"]), g=float(assumptions["g"]))
-    elif "price_to_book" in assumptions and "r" in assumptions and "g" in assumptions:
-        reverse = reverse_valuation(float(assumptions["price_to_book"]), r=float(assumptions["r"]), g=float(assumptions["g"]))
-    else:
-        reverse = {"status": "unavailable", "reason_code": "REVERSE_INPUTS_MISSING"}
+    try:
+        if "price_to_book" in assumptions and "k" in assumptions and "g" in assumptions:
+            reverse = reverse_valuation(float(assumptions["price_to_book"]), k=float(assumptions["k"]), g=float(assumptions["g"]))
+        elif "price_to_book" in assumptions and "r" in assumptions and "g" in assumptions:
+            reverse = reverse_valuation(float(assumptions["price_to_book"]), r=float(assumptions["r"]), g=float(assumptions["g"]))
+        else:
+            reverse = {"status": "unavailable", "reason_code": "REVERSE_INPUTS_MISSING"}
+    except ValueError:
+        reverse = {"status": "unavailable", "reason_code": "REVERSE_INPUTS_INVALID"}
     central, reverse_book = _book_valuation(standalone, assumptions)
     if reverse.get("status") == "unavailable" and (
         reverse_book.get("status") == "resolved"
