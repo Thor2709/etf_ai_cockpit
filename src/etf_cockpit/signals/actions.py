@@ -65,7 +65,7 @@ def preliminary_action(
             hard_band=hard_band,
             trend_200=trend_200,
         )
-    total_score = _number(total_score)
+    total_score = _number(total_score, -1.0, 1.0)
     if total_score is None:
         return "hold"
     limits = config.risks.signal_limits
