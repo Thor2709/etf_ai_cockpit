@@ -76,6 +76,8 @@ SETS = {
     "real_estate": {"sectors": ["Real Estate"], "value": {"ffo_yield": 0.5, "dividend_yield": 0.2}},
     "cyclical": {"sectors": ["Energy"], "industries": ["Copper"], "value": {"ebit_ev_yield_5y": 0.4, "fcf_yield_3y": 0.3}},
 }
+# T-C02c (IT-037): a set states its own minimum input count; 2 is the group minimum that these fixture sets were scored with.
+SETS = {name: {**spec, **{f"{group}_min_inputs": 2 for group in ("value", "quality") if group in spec}} for name, spec in SETS.items()}
 SET_CONFIG = {**CONFIG, "scoring": {**CONFIG["scoring"], "metric_sets": SETS}}
 
 
