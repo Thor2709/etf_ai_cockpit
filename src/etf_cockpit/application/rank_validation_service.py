@@ -635,6 +635,12 @@ _S02_TEXT = {  # the words of S-02 section 6; the report never says rejected, co
     "supported": "Supported.",
 }
 _S02_REFUSED = {"status": "refused", "reason": "holdout_already_used"}
+_S02_LIMITS = {  # what the inference does not cover (AUD-042.a, .c, .d; H-42, H-43)
+    "dependence_model": "ar1_on_non_overlapping_periods",
+    "not_covered": ["dependence_beyond_lag_1", "skewness_below_minus_1"],
+    "cost_basis": _S01_COST_BASIS,
+    "benchmark_return_basis": "adjusted_close_total_return",
+}
 
 
 def _s02_words(status: str, source: Mapping[str, object] | None = None, reason: str = "") -> str:
@@ -839,7 +845,7 @@ def _s02_section(
                 name: {"definition_sha256": registered[name]["definition_sha256"], "registered_at": registered[name]["registered_at"],
                        "development": claims[name]} for name in sorted(trials)
             },
-            "selected_trial": selected, "development_adjusted": None, "adjusted_p": None,
+            "selected_trial": selected, "development_adjusted": None, "adjusted_p": None, "limits": dict(_S02_LIMITS),
             "holdout": {"status": "sealed"}, "prospective": {"status": "not_started", "reason": "holdout_not_passed"},
         }
         status, source, reason = "not_evaluable", None, ""

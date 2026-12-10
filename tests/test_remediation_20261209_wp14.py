@@ -577,3 +577,41 @@ def test_s02_integration_a_default_report_registers_the_family_and_seals_every_h
         for part in variant["benchmarks"].values():
             assert all(item["status"] == "sealed" for item in part["holdout"].values())  # S-02 alone releases a holdout
 
+
+# ---------------------------------------------------------------- T-L13 (AUD-042): limits and pins
+
+def test_l13_1_the_section_states_the_limits_of_its_inference(tmp_path, reads, monkeypatch) -> None:
+    limits = _s02(tmp_path / "root", {"a": _trial("a")})["limits"]
+    assert limits == {
+        "dependence_model": "ar1_on_non_overlapping_periods",
+        "not_covered": ["dependence_beyond_lag_1", "skewness_below_minus_1"],
+        "cost_basis": "round_trip_cost_on_every_position_every_period",
+        "benchmark_return_basis": "adjusted_close_total_return",
+    }
+    world = _world(_sub(tmp_path, "world"))
+    window = _report(world, monkeypatch)["windows"][0]["sections"]
+    assert window["inference_s02"]["limits"]["cost_basis"] == window["target_strategy_s01"]["cost_basis"]
+
+
+def test_l13_2_select_trial_ranks_by_the_annualised_bound() -> None:  # pin (AUD-042.b)
+    from etf_cockpit.validation.inference import select_trial
+
+    def claim(bound):
+        return {"status": "supported" if bound > 0 else "not_supported", "joint_lower": bound}
+
+    holding = {"short": 21, "long": 63, "other": 21}
+    assert select_trial({"short": claim(-0.004), "long": claim(-0.010)}, holding) == "long"  # -4.8 % against -4.0 % a year
+    assert select_trial({"short": claim(0.004), "long": claim(0.010)}, holding) == "short"  # 0.048 against 0.040
+    for sign, winner in ((1, "other"), (-1, "short")):  # equal H: the larger bound wins, for both signs
+        assert select_trial({"short": claim(sign * 0.004), "other": claim(sign * 0.006)}, holding) == winner
+
+
+def test_l13_3_a_benchmark_return_is_the_adjusted_close_total_return() -> None:  # pin (AUD-042.d)
+    sessions = pd.bdate_range("2024-01-02", periods=6)
+    prices = pd.DataFrame({
+        "instrument_id": "BENCH", "date": sessions.date.astype(str), "known_at": [f"{day.date()}T23:59:00Z" for day in sessions],
+        "close": 100.0, "adjusted_close": [99.0, 98.0, 99.0, 100.0, 100.0, 100.0],  # a dividend lowers the early adjusted close
+    })
+    frame = rv.forward_comparator_frame(prices, "BENCH", ["2024-01-02T23:59:59Z"], 2, execution_delay_sessions=1)
+    assert frame["net_return"].tolist() == pytest.approx([100.0 / 98.0 - 1.0], abs=1e-12)
+    assert frame["net_return"].iloc[0] == pytest.approx(0.020408163265, abs=1e-11)
