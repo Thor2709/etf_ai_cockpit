@@ -1,6 +1,6 @@
 # Local-first data policy, identity and data platform
 
-Phase `phase-02-data-policy-identity` covers `ISSUE-0007, ISSUE-0022–ISSUE-0023, ISSUE-0025, ISSUE-0038, ISSUE-0048, ISSUE-0054–ISSUE-0056, ISSUE-0068, ISSUE-0080–ISSUE-0090, ISSUE-0153, ISSUE-0155, ISSUE-0170–ISSUE-0171, ISSUE-0181, ISSUE-0199–ISSUE-0202, ISSUE-0204–ISSUE-0208, ISSUE-0210, ISSUE-0212, UPDATEV2-0011, UPDATEV2-0015–UPDATEV2-0016, UPDATEV2-0018, UPDATEV2-0021, UPDATEV2-0023, UPDATEV2-0030`. The issue registry remains the canonical source for titles, priorities, state and acceptance criteria; this document records phase-specific implementation guidance.
+Phase `phase-02-data-policy-identity` covers `ISSUE-0007, ISSUE-0022–ISSUE-0023, ISSUE-0025, ISSUE-0038, ISSUE-0048, ISSUE-0054–ISSUE-0056, ISSUE-0068, ISSUE-0080–ISSUE-0090, ISSUE-0153, ISSUE-0155, ISSUE-0170–ISSUE-0171, ISSUE-0181, ISSUE-0199–ISSUE-0202, ISSUE-0204–ISSUE-0208, ISSUE-0210, ISSUE-0212, ISSUE-0219–ISSUE-0220, ISSUE-0235, UPDATEV2-0011, UPDATEV2-0015–UPDATEV2-0016, UPDATEV2-0018, UPDATEV2-0021, UPDATEV2-0023, UPDATEV2-0030`. The issue registry remains the canonical source for titles, priorities, state and acceptance criteria; this document records phase-specific implementation guidance.
 
 ## Objective
 
@@ -84,6 +84,9 @@ Follow [`DELIVERY_WORKFLOW.md`](../../DELIVERY_WORKFLOW.md) for current E/O/H/C 
 | `ISSUE-0208` | `P3` | `integrated` | `data-platform` | `ISSUE-0205` | - | - | `ISSUE-0010`, `ISSUE-0138`, `ISSUE-0147` |
 | `ISSUE-0210` | `P3` | `integrated` | `data-platform` | `ISSUE-0201` | - | - | `ISSUE-0201` |
 | `ISSUE-0212` | `P3` | `integrated` | `data-platform` | `ISSUE-0200` | - | - | `ISSUE-0200` |
+| `ISSUE-0219` | `P1` | `planned` | `data-platform` | `ISSUE-0215` | - | `ISSUE-0229` | - |
+| `ISSUE-0220` | `P1` | `planned` | `data-platform` | `ISSUE-0215` | - | `ISSUE-0229`, `ISSUE-0235`, `ISSUE-0238` | - |
+| `ISSUE-0235` | `P1` | `planned` | `data-platform` | `ISSUE-0215`, `ISSUE-0220` | - | `ISSUE-0229` | - |
 | `UPDATEV2-0011` | `P0` | `integrated` | `data-and-evidence` | - | - | `ISSUE-0082` | `ISSUE-0082`, `ISSUE-0083` |
 | `UPDATEV2-0015` | `P0` | `closed` | `data-and-evidence` | - | - | `ISSUE-0103`, `ISSUE-0104` | `ISSUE-0090`, `ISSUE-0103`, `ISSUE-0104` |
 | `UPDATEV2-0016` | `P0` | `closed` | `data-and-evidence` | - | - | `ISSUE-0105` | `ISSUE-0082`, `ISSUE-0105` |

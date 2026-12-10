@@ -1,6 +1,6 @@
 # Audit, reproducibility, documentation and governance
 
-Phase `phase-10-audit-documentation-governance` covers `ISSUE-0147–ISSUE-0151`. The issue registry remains the canonical source for titles, priorities, state and acceptance criteria; this document records phase-specific implementation guidance.
+Phase `phase-10-audit-documentation-governance` covers `ISSUE-0147–ISSUE-0151, ISSUE-0229`. The issue registry remains the canonical source for titles, priorities, state and acceptance criteria; this document records phase-specific implementation guidance.
 
 ## Objective
 
@@ -52,3 +52,4 @@ Follow [`DELIVERY_WORKFLOW.md`](../../DELIVERY_WORKFLOW.md) for current E/O/H/C 
 | `ISSUE-0149` | `P0` | `integrated` | `programme-governance` | `ISSUE-0080` | - | `ISSUE-0079`, `ISSUE-0155`, `ISSUE-0170`, `ISSUE-0171`, `ISSUE-0173`, `ISSUE-0176`, `ISSUE-0181` | `ISSUE-0079` |
 | `ISSUE-0150` | `P0/P1` | `integrated` | `model-governance` | `ISSUE-0090`, `ISSUE-0120` | - | - | - |
 | `ISSUE-0151` | `P1` | `integrated` | `quality-and-release` | `ISSUE-0078` | - | `ISSUE-0175` | - |
+| `ISSUE-0229` | `P0` | `planned` | `programme-governance` | `ISSUE-0215`, `ISSUE-0216`, `ISSUE-0217`, `ISSUE-0218`, `ISSUE-0219`, `ISSUE-0220`, `ISSUE-0221`, `ISSUE-0222`, `ISSUE-0223`, `ISSUE-0224`, `ISSUE-0225`, `ISSUE-0226`, `ISSUE-0227`, `ISSUE-0228`, `ISSUE-0230`, `ISSUE-0231`, `ISSUE-0232`, `ISSUE-0233`, `ISSUE-0234`, `ISSUE-0235`, `ISSUE-0236`, `ISSUE-0237`, `ISSUE-0238`, `ISSUE-0239`, `ISSUE-0240`, `ISSUE-0241`, `ISSUE-0242`, `ISSUE-0243`, `ISSUE-0244` | - | - | - |
