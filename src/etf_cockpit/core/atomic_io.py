@@ -4,6 +4,7 @@ from collections.abc import Callable, Iterable, Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
+import errno
 import hashlib
 from io import BytesIO
 import json
@@ -55,6 +56,7 @@ class AtomicWriteInterrupted(RuntimeError):
 
 
 _STAGE_PREFIX_DIGEST_LENGTH = 32
+GROUP_WRITE_HEADROOM_BYTES = 64 * 1024 * 1024
 _GROUP_LOCK_SCHEMA_VERSION = 1
 _GROUP_GUARD_SUFFIX = ".atomic-write-group.guard"
 _GROUP_GUARD_PROTOCOL = "sealed-v1"
@@ -1988,6 +1990,25 @@ def read_atomic_group(
     finally:
         guards.close(primary_error=sys.exc_info()[1])
 
+def _require_group_free_space(by_destination: dict[Path, AtomicWriteRequest]) -> None:
+    """Refuse a group write when a volume cannot hold the new payloads, the backups and the headroom."""
+    need: dict[int, int] = {}
+    parent_of: dict[int, Path] = {}
+    for destination, request in by_destination.items():
+        volume = os.stat(destination.parent).st_dev
+        parent_of.setdefault(volume, destination.parent)
+        old_size = destination.stat().st_size if destination.is_file() else 0
+        need[volume] = need.get(volume, 0) + len(request.payload) + old_size
+    for volume, counted in need.items():
+        required = counted + GROUP_WRITE_HEADROOM_BYTES
+        free = shutil.disk_usage(parent_of[volume]).free
+        if free < required:
+            raise OSError(
+                errno.ENOSPC,
+                f"atomic write group needs {required} bytes free on {parent_of[volume]}, found {free}",
+            )
+
+
 def atomic_write_group(
     requests: Iterable[AtomicWriteRequest],
     *,
@@ -2031,6 +2052,7 @@ def atomic_write_group(
         guards = _preflight_group_guards(lock_parents, deadline=deadline.value)
         guards.require(lock_parents)
         guards.seal()
+        _require_group_free_space(by_destination)
         transaction_root.mkdir(parents=True, exist_ok=False)
         _fsync_directory(transaction_root.parent)
         authority = _publish_authority(

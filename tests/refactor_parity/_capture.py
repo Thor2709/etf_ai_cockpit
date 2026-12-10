@@ -342,6 +342,8 @@ EXCLUDED_PERSISTED_FILES = ("data/universe/universe_store.json",)  # tracked see
 
 
 def persisted_schema_section(root: Path) -> dict[str, object]:
+    # T-L14 (X-17): any path with a ".schema_versions" part is skipped below. Those files are migration markers
+    # (run state written by core/migrations.py), not schema; test L14-1 pins this exclusion.
     data = root / "data"
     files: dict[str, object] = {}
     for path in sorted(data.rglob("*")):
