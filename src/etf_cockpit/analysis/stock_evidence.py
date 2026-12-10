@@ -475,6 +475,7 @@ class _Builder:
                 self.notes.append(self.share_count_reason + "; market capitalization is unavailable.")
                 return None, None, None
             filed = balance.values["shares_outstanding"]
+            provider = market.shares_fallback
             if market.splits_evidenced_from is not None and market.price_date is not None:
                 # the filed count is dated by its filing; the price is as traded on the price date: put both on one share basis
                 if balance.period_end < market.splits_evidenced_from:
@@ -482,10 +483,13 @@ class _Builder:
                     self.notes.append(self.share_count_reason + "; market capitalization is unavailable.")
                     return None, None, None
                 filed *= sm.split_factor(market.splits, balance.period_end, market.price_date)
+                if provider and market.shares_fallback_known_at is not None:
+                    # the provider count is dated by its snapshot: put it on the same price-date basis
+                    provider *= sm.split_factor(market.splits, market.shares_fallback_known_at.date(), market.price_date)
             tolerance = float(self.valuation.get("share_count_tolerance", 0.25))
-            if provider_ok and market.shares_fallback and not (1 / (1 + tolerance) <= filed / market.shares_fallback <= 1 + tolerance):
+            if provider_ok and provider and not (1 / (1 + tolerance) <= filed / provider <= 1 + tolerance):
                 self.share_count_reason = (
-                    f"filed shares ({filed:,.0f}) and the provider snapshot ({market.shares_fallback:,.0f}) "
+                    f"filed shares ({filed:,.0f}) and the provider snapshot ({provider:,.0f}) "
                     f"differ by more than {tolerance:.0%}; explicit share-class, ADR or split reconciliation is unavailable"
                 )
                 self.notes.append(self.share_count_reason + "; market capitalization is unavailable.")
@@ -697,8 +701,13 @@ class _Builder:
                 "as_of": None if close is None else close.period_end.isoformat(),
             },
         )
-        if cash_only and self.metrics["roic"].available:
-            self.metrics["roic"] = replace(self.metrics["roic"], reason="short-term investments are unknown; invested capital uses reported cash only")
+        reasons = []
+        if close is not None and not close.has("lease_liabilities"):
+            reasons.append("lease liabilities are not reported; invested capital excludes leases")
+        if cash_only:
+            reasons.append("short-term investments are unknown; invested capital uses reported cash only")
+        if reasons and self.metrics["roic"].available:
+            self.metrics["roic"] = replace(self.metrics["roic"], reason="; ".join(reasons))
 
     def _balance_block(self, period: Period | None) -> str | None:
         """Why a balance sheet cannot feed leverage or capital ratios: a failed accounting identity or anomaly guard.
