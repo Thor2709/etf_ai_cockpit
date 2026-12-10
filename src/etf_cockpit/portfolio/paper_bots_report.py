@@ -133,13 +133,18 @@ def build_track_report(
         if item.get("fill_id") is not None and stamp is not None:
             key = str(item["fill_id"])
             recorded_fills[key] = min(stamp, recorded_fills.get(key, stamp))
+    stored = records
     records = [item for item in records if item.get("decision_id") in decision_ids
                and (stamp := bots._parse_timestamp(item.get("occurred_at") or item.get("recorded_at"))) is not None
                and stamp <= cutoff
                and ((recorded := bots._parse_timestamp(item.get("recorded_at"))) is None or recorded <= cutoff)]
     # K15 (AUD-025.a): the size of the "last close before the delisting" assumption, one liquidation per bot and instrument.
-    sales = [item for item in records if item.get("status") == "filled" and item.get("price_basis") == "last_pre_delisting_close"]
-    base["delisting_liquidations"] = len({(item.get("bot_id"), item.get("instrument_id"), item.get("delisting_date")) for item in sales})
+    # A liquidation is its own decision (its decision_id is the closure id), so it is read from the stored records.
+    bot_ids = {item.get("bot_id") for item in decisions}
+    sales = [item for item in stored if item.get("status") == "filled" and item.get("price_basis") == "last_pre_delisting_close"
+             and item.get("bot_id") in bot_ids and (stamp := bots._parse_timestamp(item.get("occurred_at") or item.get("recorded_at"))) is not None
+             and stamp <= cutoff and ((recorded := bots._parse_timestamp(item.get("recorded_at"))) is None or recorded <= cutoff)]
+    base["delisting_liquidations"] = len({(item["bot_id"], item["instrument_id"], item.get("delisting_date")) for item in sales})
     base["delisting_liquidation_value_eur"] = float(sum(Decimal(str(item["traded_notional_eur"])) for item in sales if item.get("traded_notional_eur") is not None))
     if not decisions:
         return base
