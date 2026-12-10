@@ -42,8 +42,8 @@ def test_prepared_frame_round_trips_exactly(tmp_path) -> None:
     frame = _tricky()
     run = score_backfill._RunPrices.parse(with_as_traded_factors(frame), ListingHistory())
     path = tmp_path / "frame.arrow"
-    score_backfill._write_run_frame(path, run)
-    back = score_backfill._read_run_frame(path, run.membership)
+    digest = score_backfill._write_run_frame(path, run)
+    back = score_backfill._read_run_frame(path, run.membership, digest)
     pd.testing.assert_frame_equal(back.prices, run.prices, check_exact=True)
     for name in run.prices.columns:
         assert [type(value) for value in back.prices[name]] == [type(value) for value in run.prices[name]], name
