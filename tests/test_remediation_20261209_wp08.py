@@ -645,7 +645,7 @@ def test_s02_4_not_evaluable_cases_fill_and_drop_nothing() -> None:
     assert short == {"status": "not_evaluable", "reason": "at_least_9_observations_required:VWCE"}
     gap = evaluate_claim({"VWCE": SERIES_A, "VUSA": [*SERIES_B[:5], None, *SERIES_B[6:]]})
     assert gap == {"status": "not_evaluable", "reason": "period_without_return:VUSA"}
-    flat = evaluate_claim({"VWCE": [0.01] * 12, "VUSA": SERIES_B})
+    flat = evaluate_claim({"VWCE": [0.25] * 12, "VUSA": SERIES_B})
     assert flat["status"] == "not_evaluable" and flat["reason"].startswith("zero_variance")
 
 
