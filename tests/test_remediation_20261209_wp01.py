@@ -508,3 +508,18 @@ def test_a02_4_a_provider_cap_older_than_the_limit_is_no_cross_check() -> None:
     assert at_the_limit.market_cap_provider == pytest.approx(1000.0, rel=1e-12)
 
 
+# ----- A-06: registry text of the reverse trailing P/E ----------------------------------------------------------------------
+
+def test_a06_1_implied_growth_from_a_trailing_pe() -> None:
+    assert sm.implied_growth_from_pe(10.0, 0.6, 0.10).value == pytest.approx(0.0377358491, abs=1e-10)
+
+
+def test_a06_2_implied_growth_from_a_second_trailing_pe() -> None:
+    assert sm.implied_growth_from_pe(15.0, 0.4, 0.10).value == pytest.approx(0.0714285714, abs=1e-10)
+
+
+def test_a06_3_the_registry_states_the_formula_the_code_computes() -> None:
+    spec = FORMULA_REGISTRY["implied_growth_pe"]
+    assert spec.numerator == "cost of equity x P/E - payout" and "P/E + payout" in spec.denominator
+
+

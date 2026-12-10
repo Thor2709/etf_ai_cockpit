@@ -70,7 +70,7 @@ _SPECS: tuple[FormulaSpec, ...] = (
     _spec("dividend_yield", "Dividend yield", "dividends per share (12 months)", "price", "12 months", "ratio"),
     _spec("pe_percentile", "P/E percentile vs own history", "past month-end P/E readings at or below the current P/E", "all readings", "5y point-in-time", "percentile"),
     _spec("pe_vs_peers", "P/E vs peer median", "own P/E", "median peer P/E", "spot", "ratio", "minus 1; the instrument is excluded from the peer set"),
-    _spec("implied_growth_pe", "Implied growth (P/E)", "cost of equity - payout / P/E", "1", "spot", "ratio", "needs a configured cost of equity"),
+    _spec("implied_growth_pe", "Implied growth (P/E)", "cost of equity x P/E - payout", "P/E + payout", "spot", "ratio", "needs a configured cost of equity"),
     _spec("implied_growth_dcf", "Implied growth (2-stage DCF)", "stage-1 FCF growth that equates the DCF to market cap", "1", "spot", "ratio",
           f"needs configured cost of equity and terminal growth; FCF is {FCF_PROXY_LABEL}"),
     _spec("piotroski_f", "Piotroski F-score", "count of 9 passed tests: ROA > 0, CFO > 0, ROA up, CFO / assets > ROA, interest-bearing debt / assets down, "
