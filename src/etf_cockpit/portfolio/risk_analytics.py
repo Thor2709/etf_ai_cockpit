@@ -118,6 +118,7 @@ def return_correlation_matrix(prices: pd.DataFrame, etf_ids: list[str] | None = 
 
 
 def drawdown_contribution(allocation: pd.DataFrame, latest_features: pd.DataFrame) -> pd.DataFrame:
+    """Weight x drawdown from each instrument's own peak. The sum is not the portfolio drawdown (``attrs["basis"]``)."""
     if allocation.empty:
         return pd.DataFrame(columns=["etf_id", "current_weight", "drawdown_current", "drawdown_contribution", "risk_share"])
     metrics = latest_features[["etf_id", "drawdown_current", "drawdown_60d_max", "vol_60d_ann"]].copy()
@@ -153,7 +154,11 @@ def drawdown_contribution(allocation: pd.DataFrame, latest_features: pd.DataFram
         "risk_share",
     ]
     result = merged[columns].sort_values("risk_share", ascending=False).reset_index(drop=True)
-    result.attrs.update(status="available" if denominator > 0 else "unavailable", reason_code=None if denominator > 0 else "zero_drawdown_contribution")
+    result.attrs.update(
+        status="available" if denominator > 0 else "unavailable",
+        reason_code=None if denominator > 0 else "zero_drawdown_contribution",
+        basis="weight x drawdown from the instrument's own peak; not a split of the portfolio drawdown",
+    )
     return result
 
 
