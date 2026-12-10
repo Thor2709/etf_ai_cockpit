@@ -1240,12 +1240,14 @@ def backtests_page(page: ft.Page, state: AppState, *, _deferred: bool = False) -
     for row in source_strategy_rows:
         drawdown = row.get("max_drawdown")
         cagr = row.get("cagr")
-        if drawdown is None or cagr is None:
+        if _format_source_metric(drawdown) is None or _format_source_metric(cagr) is None:
             continue
         scatter_points.append(Bubble(_strategy_label(row.get("strategy_name", "Strategy")), float(drawdown) * 100, float(cagr) * 100, group="strategy"))
     comparison_insight = (
         f"{signal.get('strategy_name', 'Strategy')}: CAGR {format_percent(signal.get('cagr'), unavailable='—')} and maximum drawdown {format_percent(signal.get('max_drawdown'), unavailable='—')}."
-        if signal and signal.get("cagr") is not None and signal.get("max_drawdown") is not None
+        if signal
+        and _format_source_metric(signal.get("cagr")) is not None
+        and _format_source_metric(signal.get("max_drawdown")) is not None
         else "Unavailable: saved CAGR and maximum drawdown values are needed for this comparison."
     )
     comparison_chart = ck.scatter_bubble(
