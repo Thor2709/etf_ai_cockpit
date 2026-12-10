@@ -408,7 +408,7 @@ class PortfolioOptimiser:
             volatility = self.returns.std(ddof=1).replace(0.0, np.nan).fillna(np.inf)
             return _normalise_positive(1.0 / volatility, self.ids, constraints)
         if method == "minimum_variance":
-            return _project_weights(_minimum_variance(self.covariance, constraints, self.ids), constraints, self.ids, current)
+            return _project_weights(_minimum_variance(self.covariance, constraints, self.ids, current), constraints, self.ids, current)
         if method == "equal_risk_contribution":
             return _equal_risk_contribution(self.covariance, constraints, self.ids)
         if method == "hrp_like":
@@ -581,23 +581,45 @@ def _normalise_positive(values: pd.Series, ids: list[str], constraints: Optimise
     return _project_weights(values / float(values.sum()) * (1.0 - constraints.cash_weight), constraints, ids, None)
 
 
-def _minimum_variance(covariance: pd.DataFrame, constraints: OptimiserConstraints, ids: list[str]) -> pd.Series:
-    """Minimum variance under the box, invested-total and group constraints (SLSQP, KKT optimum)."""
+def _minimum_variance(covariance: pd.DataFrame, constraints: OptimiserConstraints, ids: list[str], current: pd.Series | None = None) -> pd.Series:
+    """Minimum variance under the box, invested-total, group and turnover constraints (SLSQP, KKT optimum).
+
+    The L1 turnover limit is part of the problem, not a projection after it: x = (w, t) with
+    t_i >= |w_i - current_i| and sum(t) <= limit, so the optimum is over the turnover-feasible set.
+    """
     from scipy.optimize import minimize  # lazy; scipy ships with scikit-learn, a base dependency
 
+    n = len(ids)
     matrix = covariance.reindex(index=ids, columns=ids).to_numpy(float)
     scaled = matrix / max(float(np.mean(np.diag(matrix))), 1e-300)  # O(1) objective for the solver tolerance
     invested = 1.0 - float(constraints.cash_weight)
-    limits = [{"type": "eq", "fun": lambda w: float(w.sum()) - invested, "jac": lambda w: np.ones_like(w)}]
+    one, zero = np.ones(n), np.zeros(n)
+    limits = [{"type": "eq", "fun": lambda x: float(x[:n].sum()) - invested, "jac": lambda x: np.r_[one, np.zeros(len(x) - n)]}]
     for members, limit in _group_masks(constraints, ids):
-        limits.append({"type": "ineq", "fun": lambda w, m=members, cap=limit: cap - float(w[m].sum()), "jac": lambda w, m=members: -m.astype(float)})
-    start = _project_feasible(np.full(len(ids), invested / len(ids)), constraints, ids)
-    result = minimize(lambda w: float(w @ scaled @ w), start, jac=lambda w: 2.0 * (scaled @ w), method="SLSQP",
-                      bounds=[(float(constraints.min_weight), float(constraints.max_weight))] * len(ids),
-                      constraints=limits, options={"ftol": 1e-12, "maxiter": 1000})
+        mask = -members.astype(float)
+        limits.append({"type": "ineq", "fun": lambda x, m=members, cap=limit: cap - float(x[:n][m].sum()),
+                       "jac": lambda x, j=mask: np.r_[j, np.zeros(len(x) - n)]})
+    bounds = [(float(constraints.min_weight), float(constraints.max_weight))] * n
+    start = _project_feasible(np.full(n, invested / n), constraints, ids)
+    if constraints.turnover_limit is not None and current is not None:
+        held = current.reindex(ids).fillna(0.0).to_numpy(float)
+        eye = np.eye(n)
+        limits += [
+            {"type": "ineq", "fun": lambda x: x[n:] - (x[:n] - held), "jac": lambda x: np.hstack([-eye, eye])},
+            {"type": "ineq", "fun": lambda x: x[n:] + (x[:n] - held), "jac": lambda x: np.hstack([eye, eye])},
+            {"type": "ineq", "fun": lambda x: float(constraints.turnover_limit) - float(x[n:].sum()), "jac": lambda x: np.r_[zero, -one]},
+        ]
+        bounds += [(0.0, 2.0)] * n
+        try:
+            start = _project_array(start, constraints, current, ids)  # turnover-feasible start
+        except ValueError:
+            pass  # e.g. a current portfolio outside the caps: the solver itself finds the feasible intersection
+        start = np.r_[start, np.abs(start - held)]
+    result = minimize(lambda x: float(x[:n] @ scaled @ x[:n]), start, jac=lambda x: np.r_[2.0 * (scaled @ x[:n]), np.zeros(len(x) - n)],
+                      method="SLSQP", bounds=bounds, constraints=limits, options={"ftol": 1e-12, "maxiter": 1000})
     if not result.success or not np.isfinite(result.x).all():
         raise np.linalg.LinAlgError(f"minimum-variance solver did not converge: {result.message}")
-    return pd.Series(result.x, index=ids)
+    return pd.Series(result.x[:n], index=ids)
 
 
 def _equal_risk_contribution(covariance: pd.DataFrame, constraints: OptimiserConstraints, ids: list[str]) -> pd.Series:
@@ -809,8 +831,10 @@ def _project_array(values: np.ndarray, constraints: OptimiserConstraints, curren
     invested = 1.0 - constraints.cash_weight
     values = np.nan_to_num(np.asarray(values, dtype=float), nan=0.0, posinf=0.0, neginf=0.0)
     weights = _project_feasible(values, constraints, ids)
-    if constraints.turnover_limit is not None and current is not None:
-        baseline = current.reindex(ids).fillna(0.0).to_numpy(float)
+    held = None if current is None else current.reindex(ids).fillna(0.0).to_numpy(float)
+    # A point already within the turnover limit of the actual holdings is kept: moving it is not projection.
+    if constraints.turnover_limit is not None and held is not None and float(np.abs(weights - held).sum()) > float(constraints.turnover_limit) + 1e-9:
+        baseline = held
         relaxed = OptimiserConstraints(
             cash_weight=constraints.cash_weight,
             min_weight=0.0,

@@ -1357,7 +1357,7 @@
     "coverage_ratio": null,
     "promotion_status": "not_proven",
     "calibration_horizon_days": null,
-    "point_statistic": "median_sum_of_daily_medians",
+    "point_statistic": "median",
     "distribution_status": "available",
     "target_id": null
    },
@@ -1397,7 +1397,7 @@
     "coverage_ratio": null,
     "promotion_status": "not_proven",
     "calibration_horizon_days": null,
-    "point_statistic": "median_sum_of_daily_medians",
+    "point_statistic": "median_of_sum_of_independent_daily_draws",
     "distribution_status": "available",
     "target_id": null
    },

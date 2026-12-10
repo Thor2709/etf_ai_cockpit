@@ -48,6 +48,10 @@ _ACCEPTED = re.compile(r"<ACCEPTANCE-DATETIME>[ \t]*(\d{14})[ \t]*(?:\r?\n|$)")
 _RELEASE_LABEL = re.compile(r"(?:release[sd]?|announce[sd]?)(?:\s+(?:date|time)(?:\s+and\s+time)?)?\s*(?:[:\-]|on|at)?\s*$", re.IGNORECASE)
 _CALL_WORDS = re.compile(r"call|webcast|conference|dial|join", re.IGNORECASE)
 _MONTHS = "january february march april may june july august september october november december".split()
+_MONTH_TOKENS = {**{name: i for i, name in enumerate(_MONTHS, 1)}, **{name[:3]: i for i, name in enumerate(_MONTHS, 1)}, "sept": 9}
+_PERIOD_END = re.compile(
+    r"\b(?:quarters?|months|years?|periods?|weeks)\s+(?:then\s+)?ended\s+(?:on\s+)?"
+    r"(?P<month>[A-Za-z]{3,9})\.?\s+(?P<day>\d{1,2}),?\s+(?P<year>\d{4})", re.IGNORECASE)
 
 
 SecFilingDocumentUnavailable = SecOwnershipUnavailable  # one "evidence cannot be produced" error for both SEC parsers
@@ -76,6 +80,9 @@ class EightKFiling:
     public_announcement_time: str  # ISO instant or "unavailable"
     announcement_reason: str
     source_sha256: str
+    # ISO end dates of the reporting periods the release text names ("three months ended June 30, 2025"): the only
+    # evidence of which fiscal quarter an Item 2.02 release reports. Rows stored before this field read as none.
+    period_ends: tuple[str, ...] = ()
 
     @property
     def is_earnings_release(self) -> bool:
@@ -171,18 +178,21 @@ def parse_8k(source: bytes, *, known_at: datetime, tables: bool = True) -> Eight
         items = tuple(item.removeprefix("Item ") for item in ed.CurrentReport(filing).items)
         found: tuple[EarningsTableCandidate, ...] = ()
         announced, reason = UNAVAILABLE, "not_an_earnings_release"
+        period_ends: tuple[str, ...] = ()
         exhibit = ed.find_earnings_exhibit(filing.attachments) if "2.02" in items else None
         if exhibit is not None:
             if tables:
                 found = tuple(_candidate(exhibit.document, table) for table in ed.get_earnings_tables(filing))
-            announced, reason = _announcement(exhibit.text() or "", known_at)
+            text = exhibit.text() or ""
+            announced, reason = _announcement(text, known_at)
+            period_ends = _period_ends(text)
         elif "2.02" in items:
             reason = "no_earnings_exhibit"
         return EightKFiling(
             accession=str(filing.accession_no), form=str(filing.form), issuer_cik=str(filing.cik).zfill(10),
             filed_date=str(filing.filing_date), sec_receipt_time=known_at, items=items, tables=found,
             public_announcement_time=announced, announcement_reason=reason,
-            source_sha256=hashlib.sha256(source).hexdigest(),
+            source_sha256=hashlib.sha256(source).hexdigest(), period_ends=period_ends,
         )
     except SecFilingDocumentUnavailable:
         raise
@@ -221,6 +231,20 @@ def _candidate(exhibit: str, table: object) -> EarningsTableCandidate:
         currency=table.currency, columns=tuple(str(c) for c in frame.columns),
         rows=tuple((str(label), tuple(_number(v) for v in values)) for label, values in zip(frame.index, frame.to_numpy())),
     )
+
+
+def _period_ends(text: str) -> tuple[str, ...]:
+    """Sorted ISO dates of the periods a release reports ("... months ended <date>"); a date that is not real is skipped."""
+    found = set()
+    for match in _PERIOD_END.finditer(text):
+        month = _MONTH_TOKENS.get(match["month"].lower())
+        if month is None:
+            continue  # not a month name
+        try:
+            found.add(datetime(int(match["year"]), month, int(match["day"])).date().isoformat())
+        except ValueError:
+            continue
+    return tuple(sorted(found))
 
 
 def _announcement(text: str, receipt: datetime) -> tuple[str, str]:

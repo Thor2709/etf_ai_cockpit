@@ -472,8 +472,11 @@ def market_inputs(
     provider_cap = sm._finite((snapshot or {}).get("market_cap_provider"))
     if provider_cap is not None and (snap_time is None or snap_time > decision_time):
         provider_cap = None  # a snapshot not known at the decision time is not independent evidence
+    cap_basis = None if provider_cap is None else f"provider snapshot of {snap_time.date().isoformat()}"
     if provider_cap is not None and snap_time.date() != price_date:
-        # move the dated provider cap to the price date with the split-adjusted close, so a price move alone never vetoes the check
+        # move the dated provider cap to the price date with the split-adjusted close, so a price move alone never vetoes the check;
+        # issuance and buybacks since the snapshot are not evidenced, so the rolled cap stays a gross-error check
+        cap_basis = f"{cap_basis} rolled to the price date by price only (share changes not evidenced)"
         closes = known.set_index(known["date"].dt.date)["close"]
         then = sm._finite(closes[closes.index <= snap_time.date()].iloc[-1]) if (closes.index <= snap_time.date()).any() else None
         now = sm._finite(last["close"])
@@ -498,6 +501,7 @@ def market_inputs(
         shares_fallback=shares,
         shares_fallback_known_at=snap_time,
         market_cap_provider=provider_cap,
+        market_cap_provider_basis=cap_basis if provider_cap is not None else None,
         unavailable_reason=price_reason,
         **_split_events(known),
     )
@@ -513,7 +517,7 @@ def _split_events(frame: pd.DataFrame) -> dict[str, object]:
     ratios = pd.to_numeric(frame["stock_splits"], errors="coerce").to_numpy(dtype=float)
     unevidenced = np.flatnonzero(~evidenced | ~np.isfinite(ratios) | (ratios < 0))
     if not len(unevidenced):  # the stored history carries every action from its first row
-        return {"splits": tuple((day, float(ratio)) for day, ratio in zip(dates, ratios) if ratio > 0), "splits_evidenced_from": date.min}
+        return {"splits": tuple((day, float(ratio)) for day, ratio in zip(dates, ratios) if ratio > 0), "splits_evidenced_from": dates[0]}
     start = int(unevidenced[-1]) + 1  # a split can hide in or before the last unevidenced row
     if start >= len(dates):
         return {"splits": (), "splits_evidenced_from": date.max}

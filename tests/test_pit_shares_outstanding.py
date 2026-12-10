@@ -32,6 +32,8 @@ def _statement() -> sm.Period:
         "revenue": 1000.0, "net_income_parent": 100.0, "ebit": 200.0,
         "cfo": 220.0, "capex": 70.0, "equity_parent": 900.0,
         "minority_interest": 0.0, "ib_debt": 300.0, "lease_liabilities": 50.0, "cash_sti": 150.0,
+        # a complete balance: assets - liabilities - parent equity = minority interest = 0, and a reported zero preferred claim (A-01 fixture rule)
+        "total_assets": 2000.0, "total_liabilities": 1100.0, "preferred_equity": 0.0,
     })
 
 

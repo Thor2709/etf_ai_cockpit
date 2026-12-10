@@ -227,7 +227,7 @@ def test_paired_bootstrap_block_covers_the_label_horizon() -> None:
 
     assert short["block_size"] == 2
     assert long_horizon["block_size"] == 8  # effective block = max(block_size, horizon)
-    assert capped["block_size"] == 3  # but at least two blocks must still fit (n // 2)
+    assert capped["status"] == "unavailable"  # two horizon blocks do not fit: no inference (REAUDIT-008)
     assert (long_horizon["upper_95"] - long_horizon["lower_5"]) >= (short["upper_95"] - short["lower_5"])
 
 
