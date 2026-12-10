@@ -404,8 +404,13 @@ def build_fx_rate_snapshot(
     *,
     decision_time: date | datetime | str | None,
     known_at: date | datetime | str | None = None,
+    currency: str | None = None,
 ) -> FxRateSnapshot:
-    """Select a same-date, point-in-time FX snapshot or return an unavailable one."""
+    """Select a same-date, point-in-time FX snapshot or return an unavailable one.
+
+    Without ``currency`` the day is the newest eligible day of the whole frame. With it, the newest eligible day that
+    quotes that currency; the staleness test reads that day.
+    """
 
     decision_date, _, _ = _decision_cutoff(decision_time)
     if decision_date is None:
@@ -456,6 +461,19 @@ def build_fx_rate_snapshot(
             False,
             "No FX snapshot was known by the analysis decision time.",
         )
+
+    if currency is not None:
+        # The snapshot day is the newest eligible day with a quote of this currency; all rows of that day stay (cross legs of one day).
+        wanted = _normalise_currency(currency)
+        if wanted is None:
+            return FxRateSnapshot(decision_date, None, (), None, None, "block", False, "FX conversion requires a three-letter currency code.")
+        pairs = _parse_currency_pairs(frame)
+        if not pairs.errors:  # a malformed frame is reported by the validation below
+            eligible = eligible & quote_days.isin(set(quote_days[eligible & (pairs.base_currency.eq(wanted) | pairs.quote_currency.eq(wanted))]))
+            if not bool(eligible.any()):
+                return FxRateSnapshot(
+                    decision_date, None, (), None, None, "missing", False, f"No {wanted} FX quote was known by the analysis decision time."
+                )
 
     latest = max(quote_days[eligible])
     latest_rows = frame.loc[eligible & quote_days.eq(latest)].copy()

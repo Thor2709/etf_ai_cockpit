@@ -72,7 +72,7 @@ def _point_in_time_fx(root: Path, base: str, quote: str, cutoff: datetime) -> fl
     if base == quote:
         return 1.0
     frame = load_fx_rates(root / "data" / "clean" / "fx.parquet")
-    snapshot = build_fx_rate_snapshot(frame, decision_time=cutoff, known_at=cutoff)
+    snapshot = build_fx_rate_snapshot(frame, decision_time=cutoff, known_at=cutoff, currency=base)
     cross = fx_cross_rate(snapshot, base, quote)
     return float(cross.rate) if cross is not None and snapshot.available else None
 
