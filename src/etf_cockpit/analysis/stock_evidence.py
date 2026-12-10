@@ -1318,7 +1318,13 @@ class _Builder:
             return None
         income = sm.window_sum(window, "net_income_parent")
         price, _ = sm.to_currency(close, self.market.price_currency or "", window.currency, fx_rate=None, minor_units=self.minor)
-        mcap = sm.market_cap(price, balance.values["shares_outstanding"])
+        shares = balance.values["shares_outstanding"]
+        market = self.market
+        if market.splits_evidenced_from is not None:
+            if balance.period_end < market.splits_evidenced_from:
+                return None  # the share basis of that filing is unverified at `when`
+            shares *= sm.split_factor(market.splits, balance.period_end, when)
+        mcap = sm.market_cap(price, shares)
         if mcap is None or income is None or income <= 0:
             return None
         return mcap / income
