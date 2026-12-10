@@ -1323,6 +1323,8 @@
   "missing_prices_zero_filled": false,
   "cost_regime": "modelled_default",
   "cost_stress_multiplier": 1.0,
+  "cost_stress_method": "fixed_path_doubled_cost_approximation",
+  "price_vintage_basis": "latest_vintage_known_at_decision_cutoff",
   "is_execution_evidence": false,
   "cost_regime_note": "Detailed modelled costs are local research estimates, not execution evidence.",
   "capacity_enforcement": "enforced",

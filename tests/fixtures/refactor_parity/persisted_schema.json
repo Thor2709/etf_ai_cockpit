@@ -143,6 +143,7 @@
      }
     },
     "cost_regime_note": "str",
+    "cost_stress_method": "str",
     "cost_stress_multiplier": "float",
     "data_status": "str",
     "date_range_end": "str",
@@ -336,6 +337,7 @@
     },
     "participation_cap": "float",
     "price_field": "str",
+    "price_vintage_basis": "str",
     "qualification_blockers": {
      "list_length": 0,
      "item": null
