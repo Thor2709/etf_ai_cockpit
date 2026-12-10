@@ -517,7 +517,7 @@ def _split_events(frame: pd.DataFrame) -> dict[str, object]:
     ratios = pd.to_numeric(frame["stock_splits"], errors="coerce").to_numpy(dtype=float)
     unevidenced = np.flatnonzero(~evidenced | ~np.isfinite(ratios) | (ratios < 0))
     if not len(unevidenced):  # the stored history carries every action from its first row
-        return {"splits": tuple((day, float(ratio)) for day, ratio in zip(dates, ratios) if ratio > 0), "splits_evidenced_from": date.min}
+        return {"splits": tuple((day, float(ratio)) for day, ratio in zip(dates, ratios) if ratio > 0), "splits_evidenced_from": dates[0]}
     start = int(unevidenced[-1]) + 1  # a split can hide in or before the last unevidenced row
     if start >= len(dates):
         return {"splits": (), "splits_evidenced_from": date.max}
