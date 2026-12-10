@@ -54,3 +54,27 @@ def test_f09_2_tail_dependence_is_model_implied_and_labelled() -> None:
     assert assumptions["tail_dependence_model"] == "gaussian_copula_no_asymptotic_tail_dependence"
 
 
+# ----- T-F14a ------------------------------------------------------------------------------------------
+
+
+def test_f14_1_clamped_tails_are_labelled() -> None:
+    assumptions = _build(_inputs()).assumptions
+    assert assumptions["expected_shortfall"]["status"] == "unavailable"
+    assert assumptions["volatility_basis"] == "scenario_sd_with_tails_clamped_at_q05_q95"
+
+
+def test_f14_2_marginal_scenarios_clamp_at_q05() -> None:
+    quantiles = {
+        field: value
+        for field, value in zip(
+            fa._QUANTILE_FIELDS, (-0.20, -0.12, -0.05, 0.02, 0.10, 0.21, 0.32), strict=True
+        )
+    }
+    positions = {"A": {"gate_quantiles": quantiles}, "B": {"gate_quantiles": quantiles}}
+    normal = np.asarray([[-3.0, -2.0]])
+    scenarios = fa._marginal_scenarios(["A", "B"], positions, "gate_quantiles", normal)
+    assert scenarios is not None
+    assert scenarios[0, 0] == pytest.approx(-0.20, rel=1e-12, abs=1e-12)
+    assert scenarios[0, 1] == pytest.approx(-0.20, rel=1e-12, abs=1e-12)
+
+

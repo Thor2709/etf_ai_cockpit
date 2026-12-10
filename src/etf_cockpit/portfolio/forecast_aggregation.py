@@ -129,6 +129,10 @@ def build_portfolio_forecast_snapshot(
         "quantile_tail_policy": "clamp_outside_q05_q95",
         "horizon_covariance_scale": "calendar_days_over_365.25",
         "tail_dependence_model": "gaussian_copula_no_asymptotic_tail_dependence",
+        "expected_shortfall": _unavailable(
+            "The marginal tails are clamped at q05 and q95; a tail mean beyond them is not supported."
+        ),
+        "volatility_basis": "scenario_sd_with_tails_clamped_at_q05_q95",
         "stress_correlation": None if selected_config is None else selected_config.stress_correlation,
         "confidence_definition": "weighted saved distribution coverage over total supplied exposure",
         "drawdown": _unavailable("A single-horizon return distribution does not contain a path for drawdown."),
