@@ -136,9 +136,9 @@ def test_nonlinear_quantiles_and_volatility_use_scenarios_and_covariance() -> No
     individual_q05_sum = 0.5 * -0.20 + 0.5 * (-0.20 + 0.08)
     assert not math.isclose(net["quantiles"]["q05"], individual_q05_sum, abs_tol=1e-4)
 
-    expected_variance = np.asarray([0.5, 0.5]) @ (np.asarray([[0.04, 0.03], [0.03, 0.09]]) * (30 / 365.25)) @ np.asarray([0.5, 0.5])
+    expected_variance = np.asarray([0.5, 0.5]) @ (np.asarray([[0.04, 0.03], [0.03, 0.09]]) * (30 / 252)) @ np.asarray([0.5, 0.5])
     assert math.isclose(net["variance_from_covariance"]["value"], float(expected_variance), rel_tol=1e-12)
-    independent_volatility_sum = 0.5 * math.sqrt(0.04 * 30 / 365.25) + 0.5 * math.sqrt(0.09 * 30 / 365.25)
+    independent_volatility_sum = 0.5 * math.sqrt(0.04 * 30 / 252) + 0.5 * math.sqrt(0.09 * 30 / 252)
     assert not math.isclose(net["volatility"]["value"], independent_volatility_sum, rel_tol=1e-3)
     assert net["tail_dependence"]["status"] == "available"
     assert net["stress"]["correlation_regime"] == "perfect_positive_correlation_stress"

@@ -78,3 +78,81 @@ def test_f14_2_marginal_scenarios_clamp_at_q05() -> None:
     assert scenarios[0, 1] == pytest.approx(-0.20, rel=1e-12, abs=1e-12)
 
 
+# ----- T-L05 -------------------------------------------------------------------------------------------
+
+
+def test_l05_1_covariance_horizon_is_in_sessions_over_252() -> None:
+    weights = np.array([1.0])
+    covariance = np.array([[0.04]])
+    assert fa._covariance_variance(weights, covariance, 252) == pytest.approx(0.04, rel=1e-12, abs=1e-12)
+    assert fa._covariance_variance(weights, covariance, 20) == pytest.approx(0.04 * 20 / 252, rel=1e-12, abs=1e-12)
+
+
+def test_l05_2_scale_and_stress_draw_labels() -> None:
+    assumptions = _build(_inputs()).assumptions
+    assert assumptions["horizon_covariance_scale"] == "sessions_over_252"
+    assert assumptions["stress_draws"] == "independent_of_base_draws"
+
+
+def _cash_snapshot(cash_return: float | None):
+    portfolio, analysis, risk = _inputs()
+    portfolio["total_value"] = 100_000.0
+    portfolio["cash_weight"] = 0.2
+    portfolio["positions"] = {
+        "AAA": {"weight": 0.4, "market_value": 40_000.0},
+        "BBB": {"weight": 0.4, "market_value": 40_000.0},
+    }
+    analysis["cash_weight"] = 0.2
+    analysis["target_weights"] = {"AAA": 0.4, "BBB": 0.4}
+    analysis["cash_return"] = cash_return
+    return build_portfolio_forecast_snapshot(
+        portfolio, analysis, risk, horizon_days=30, output_currency="EUR", config=_CONFIG
+    )
+
+
+@pytest.mark.parametrize("view", ["current", "target"])
+def test_l05_3_cash_return_enters_the_gain_scenarios(view: str) -> None:
+    with_cash = getattr(_cash_snapshot(0.01), view)["net"]
+    without_cash = getattr(_cash_snapshot(0.0), view)["net"]
+    gain_with = with_cash["expected_gain_loss"]["value"]
+    gain_without = without_cash["expected_gain_loss"]["value"]
+    assert gain_with - gain_without == pytest.approx(200.0, abs=1e-6)
+    assert gain_with == pytest.approx(100_000.0 * with_cash["expected_return"]["value"], rel=1e-6)
+
+
+_REMOVED_KEYS = {"variance_from_covariance"}
+_REMOVED_ASSUMPTIONS = {
+    "horizon_covariance_scale",
+    "stress_draws",
+    "tail_dependence_model",
+    "expected_shortfall",
+    "volatility_basis",
+}
+# sha256 of the default snapshot of tests/test_portfolio_forecast_aggregation.py before T-F09, T-F14a and T-L05,
+# without the keys that these tasks add or move (the cells variance_from_covariance, the labels, tail_dependence.basis).
+_PRESENT_DIGEST = "5967cb920f0ed2d768dc411835e4a5ba316ccb006d76a4d04c4ecbd430df99b3"
+
+
+def _strip(value: object, *, top: bool = False) -> object:
+    if isinstance(value, dict):
+        cleaned = {key: _strip(item) for key, item in value.items() if key not in _REMOVED_KEYS}
+        if "pairs" in cleaned and "method" in cleaned:  # a tail_dependence block
+            cleaned.pop("basis", None)
+        return cleaned
+    if isinstance(value, (list, tuple)):
+        return [_strip(item) for item in value]
+    return value
+
+
+def _digest(snapshot) -> str:
+    payload = dataclasses.asdict(snapshot)
+    payload["assumptions"] = {k: v for k, v in payload["assumptions"].items() if k not in _REMOVED_ASSUMPTIONS}
+    text = json.dumps(_strip(payload), sort_keys=True, default=repr)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def test_l05_4_production_call_keeps_every_other_value() -> None:
+    snapshot = _build(_inputs())  # cash_return is None, as in application/portfolio_views.py
+    assert _digest(snapshot) == _PRESENT_DIGEST
+
+

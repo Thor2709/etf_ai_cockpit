@@ -5,7 +5,7 @@ identities agree. Portfolio quantiles come from seeded Gaussian-copula
 scenarios, with the saved robust-risk covariance supplying dependence. The
 copula interpolates the saved q05--q95 marginal quantiles and clamps draws
 outside that interval to the nearest saved quantile. Horizon covariance scales
-the annualised risk model by calendar days / 365.25. An all-positive-correlation
+the annualised risk model by sessions / 252. An all-positive-correlation
 stress case is shown alongside the selected saved correlation regime.
 """
 
@@ -29,6 +29,7 @@ from etf_cockpit.core.values import finite_non_bool_float_or_none as _finite
 from etf_cockpit.models.distribution_store import normalise_quantiles
 
 
+SESSIONS_PER_YEAR = 252.0  # the annualisation of the covariance (portfolio.robust_risk.ANNUALISATION_FACTOR)
 _CONFIG_PATH = CONFIG_DIR / "portfolio_forecast_v1.yaml"
 _QUANTILE_PROBABILITIES = np.asarray((0.05, 0.10, 0.25, 0.50, 0.75, 0.90, 0.95), dtype=float)
 _QUANTILE_FIELDS = (
@@ -127,12 +128,13 @@ def build_portfolio_forecast_snapshot(
     assumptions: dict[str, object] = {
         "scenario_method": "seeded_gaussian_copula_quantile_interpolation_v1",
         "quantile_tail_policy": "clamp_outside_q05_q95",
-        "horizon_covariance_scale": "calendar_days_over_365.25",
+        "horizon_covariance_scale": "sessions_over_252",
         "tail_dependence_model": "gaussian_copula_no_asymptotic_tail_dependence",
         "expected_shortfall": _unavailable(
             "The marginal tails are clamped at q05 and q95; a tail mean beyond them is not supported."
         ),
         "volatility_basis": "scenario_sd_with_tails_clamped_at_q05_q95",
+        "stress_draws": "independent_of_base_draws",
         "stress_correlation": None if selected_config is None else selected_config.stress_correlation,
         "confidence_definition": "weighted saved distribution coverage over total supplied exposure",
         "drawdown": _unavailable("A single-horizon return distribution does not contain a path for drawdown."),
@@ -497,16 +499,11 @@ def _aggregate_basis(
         portfolio_returns = portfolio_returns + cash_covered * cash_rate
         stress_portfolio_returns = stress_portfolio_returns + cash_covered * cash_rate
     notionals = [_finite(positions[item].get("market_value")) for item in available_ids]
-    gain_scenarios = (
-        returns @ np.asarray(notionals, dtype=float)
-        if all(value is not None for value in notionals)
-        else None
-    )
-    stress_gain_scenarios = (
-        stress_returns @ np.asarray(notionals, dtype=float)
-        if all(value is not None for value in notionals)
-        else None
-    )
+    # The covered cash leg earns its saved return in the gain scenarios too (same term as the returns above).
+    cash_gain = 0.0 if not cash_covered else (None if portfolio_value is None else cash_covered * cash_rate * portfolio_value)
+    gains_available = all(value is not None for value in notionals) and cash_gain is not None
+    gain_scenarios = returns @ np.asarray(notionals, dtype=float) + cash_gain if gains_available else None
+    stress_gain_scenarios = stress_returns @ np.asarray(notionals, dtype=float) + cash_gain if gains_available else None
     variance = _covariance_variance(weights, selected_covariance, horizon_days)
     if variance is None:
         variance_cell = _unavailable("Horizon covariance variance is unavailable.")
@@ -659,7 +656,7 @@ def _correlation_root(correlation: np.ndarray) -> np.ndarray | None:
 
 
 def _covariance_variance(weights: np.ndarray, covariance: np.ndarray, horizon_days: int) -> float | None:
-    horizon_covariance = covariance * (horizon_days / 365.25)
+    horizon_covariance = covariance * (horizon_days / SESSIONS_PER_YEAR)
     value = float(weights @ horizon_covariance @ weights)
     return value if math.isfinite(value) and value >= 0 else None
 
