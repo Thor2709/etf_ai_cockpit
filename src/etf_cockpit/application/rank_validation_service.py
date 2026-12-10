@@ -689,7 +689,9 @@ def _s02_series(run: Mapping[str, object], times: Sequence[str]) -> list[float |
     """d_k = top-N net return - benchmark net return of ``times``; None where a period has no portfolio or benchmark return."""
 
     rows = run["rows"]
-    stage = rows.loc[rows["decision_time"].astype(str).isin(set(times))]  # type: ignore[union-attr]
+    if rows.empty or "decision_time" not in rows:  # type: ignore[union-attr]
+        return [None] * len(times)  # the replay made no row: no period has a return
+    stage = rows.loc[rows["decision_time"].astype(str).isin(set(times))]  # type: ignore[index]
     metrics = rank_validation_metrics(stage, run["ranker"], policy=run["policy"])  # type: ignore[arg-type]
     per_decision = {item["decision_time"]: item for item in metrics.get("per_decision", [])}  # type: ignore[union-attr]
     values: list[float | None] = []
@@ -1077,7 +1079,8 @@ def build_rank_validation_report(
             skipped_times = excluded if excluded_times is None else excluded_times
             replay, validation = run_stored_rank_validation(
                 run_evidence, memberships, prices, costs, benchmark if benchmark_frame is None else benchmark_frame,
-                cash if cash_frame is None else cash_frame, requested, policy=policy, inputs=inputs, holdout_release=release,
+                cash if cash_frame is None else cash_frame, requested, policy=policy, inputs=inputs,
+                **({} if release is None else {"holdout_release": release}),  # S-02: only its own replays seal the holdout
             )
             section = rank_validation_report_dict(
                 replay, validation, label=label,

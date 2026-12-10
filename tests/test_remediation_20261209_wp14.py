@@ -580,7 +580,7 @@ def test_s02_integration_a_default_report_registers_the_family_and_seals_every_h
 
 # ---------------------------------------------------------------- T-L13 (AUD-042): limits and pins
 
-def test_l13_1_the_section_states_the_limits_of_its_inference(tmp_path, reads, monkeypatch) -> None:
+def test_l13_1_the_section_states_the_limits_of_its_inference(tmp_path, reads) -> None:
     limits = _s02(tmp_path / "root", {"a": _trial("a")})["limits"]
     assert limits == {
         "dependence_model": "ar1_on_non_overlapping_periods",
@@ -588,8 +588,10 @@ def test_l13_1_the_section_states_the_limits_of_its_inference(tmp_path, reads, m
         "cost_basis": "round_trip_cost_on_every_position_every_period",
         "benchmark_return_basis": "adjusted_close_total_return",
     }
-    world = _world(_sub(tmp_path, "world"))
-    window = _report(world, monkeypatch)["windows"][0]["sections"]
+
+
+def test_l13_1_the_cost_basis_is_the_one_of_the_s01_section(tmp_path, monkeypatch) -> None:
+    window = _report(_world(tmp_path), monkeypatch)["windows"][0]["sections"]
     assert window["inference_s02"]["limits"]["cost_basis"] == window["target_strategy_s01"]["cost_basis"]
 
 

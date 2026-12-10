@@ -69,17 +69,18 @@ def _oracle_forward_return(prices, instrument_id, cutoff, holding_period_session
     delisted = future.loc[future["delisted"].map(_true_flag)] if "delisted" in future.columns else future.iloc[0:0]
     if not delisted.empty:
         terminal_rows = delisted.loc[delisted["_date"].eq(delisted["_date"].min())]
-        if "delisting_return" in terminal_rows and len(terminal_rows):
-            reported_return = terminal_rows.iloc[-1]["delisting_return"]
-            if pd.notna(reported_return):
-                terminal_return = _finite_or(reported_return, math.nan)
-                if not math.isfinite(terminal_return) or terminal_return < -1:
-                    return None, "delisting_terminal_return_invalid"
-                return terminal_return, "available_delisting_return"
-        terminal_price = terminal_rows.iloc[-1]["_close"] if len(terminal_rows) else None
-        if _finite(terminal_price) and float(terminal_price) >= 0:
-            return float(terminal_price) / entry - 1.0, "available_delisted_terminal_price"
-        return None, "delisting_terminal_value_unavailable"
+        reported_return = (
+            terminal_rows.iloc[-1]["delisting_return"] if "delisting_return" in terminal_rows and len(terminal_rows) else math.nan
+        )
+        # T-K16 (AUD-026.a, AUD-026.b): for every caller only a reported total loss (-1) is a verified payoff
+        if pd.isna(reported_return):
+            return None, "delisting_terminal_payoff_unverified"
+        terminal_return = _finite_or(reported_return, math.nan)
+        if not math.isfinite(terminal_return) or terminal_return < -1:
+            return None, "delisting_terminal_return_invalid"
+        if terminal_return != -1.0:
+            return None, "delisting_return_holding_period_basis_unverified"
+        return terminal_return, "available_delisting_return"
     target = future.loc[future["_date"].eq(target_session)]
     if len(target) != 1 or not _finite(target.iloc[0]["_close"]) or float(target.iloc[0]["_close"]) <= 0:
         return None, "target_price_unavailable"
@@ -194,7 +195,8 @@ def _messy_prices(seed: int) -> pd.DataFrame:
             row = {"instrument_id": instrument, "date": day, "known_at": known, "adjusted_close": value,
                    "delisted": position >= delist_at, "delisting_return": math.nan}
             if position == delist_at:
-                row["delisting_return"] = {"B": -0.4, "C": math.nan, "D": -2.0}[instrument]
+                # T-K16 (AUD-026.a): B reports a total loss, the only verified payoff (was -0.4)
+                row["delisting_return"] = {"B": -1.0, "C": math.nan, "D": -2.0}[instrument]
                 if instrument == "C" and rng.random() < 0.5:
                     row["adjusted_close"] = math.nan
             rows.append(row)
@@ -238,7 +240,7 @@ def test_replay_forward_outcomes_match_the_oracle_for_all_cutoffs_at_once() -> N
         assert batch == expected
         statuses.update(status for _, status in expected)
     assert {"available", "entry_price_unavailable_at_decision_time", "forward_price_window_not_matured",
-            "available_delisting_return"} <= statuses
+            "available_delisting_return", "delisting_terminal_payoff_unverified"} <= statuses  # T-K16: C reports nothing
 
 
 def _ic_rows(dates: int) -> pd.DataFrame:

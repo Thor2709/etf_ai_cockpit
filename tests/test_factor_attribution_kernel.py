@@ -37,6 +37,7 @@ def _oracle_attribution(
             stamped = prices[["instrument_id", "date", "known_at", "adjusted_close"]].copy()
             stamped["_known"] = rv._map_repeated(stamped["known_at"], rv._aware_timestamp)
             stamped["_date"] = rv._map_repeated(stamped["date"], rv._date_value)
+            stamped = stamped.sort_values("_known", kind="stable")  # T-K01b: the row with the latest stamp is the last one
         price_rows = stamped.loc[
             stamped["_known"].notna()
             & stamped["_known"].le(cutoff)
@@ -152,7 +153,10 @@ def _prices(names: int = 14, sessions: int = 300) -> pd.DataFrame:
     frame.loc[5, "adjusted_close"] = 0.0
     frame.loc[6, "adjusted_close"] = np.nan
     frame.loc[7, "known_at"] = "not-a-timestamp"
-    late = frame.iloc[[40, 41]].assign(adjusted_close=[1.5, 2.5])  # a later duplicate (date, instrument) row wins
+    # a later vintage (known one hour later) of a (date, instrument) row wins; T-K01b (AUD-011.b): two values with the
+    # same stamp would give NaN
+    later = (pd.to_datetime(frame.iloc[[40, 41]]["known_at"].str.rstrip("Z")) + pd.Timedelta(hours=1)).map(lambda t: t.isoformat() + "Z")
+    late = frame.iloc[[40, 41]].assign(adjusted_close=[1.5, 2.5], known_at=later)
     return pd.concat([frame, late]).sample(frac=1.0, random_state=3).reset_index(drop=True)
 
 
@@ -191,6 +195,7 @@ def test_log_returns_match_the_pandas_return_matrix() -> None:
     prices = _prices()
     arrays = rv.ReplayInputs(pd.DataFrame(), prices, pd.DataFrame()).factor_prices()
     stamped = prices.assign(_known=prices["known_at"].map(rv._aware_timestamp), _date=prices["date"].map(rv._date_value))
+    stamped = stamped.sort_values("_known", kind="stable")  # T-K01b: the row with the latest stamp is the last one
     for day in ("2023-01-03", "2023-03-15", "2023-12-29", "2024-02-20"):
         cutoff = pd.Timestamp(f"{day}T23:00:00Z")
         for ids in ({"I0", "I1", "I2"}, {f"I{item}" for item in range(14)}, {"I99"}):

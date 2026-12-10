@@ -207,6 +207,7 @@ def _pit_inputs(policy=None):
                 "known_at": datetime(2024, 1, 2, 23, 59, tzinfo=timezone.utc),
                 "adjusted_close": 40.0,
                 "delisted": True,
+                "delisting_return": -1.0,  # T-K16 (AUD-026.a): only a reported total loss is a verified payoff
             },
             {
                 "instrument_id": "SURVIVOR",
@@ -281,8 +282,9 @@ def test_pit_replay_excludes_post_decision_data_and_keeps_delisted_members() -> 
         replay.rows["ranker"].eq("QV") & replay.rows["instrument_id"].eq("DELISTED")
     ].iloc[0]
     assert delisted["score"] == 0.45
-    assert delisted["forward_status"] == "available_delisted_terminal_price"
-    assert delisted["net_return"] == -0.601
+    # T-K16 (AUD-026.a): the strict payoff rule holds for every caller; the terminal price (40) is no payoff
+    assert delisted["forward_status"] == "available_delisting_return"
+    assert delisted["net_return"] == -1.0  # a total loss net of costs
     assert "ADDED_LATER" not in set(replay.rows["instrument_id"])
 
     inputs["memberships"].loc[:, "snapshot_complete"] = False
@@ -308,26 +310,31 @@ def test_conflicting_latest_rank_evidence_is_insufficient_in_any_input_order() -
 
 
 def test_total_loss_delisting_is_minus_one_net_of_costs() -> None:
-    for use_explicit_return in (True, False):
-        inputs = _pit_inputs()
-        terminal = inputs["prices"]["instrument_id"].eq("DELISTED") & inputs["prices"]["date"].eq(
-            date(2024, 1, 2)
-        )
-        if use_explicit_return:
-            inputs["prices"].loc[terminal, "adjusted_close"] = float("nan")
-            inputs["prices"].loc[terminal, "delisting_return"] = -1.0
-        else:
-            inputs["prices"].loc[terminal, "adjusted_close"] = 0.0
+    inputs = _pit_inputs()
+    terminal = inputs["prices"]["instrument_id"].eq("DELISTED") & inputs["prices"]["date"].eq(date(2024, 1, 2))
+    inputs["prices"].loc[terminal, "adjusted_close"] = float("nan")
+    inputs["prices"].loc[terminal, "delisting_return"] = -1.0
 
-        replay = _replay(inputs)
-        total_loss = replay.rows.loc[
-            replay.rows["ranker"].eq("QV") & replay.rows["instrument_id"].eq("DELISTED")
-        ].iloc[0]
-        assert total_loss["forward_status"].startswith("available_delisted") or (
-            total_loss["forward_status"] == "available_delisting_return"
-        )
-        assert total_loss["gross_return"] == -1.0
-        assert total_loss["net_return"] == -1.0
+    replay = _replay(inputs)
+    total_loss = replay.rows.loc[
+        replay.rows["ranker"].eq("QV") & replay.rows["instrument_id"].eq("DELISTED")
+    ].iloc[0]
+    assert total_loss["forward_status"] == "available_delisting_return"
+    assert total_loss["gross_return"] == -1.0
+    assert total_loss["net_return"] == -1.0
+
+
+def test_a_terminal_price_without_a_reported_return_is_no_verified_payoff() -> None:
+    # T-K16 (AUD-026.a): a delisted close of 0.0 without a reported return was the second case of the test above
+    inputs = _pit_inputs()
+    terminal = inputs["prices"]["instrument_id"].eq("DELISTED") & inputs["prices"]["date"].eq(date(2024, 1, 2))
+    inputs["prices"].loc[terminal, "adjusted_close"] = 0.0
+    inputs["prices"].loc[terminal, "delisting_return"] = float("nan")
+
+    replay = _replay(inputs)
+    delisted = replay.rows.loc[replay.rows["ranker"].eq("QV") & replay.rows["instrument_id"].eq("DELISTED")].iloc[0]
+    assert replay.status == "insufficient_evidence"
+    assert delisted["forward_status"] == "delisting_terminal_payoff_unverified" and pd.isna(delisted["net_return"])
 
 
 def test_rank_ic_and_top_minus_bottom_spread_use_net_forward_returns() -> None:
