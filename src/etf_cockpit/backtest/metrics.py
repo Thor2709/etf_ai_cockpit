@@ -38,6 +38,8 @@ def tail_event_diagnostics(
 
     del benchmark
     raw = _normalise_series(equity)
+    if raw.index.has_duplicates:
+        return _empty_tail_diagnostics()
     observed_returns = _observed_returns(raw)
     returns = observed_returns.dropna()
     if returns.empty:
@@ -107,10 +109,10 @@ def _normalise_series(values: pd.Series | None) -> pd.Series:
 
 
 def _observed_returns(values: pd.Series) -> pd.Series:
-    valid = values.notna() & (values > 0)
-    returns = values.pct_change(fill_method=None)
-    adjacent_valid = valid & valid.shift(1, fill_value=False)
-    return returns.where(adjacent_valid).replace([np.inf, -np.inf], np.nan)
+    # A fall to zero is a -100 % return; a negative value stays invalid and a value after zero has no return.
+    previous = values.shift(1)
+    usable = values.notna() & (values >= 0) & previous.notna() & (previous > 0)
+    return values.pct_change(fill_method=None).where(usable).replace([np.inf, -np.inf], np.nan)
 
 
 def _valid_segments(values: pd.Series) -> list[pd.Series]:
@@ -249,7 +251,8 @@ def _negative_return_concentration(negative_returns: pd.Series) -> dict[str, obj
 def _performance_concentration(returns: pd.Series) -> dict[str, object]:
     """Measure concentration of positive and negative gross log performance."""
 
-    log_returns = np.log1p(returns).replace([np.inf, -np.inf], np.nan).dropna()
+    with np.errstate(divide="ignore"):  # a -100 % return has no log: it is dropped, not bridged
+        log_returns = np.log1p(returns).replace([np.inf, -np.inf], np.nan).dropna()
     positive = log_returns[log_returns > 0]
     negative = log_returns[log_returns < 0]
     positive_share = _same_sign_concentration_share(positive, positive=True)
@@ -408,6 +411,24 @@ def _calendar_years(raw_equity: pd.Series, valid_positions: np.ndarray) -> float
     return elapsed_days / _CALENDAR_DAYS_PER_YEAR if elapsed_days > 0 else None
 
 
+_SESSION_DENSITY_FLOOR = 0.9  # a complete exchange calendar stays above 0.95 over 90 days
+_DENSITY_MIN_CALENDAR_DAYS = 90
+
+
+def _sparse_daily_years(raw_equity: pd.Series, valid_positions: np.ndarray) -> float | None:
+    """Calendar years of a daily-spaced series that lacks more than 10 % of the sessions; else None."""
+
+    index = raw_equity.index
+    if not isinstance(index, pd.DatetimeIndex) or len(valid_positions) < 2:
+        return None
+    days = float((index[valid_positions[-1]] - index[valid_positions[0]]).total_seconds()) / 86_400.0
+    span = int(valid_positions[-1] - valid_positions[0])
+    expected = days * TRADING_DAYS_PER_YEAR / _CALENDAR_DAYS_PER_YEAR
+    if days >= _DENSITY_MIN_CALENDAR_DAYS and span < _SESSION_DENSITY_FLOOR * expected:
+        return days / _CALENDAR_DAYS_PER_YEAR
+    return None
+
+
 def _infer_periods_per_year(
     raw_equity: pd.Series,
     valid_positions: np.ndarray,
@@ -465,7 +486,17 @@ def performance_metrics(
     *,
     periods_per_year: float | None = None,
 ) -> dict[str, object]:
+    """Return and risk metrics of one equity curve; an unavailable value is ``None`` with a reason, never 0.0.
+
+    Sharpe and Sortino use the annualised mean log return against a zero target (no risk-free rate input).
+    Annualisation counts sessions (252 a year); a daily-spaced series that lacks more than 10 % of the
+    sessions uses calendar time, but a series that lacks less than 10 % keeps the session convention (its CAGR
+    exponent can be up to 11 % high). ``annualisation_basis`` names the convention used.
+    """
+
     raw_equity = _normalise_series(equity)
+    if raw_equity.index.has_duplicates:
+        return _unavailable_metrics(raw_equity, benchmark, turnover, cost_drag, "duplicate_session_labels")
     observed = raw_equity.dropna()
 
     # Detect insolvency / total loss before positive-only filtering can erase ruin.
@@ -474,10 +505,10 @@ def performance_metrics(
 
     equity = _clean_series(raw_equity)
     if len(equity) < 3:
-        return _insufficient_metrics(raw_equity, benchmark, turnover, cost_drag)
+        return _unavailable_metrics(raw_equity, benchmark, turnover, cost_drag, "fewer_than_three_valid_observations")
     returns = _adjacent_log_returns(raw_equity)
     if len(returns) < 2:
-        return _insufficient_metrics(raw_equity, benchmark, turnover, cost_drag)
+        return _unavailable_metrics(raw_equity, benchmark, turnover, cost_drag, "fewer_than_two_adjacent_returns")
     # The annualisation span covers the elapsed sessions, gaps included.
     valid_positions = np.flatnonzero((raw_equity.notna() & (raw_equity > 0)).to_numpy())
     inferred_periods, _ = _infer_periods_per_year(
@@ -485,14 +516,26 @@ def performance_metrics(
     )
     years = max(int(valid_positions[-1] - valid_positions[0]), len(returns)) / TRADING_DAYS_PER_YEAR
     calendar_years = _calendar_years(raw_equity, valid_positions)
+    sparse_years = (
+        _sparse_daily_years(raw_equity, valid_positions)
+        if calendar_years is None and periods_per_year is None
+        else None
+    )
+    basis = "sessions_252"
     if calendar_years is not None:
-        years = calendar_years
+        years, basis = calendar_years, "calendar_time"
+    elif sparse_years is not None:
+        years, basis, inferred_periods = sparse_years, "calendar_time", len(returns) / sparse_years
     elif periods_per_year is not None and inferred_periods is not None:
         years = max(int(valid_positions[-1] - valid_positions[0]), len(returns)) / inferred_periods
+        basis = "explicit_periods"
 
     cagr = float((equity.iloc[-1] / equity.iloc[0]) ** (1.0 / max(years, 1e-9)) - 1.0)
     mdd = max_drawdown(raw_equity)
-    calmar = float(cagr / abs(mdd)) if mdd < 0 else 0.0
+    unavailable_ratios: list[str] = []
+    calmar: float | None = float(cagr / abs(mdd)) if mdd < 0 else None
+    if calmar is None:
+        unavailable_ratios.append("calmar:no_drawdown")
 
     if inferred_periods is None:
         vol: float | None = None
@@ -502,26 +545,26 @@ def performance_metrics(
     else:
         scale = float(np.sqrt(inferred_periods))
         vol = float(returns.std() * scale)
-        sharpe = float((returns.mean() * inferred_periods) / vol) if vol > 0 else 0.0
+        sharpe = float((returns.mean() * inferred_periods) / vol) if vol > 1e-12 else None
+        if sharpe is None:
+            unavailable_ratios.append("sharpe:zero_volatility")
         # Downside deviation against a zero target over ALL observations (root mean square of the shortfall).
         downside = float(np.sqrt(np.mean(np.minimum(returns.to_numpy(dtype=float), 0.0) ** 2))) * scale
-        sortino = float((returns.mean() * inferred_periods) / downside) if downside > 0 else 0.0
-        information = 0.0
+        sortino = float((returns.mean() * inferred_periods) / downside) if downside > 1e-12 else None
+        if sortino is None:
+            unavailable_ratios.append("sortino:no_downside")
+        information = None
         if benchmark is not None and not benchmark.empty:
             bench_raw = _normalise_series(benchmark)
-            if not bench_raw.index.has_duplicates and not returns.index.has_duplicates:
-                bench_returns = _adjacent_log_returns(bench_raw)
+            if not bench_raw.index.has_duplicates:
+                # Both series are measured over the same start and end dates (the benchmark on the equity grid).
+                bench_returns = _adjacent_log_returns(bench_raw.reindex(raw_equity.index))
                 aligned = pd.concat([returns, bench_returns], axis=1, sort=False).dropna()
                 if len(aligned) >= 2:
                     active = aligned.iloc[:, 0] - aligned.iloc[:, 1]
                     tracking_error = float(active.std() * scale)
-                    information = (
-                        float(active.mean() * inferred_periods / tracking_error)
-                        if tracking_error > 0
-                        else 0.0
-                    )
-            else:
-                information = None
+                    if tracking_error > 1e-12:
+                        information = float(active.mean() * inferred_periods / tracking_error)
     return {
         "cagr": cagr,
         "volatility": vol,
@@ -532,6 +575,9 @@ def performance_metrics(
         "turnover": turnover,
         "cost_drag": cost_drag,
         "information_ratio": information,
+        "annualisation_basis": basis,
+        "unavailable_reason": None,
+        "ratio_unavailable_reasons": ";".join(sorted(unavailable_ratios)),
         **_payoff_diagnostics(returns),
         **tail_event_diagnostics(raw_equity, benchmark=benchmark),
     }
@@ -553,26 +599,40 @@ def _ruin_metrics(
         "turnover": turnover,
         "cost_drag": cost_drag,
         "information_ratio": None,
+        "annualisation_basis": None,
+        "unavailable_reason": None,
+        "ratio_unavailable_reasons": "sharpe:ruin;sortino:ruin",
         **_payoff_diagnostics(pd.Series(dtype=float)),
         **tail_event_diagnostics(raw_equity, benchmark=benchmark),
     }
 
 
-def _insufficient_metrics(
-    raw_equity: pd.Series, benchmark: pd.Series | None, turnover: float, cost_drag: float
+def _unavailable_metrics(
+    raw_equity: pd.Series,
+    benchmark: pd.Series | None,
+    turnover: float,
+    cost_drag: float,
+    reason: str,
 ) -> dict[str, object]:
+    """Too little evidence for a return metric: each one is None with the reason; never 0.0."""
+
+    duplicates = raw_equity.index.has_duplicates
+    observed = int((raw_equity.notna() & (raw_equity > 0)).sum())
     return {
-        "cagr": 0.0,
-        "volatility": 0.0,
-        "sharpe": 0.0,
-        "sortino": 0.0,
-        "max_drawdown": max_drawdown(raw_equity),
-        "calmar": 0.0,
+        "cagr": None,
+        "volatility": None,
+        "sharpe": None,
+        "sortino": None,
+        "max_drawdown": None if duplicates or observed < 2 else max_drawdown(raw_equity),
+        "calmar": None,
         "turnover": turnover,
         "cost_drag": cost_drag,
-        "information_ratio": 0.0,
+        "information_ratio": None,
+        "annualisation_basis": None,
+        "unavailable_reason": reason,
+        "ratio_unavailable_reasons": "",
         **_payoff_diagnostics(pd.Series(dtype=float)),
-        **tail_event_diagnostics(raw_equity, benchmark=benchmark),
+        **(_empty_tail_diagnostics() if duplicates else tail_event_diagnostics(raw_equity, benchmark=benchmark)),
     }
 
 
