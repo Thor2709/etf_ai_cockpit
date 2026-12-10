@@ -461,6 +461,8 @@ def invested_capital(equity: float | None, ib_debt: float | None, lease: float |
 
 
 def roic(nopat_value: float | None, capital_open: float | None, capital_close: float | None) -> Metric:
+    """Closing-capital ROIC; capital_open is validated (finite, positive) and is not part of the denominator."""
+
     key, label = "roic", "Return on invested capital"
     formula = "NOPAT / invested_capital"
     if (_finite(nopat_value) is None or _finite(capital_close) is None

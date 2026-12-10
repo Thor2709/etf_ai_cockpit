@@ -875,3 +875,149 @@ def test_k04_6_a_negative_minority_interest_with_unverified_parent_income_is_blo
 
 def test_k05_3_the_esef_share_rule_says_that_a_later_filing_can_withhold_a_count() -> None:
     assert "a later filing can withhold" in str(src.parse_esef_statement_facts.__doc__)
+
+
+# ----- A-05: closing-capital ROIC; cash-only label ------------------------------------------------------------------
+
+def test_a05_1_roic_divides_by_closing_capital_and_the_opening_balance_is_only_a_guard() -> None:
+    assert sm.roic(20.0, 100.0, 200.0).value == pytest.approx(0.10, abs=1e-15)
+    assert sm.roic(20.0, 5000.0, 200.0).value == pytest.approx(0.10, abs=1e-15)  # the size of the opening does not enter
+    assert sm.roic(20.0, 0.0, 200.0).status == sm.NOT_MEANINGFUL  # a guard, not a denominator
+    assert "Closing-capital ROIC" in str(sm.roic.__doc__)  # T-A05 (IT-029): the docstring states the definition
+
+
+def _roic_periods(**overrides) -> list[sm.Period]:
+    """NOPAT 70 (EBIT 100, tax rate 30 %); equity 400 + debt 100 = 500 before cash; no minority interest."""
+
+    values = dict(ebit=100.0, pretax_income=100.0, income_tax=30.0, minority_interest=0.0, equity_parent=400.0, ib_debt=100.0,
+                  lease_liabilities=0.0, total_assets=1400.0, total_liabilities=1000.0)
+    values.update(overrides)
+    return [_period(2024, **values), _period(2025, **values)]
+
+
+def test_a05_2_cash_only_capital_stays_available_and_says_so() -> None:
+    cash_only = _metrics(_roic_periods(cash_sti=None, cash=50.0))["roic"]
+    assert cash_only.value == pytest.approx(70.0 / 450.0, rel=1e-12) and cash_only.status == sm.OK
+    assert "short-term investments are unknown; invested capital uses reported cash only" in str(cash_only.reason)
+    reported = _metrics(_roic_periods(cash_sti=150.0))["roic"]  # cash 50 and investments 100 reported
+    assert reported.value == pytest.approx(0.20, rel=1e-12) and "uses reported cash only" not in str(reported.reason)
+
+
+# ----- A-14: modified accounting scores are marked as variants; no published threshold in the code --------------------
+
+_VARIANT_NOTE = "variant: thresholds published for the original model are not validated for this variant"
+
+
+def test_a14_1_the_three_registry_notes_mark_the_variant() -> None:
+    for key in ("piotroski_f", "altman_z", "beneish_m"):
+        assert _VARIANT_NOTE in FORMULA_REGISTRY[key].note, key  # T-A14 (QUAL-01, QUAL-02, QUAL-03)
+
+
+_F_PREV = dict(net_income_parent=10.0, cfo=15.0, total_assets=100.0, ib_debt=50.0, current_assets=120.0, current_liabilities=100.0,
+               gross_profit=40.0, revenue=100.0, share_issuance=0.0)
+_F_CUR = dict(_F_PREV, net_income_parent=15.0, cfo=40.0, total_assets=200.0, current_assets=150.0, gross_profit=67.5, revenue=150.0)
+
+
+def test_a14_2_piotroski_reads_roa_and_turnover_on_ending_assets() -> None:
+    # Assets 100 then 100 (prior year), 100 then 200 (current year). The canonical model divides by beginning assets:
+    # ROA 15 / 100 = 15 % > 10 % (True) and turnover 150 / 100 = 1.5 > 1.0 (True). This variant divides by ending assets:
+    # 15 / 200 = 7.5 % < 10 % and 150 / 200 = 0.75 < 1.0, so both tests score False. Known difference (T-A14, QUAL-01).
+    assert sm.piotroski_f(_F_CUR, _F_PREV).value == 7.0
+    assert sm.piotroski_f(dict(_F_CUR, net_income_parent=21.0), _F_PREV).value == 8.0  # 10.5 % > 10 %: only ROA-up flips
+    assert sm.piotroski_f(dict(_F_CUR, revenue=210.0, gross_profit=94.5), _F_PREV).value == 8.0  # 1.05 > 1.0: only turnover flips
+    both = dict(_F_CUR, net_income_parent=21.0, revenue=210.0, gross_profit=94.5)
+    assert sm.piotroski_f(both, _F_PREV).value == 9.0
+
+
+def test_a14_3_beneish_lvgi_is_total_liabilities_over_total_assets() -> None:
+    prev = dict(_BENEISH_PREV, total_assets=1000.0, total_liabilities=500.0)
+    flat = sm.beneish_m(dict(_BENEISH_CUR, total_assets=1000.0, total_liabilities=500.0), prev).value  # LVGI 1.0
+    up = sm.beneish_m(dict(_BENEISH_CUR, total_assets=1000.0, total_liabilities=700.0), prev).value  # (70 / 100) / (50 / 100) = 1.4
+    assert up - flat == pytest.approx(-0.327 * (1.4 - 1.0), rel=1e-9)  # only the LVGI term moves
+
+
+def test_a14_4_no_published_threshold_of_the_three_scores_appears_in_the_code() -> None:
+    import re
+    from pathlib import Path
+
+    import etf_cockpit
+
+    literal = re.compile(r"(?<![\d.])(?:-2\.22|-1\.78|1\.81|2\.99)(?!\d)")  # M > -2.22, -1.78; Z 1.81 / 2.99
+    root = Path(etf_cockpit.__file__).parent
+    found = [f"{path.relative_to(root)}:{number}" for folder in ("analysis", "app") for path in sorted((root / folder).rglob("*.py"))
+             for number, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1) if literal.search(line)]
+    assert found == []  # T-A14: thresholds of the original models are not validated for these variants
+
+
+# ----- C-02 (IT-037): a metric set states its own minimum input count -------------------------------------------------
+
+_SET_KEYS = ("earnings_yield", "fcf_yield", "ebit_ev_yield", "pe_history_percentile")
+
+
+def _set_component(scores, **spec_extra):
+    sets = {"tiny": {"sectors": ["Utilities"], "value": {key: 1 for key in _SET_KEYS}, **spec_extra}}
+    config = {**CONFIG, "scoring": {**CONFIG["scoring"], "metric_sets": sets}}
+    builder = _Builder("T", [], DECISION, _market(), None, config, None, None, sector="Utilities")
+    subs = [se.SubScore(key, key, 0.1, "0.1", score, None if score is not None else "missing") for key, score in zip(_SET_KEYS, scores)]
+    return builder._assemble("stock_value", "Value", subs, "value", "test", "2026-01-01", "fresh")
+
+
+def test_c02_7_a_set_applies_its_own_minimum_in_place_of_the_group_minimum() -> None:
+    assert _set_component([10.0, 6.0, None, None], value_min_inputs=3).score_10 is None  # the group minimum 2 would score it
+    assert _set_component([10.0, 6.0, 2.0, None], value_min_inputs=3).score_10 == pytest.approx(6.0)
+    assert _set_component([10.0, None, None, None], value_min_inputs=1).score_10 == pytest.approx(10.0)  # a lower minimum counts too
+
+
+@pytest.mark.parametrize("minimum", [None, 0, 5, True, "3", 2.5])
+def test_c02_8_a_set_without_a_valid_minimum_is_not_scored_and_says_why(minimum) -> None:
+    extra = {} if minimum is None else {"value_min_inputs": minimum}
+    component = _set_component([10.0, 6.0, 2.0, 8.0], **extra)  # all four inputs scored: only the missing minimum withholds the score
+    assert component.score_10 is None and "metric set tiny has no valid value_min_inputs" in component.why
+
+
+def test_c02_8_a_stock_without_a_set_is_scored_with_the_group_minimum() -> None:
+    builder = _Builder("T", [], DECISION, _market(), None, CONFIG, None, None, sector="Utilities")
+    subs = [se.SubScore(key, key, 0.1, "0.1", score, None) for key, score in zip(_SET_KEYS, (10.0, 6.0, None, None))]
+    assert builder._assemble("stock_value", "Value", subs, "value", "test", "2026-01-01", "fresh").score_10 == pytest.approx(8.0)
+
+
+# ----- C-08 (RET-04): the annual opening balance lies 325 to 405 days before the end (tests only) ---------------------
+
+_ASSET_END = date(2025, 12, 31)
+
+
+def _assets_period(end: date, assets: float) -> sm.Period:
+    return sm.Period(end, "FY", datetime(2026, 1, 15, tzinfo=UTC), "EUR", "sec_edgar", {"total_assets": assets})
+
+
+@pytest.mark.parametrize("days, found", [(364, True), (371, True), (325, True), (405, True), (324, False), (406, False)])
+def test_c08_1_the_opening_balance_is_found_from_325_to_405_days_back(days: int, found: bool) -> None:
+    periods = [_assets_period(_ASSET_END, 120.0), _assets_period(_ASSET_END - timedelta(days=days), 100.0)]
+    opening = sm.opening_balance(periods, _ASSET_END, ["total_assets"])
+    assert (opening is not None) is found
+
+
+def test_c08_1_the_asset_growth_column_is_nan_outside_the_interval(tmp_path) -> None:
+    import etf_cockpit.application.rank_validation_service as service
+
+    days = (364, 371, 325, 405, 324, 406)
+    rows = []
+    for index, back in enumerate(days):
+        for end, assets, known in ((_ASSET_END - timedelta(days=back), 100.0, "2026-01-15"), (_ASSET_END, 120.0, "2026-02-15")):
+            rows.append({"instrument_id": f"I{index}", "period_end": end.isoformat(), "period_type": "FY", "fiscal_year": end.year,
+                         "currency": "EUR", "source": "sec_edgar", "source_ref": f"acc-{index}-{end}", "known_at": f"{known}T12:00:00Z",
+                         "total_assets": assets})
+    path = store.store_paths(tmp_path)["periods"]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(rows).reindex(columns=store.PERIOD_COLUMNS).to_parquet(path)
+    shadow = service._shadow_rows(tmp_path, pd.DataFrame(), cache=False)
+    latest = shadow[shadow["effective_at"] == _ASSET_END.isoformat()].sort_values("known_at").groupby("instrument_id").last()
+    got = [float(latest.loc[f"I{index}", "asset_growth_neg"]) for index in range(len(days))]
+    assert got[:4] == [pytest.approx(-0.2)] * 4  # 120 / 100 - 1 = 0.2, negated
+    assert all(math.isnan(value) for value in got[4:])
+
+
+def test_c08_2_the_nearest_candidate_is_the_opening_balance() -> None:
+    near, far = _assets_period(_ASSET_END - timedelta(days=360), 100.0), _assets_period(_ASSET_END - timedelta(days=372), 90.0)
+    for periods in ([near, far], [far, near]):  # 5 days from the target against 7 days
+        assert sm.opening_balance(periods, _ASSET_END, ["total_assets"]).values["total_assets"] == 100.0
