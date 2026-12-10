@@ -151,7 +151,12 @@ class CostEstimate:
 
 @dataclass(frozen=True)
 class PortfolioCostEstimate:
-    """Aggregate immutable estimate used by rebalance and backtest consumers."""
+    """Aggregate immutable estimate used by rebalance and backtest consumers.
+
+    ``capacity_eur`` is the sum of the single-order capacities. ``composition_capacity_eur`` is the
+    largest total rebalance in the same proportions that no order exceeds (None when an order has no
+    capacity or there is no order).
+    """
 
     model_id: str
     total_order_value_eur: float
@@ -160,6 +165,9 @@ class PortfolioCostEstimate:
     capacity_eur: float | None
     estimates: tuple[CostEstimate, ...]
     execution_allowed: bool = False
+    composition_capacity_eur: float | None = None
+    capacity_unknown_instruments: tuple[str, ...] = ()
+    capacity_exceeded_instruments: tuple[str, ...] = ()
 
 
 _BROKER_FILL_AUTHORITIES = frozenset({"imported_broker_fills", "imported_broker_fill", "broker_fill"})
@@ -225,7 +233,9 @@ def estimate_execution_cost(
     per_instrument = getattr(config.costs, "per_etf", {}).get(instrument, {})
     model = config.costs.cost_model
     model_id = str(getattr(model, "model_version", COST_MODEL_ID) or COST_MODEL_ID)
-    stress = max(0.0, _finite(stress_multiplier, 1.0))
+    # A negative, NaN or boolean multiplier is not a scenario: it is ignored (1.0) and labelled.
+    stress_input = _valid_quote(stress_multiplier)
+    stress = 1.0 if stress_input is None else stress_input
     if order_type not in {"market", "limit"}:
         order_type = "market"
     session_name = str(session or "continuous").strip().lower() or "continuous"
@@ -270,8 +280,9 @@ def estimate_execution_cost(
     volatility, volatility_calibrated = _calibration_value(calibration, "daily_volatility", _valid_quote(daily_volatility) if _valid_quote(daily_volatility) is not None else _non_negative(per_instrument.get("daily_volatility", 0.0)))
     configured_fx = getattr(model, "fx_conversion_bps", 0.0)
     configured_gap = getattr(model, "gap_stress_bps", 0.0)
-    fx = _non_negative(configured_fx if fx_bps is None else fx_bps)
-    gap = _non_negative(configured_gap if gap_bps is None else gap_bps)
+    fx_override, gap_override = _valid_quote(fx_bps), _valid_quote(gap_bps)
+    fx = _non_negative(configured_fx) if fx_override is None else fx_override
+    gap = _non_negative(configured_gap) if gap_override is None else gap_override
     commission = _non_negative(getattr(model, "default_commission_eur", 0.0))
     commission *= max(1.0, _finite(getattr(model, "commission_stress_multiplier", 1.0), 1.0))
     coefficient = _non_negative(per_instrument.get("impact_coefficient_bps", getattr(model, "impact_coefficient_bps", 25.0)))
@@ -356,9 +367,15 @@ def estimate_execution_cost(
     for label, supplied, valid in (
         ("quoted_spread", quoted_spread_bps, quoted_spread),
         ("realised_slippage", realised_slippage_bps, realised_slippage),
+        ("fx", fx_bps, fx_override),
+        ("gap", gap_bps, gap_override),
     ):
         if supplied is not None and valid is None:
             assumptions.append(f"invalid_{label}_ignored")
+    if stress_input is None:
+        assumptions.append("invalid_stress_multiplier_ignored")
+    if stress < 1.0:
+        assumptions.append("cost_relief_scenario_not_net_alpha_evidence")
     payload = {
         "model_id": model_id,
         "instrument_id": instrument,
@@ -379,6 +396,10 @@ def estimate_execution_cost(
         "session_multiplier": round(session_multiplier, 8),
         "uncertainty_multiplier": round(uncertainty, 8),
         "stress_multiplier": round(stress, 8),
+        "side": side,
+        "evidence_class": evidence_class,
+        "data_quality": quality,
+        "spread_known": bool(spread_known),
     }
     estimate_id = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()[:16]
     return CostEstimate(
@@ -404,7 +425,7 @@ def estimate_execution_cost(
         side=side,
         evidence_class=evidence_class,
         spread_range_bps=(round(spread_range[0], 8), round(spread_range[1], 8)),
-        precise_alpha_claims_blocked=not (spread_calibrated and slippage_calibrated and spread_known),
+        precise_alpha_claims_blocked=stress < 1.0 or not (spread_calibrated and slippage_calibrated and spread_known),
     )
 
 
@@ -430,7 +451,7 @@ def estimate_rebalance_cost(
         estimate_execution_cost(
             config,
             instrument_id,
-            portfolio_value * abs(weight_change),
+            portfolio_value * weight_change,
             stress_multiplier=stress_multiplier,
             adv_eur=(adv_eur_by_instrument or {}).get(instrument_id),
             conservative_tier=instrument_id in conservative,
@@ -441,6 +462,14 @@ def estimate_rebalance_cost(
     total_order_value = sum(item.order_value_eur for item in estimates)
     total_cost = sum(item.total_cost_eur for item in estimates)
     capacity_values = [item.capacity_eur for item in estimates if item.capacity_eur is not None]
+    orders = [item for item in estimates if item.order_value_eur > 0]
+    unknown = tuple(item.instrument_id for item in orders if item.capacity_eur is None)
+    exceeded = tuple(item.instrument_id for item in orders if item.capacity_status == "exceeds_configured_participation")
+    composition = (
+        None
+        if unknown or not orders
+        else round(min(item.capacity_eur * total_order_value / item.order_value_eur for item in orders), 8)  # type: ignore[operator]
+    )
     return PortfolioCostEstimate(
         model_id=estimates[0].model_id if estimates else str(getattr(config.costs.cost_model, "model_version", COST_MODEL_ID) or COST_MODEL_ID),
         total_order_value_eur=round(total_order_value, 8),
@@ -448,6 +477,9 @@ def estimate_rebalance_cost(
         weighted_cost_bps=round(total_cost / total_order_value * 10_000.0, 8) if total_order_value else 0.0,
         capacity_eur=round(sum(capacity_values), 8) if capacity_values else None,
         estimates=estimates,
+        composition_capacity_eur=composition,
+        capacity_unknown_instruments=unknown,
+        capacity_exceeded_instruments=exceeded,
     )
 
 
