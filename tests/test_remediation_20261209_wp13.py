@@ -680,6 +680,93 @@ def test_g03_4_the_committed_golden_pins_the_exclusion_list() -> None:
 
 def test_g03_5_the_tracked_copy_has_the_pinned_structure() -> None:
     payload = json.loads((_REPO_ROOT / _TRACKED_COPY).read_text(encoding="utf-8"))
-    assert set(payload) == {"schema_version", "revision", "allow_cross_tier_duplicates", "records"}
+    # T-G03 (root decision 2026-12-10): writer emits policy_profiles; SPEC count of 4 is wrong
+    assert set(payload) == {
+        "schema_version",
+        "revision",
+        "allow_cross_tier_duplicates",
+        "records",
+        "policy_profiles",
+    }
     assert payload["schema_version"] == 3
     assert isinstance(payload["records"], list) and payload["records"]
+
+
+# --------------------------------------------------------------------------------------
+# T-J11a: free-space check before a group write
+# --------------------------------------------------------------------------------------
+
+_HEADROOM = 64 * 1024 * 1024
+
+
+def _fake_free(monkeypatch: pytest.MonkeyPatch, free: int) -> None:
+    import collections
+    import shutil
+
+    usage = collections.namedtuple("usage", "total used free")
+    monkeypatch.setattr(shutil, "disk_usage", lambda _path: usage(10**12, 0, free))
+
+
+def _group_requests(paths: list[Path]) -> list:
+    from etf_cockpit.core.atomic_io import AtomicWriteRequest
+
+    return [AtomicWriteRequest(path, b"n" * 100, lambda _p: None) for path in paths]
+
+
+def test_j11_1_group_write_checks_free_space_for_new_old_and_headroom(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import errno
+
+    from etf_cockpit.core.atomic_io import atomic_write_group
+
+    paths = [tmp_path / "a.bin", tmp_path / "b.bin"]
+    for path in paths:
+        path.write_bytes(b"o" * 80)
+    need = 2 * 100 + 2 * 80 + _HEADROOM
+    assert need == 67_109_224
+    _fake_free(monkeypatch, need - 1)
+    with pytest.raises(OSError) as raised:
+        atomic_write_group(_group_requests(paths))
+    assert raised.value.errno == errno.ENOSPC
+    assert str(need) in str(raised.value) and str(need - 1) in str(raised.value)
+    assert [p.read_bytes() for p in paths] == [b"o" * 80, b"o" * 80]
+    assert not (tmp_path / ".atomic-transactions").exists()
+    assert sorted(p.name for p in tmp_path.iterdir() if p.is_file()) == ["a.bin", "b.bin"]
+    _fake_free(monkeypatch, need)
+    atomic_write_group(_group_requests(paths))
+    assert [p.read_bytes() for p in paths] == [b"n" * 100, b"n" * 100]
+
+
+def test_j11_2_a_new_destination_has_no_old_size_term(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import errno
+
+    from etf_cockpit.core.atomic_io import atomic_write_group
+
+    paths = [tmp_path / "a.bin", tmp_path / "b.bin"]
+    need = 2 * 100 + _HEADROOM
+    _fake_free(monkeypatch, need - 1)
+    with pytest.raises(OSError) as raised:
+        atomic_write_group(_group_requests(paths))
+    assert raised.value.errno == errno.ENOSPC
+    assert not (tmp_path / ".atomic-transactions").exists()
+    assert not any(path.exists() for path in paths)
+    _fake_free(monkeypatch, need)
+    atomic_write_group(_group_requests(paths))
+    assert all(path.read_bytes() == b"n" * 100 for path in paths)
+
+
+# --------------------------------------------------------------------------------------
+# T-L14: parity capture pins the exclusion of the migration markers
+# --------------------------------------------------------------------------------------
+
+
+def test_l14_1_schema_version_marker_folders_are_excluded(tmp_path: Path) -> None:
+    # T-L14 (X-17): migration markers are run state, not schema; the exclusion is pinned.
+    for relative in ("data/.schema_versions/a.json", "data/x/.schema_versions/b.json", "data/x/c.json"):
+        target = tmp_path / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text('{"k": 1}', encoding="utf-8")
+    assert set(_persisted_section(tmp_path)["files"]) == {"data/x/c.json"}  # type: ignore[arg-type]
