@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 from datetime import date, datetime, time, timezone
 from functools import lru_cache
 import json
@@ -438,23 +439,26 @@ def validate_holdings(
     for etf_id in unknown_etfs:
         issues.append(DataQualityIssue(etf_id, "block", "unknown_holding_etf", "Holding is not present in the configured ETF universe."))
 
-    fx_lookup = _fx_lookup(fx_rates, effective_as_of)
     base_currency = config.targets.base_currency.upper()
+    from etf_cockpit.data.fx_data import MINOR_UNIT_MAJOR_CURRENCY, major_currency  # fx_data imports this module
 
     for _, row in frame.iterrows():
         etf_id = str(row["etf_id"])
         if row["units"] < 0 or row["market_price"] <= 0 or row["market_value_eur"] < 0 or row["current_weight"] < 0:
             issues.append(DataQualityIssue(etf_id, "block", "invalid_holding_value", "Units, price, value or weight is invalid."))
 
-        holding_currency = _holding_currency(row, universe, base_currency)
-        if not holding_currency:
+        holding_label = _holding_currency(row, universe, base_currency)
+        if not holding_label:
             issues.append(DataQualityIssue(etf_id, "block", "missing_holding_currency", "Holding currency is missing."))
-            holding_currency = base_currency
+            holding_label = base_currency
+        # T-K04c (AUD-014.c): a minor-unit label (GBp) prices in hundredths of its major currency.
+        holding_currency = major_currency(holding_label) or holding_label.upper()
+        price_scale = 0.01 if holding_label in MINOR_UNIT_MAJOR_CURRENCY else 1.0
 
         fx_rate = 1.0
         fx_date: date | None = None
         if holding_currency != base_currency:
-            fx_match = fx_lookup.get((holding_currency, base_currency))
+            fx_match = _fx_lookup(fx_rates, effective_as_of, holding_currency, base_currency)
             if fx_match is None:
                 issues.append(
                     DataQualityIssue(
@@ -488,7 +492,7 @@ def validate_holdings(
                         )
                     )
 
-        expected_value = float(row["units"]) * float(row["market_price"]) * fx_rate
+        expected_value = float(row["units"]) * float(row["market_price"]) * price_scale * fx_rate
         market_value = float(row["market_value_eur"])
         tolerance = max(1.0, abs(market_value) * 0.01)
         if abs(expected_value - market_value) > tolerance:
@@ -593,30 +597,30 @@ def validate_holdings(
 
 
 def _holding_currency(row: pd.Series, universe: dict[str, object], base_currency: str) -> str:
+    """Currency label of a holding; a minor-unit label (GBp, ZAc) keeps its case."""
+
     if "currency" in row.index and pd.notna(row["currency"]) and str(row["currency"]).strip():
-        return str(row["currency"]).strip().upper()
-    etf = universe.get(str(row["etf_id"]))
-    currency = getattr(etf, "currency", None) if etf is not None else None
-    return str(currency or base_currency).strip().upper()
+        label = str(row["currency"]).strip()
+    else:
+        etf = universe.get(str(row["etf_id"]))
+        label = str(getattr(etf, "currency", None) or base_currency).strip()
+    from etf_cockpit.data.fx_data import MINOR_UNIT_MAJOR_CURRENCY
+
+    return label if label in MINOR_UNIT_MAJOR_CURRENCY else label.upper()
 
 
-def _fx_lookup(fx_rates: pd.DataFrame | None, effective_as_of: date) -> dict[tuple[str, str], tuple[float, date]]:
+def _fx_lookup(fx_rates: pd.DataFrame | None, effective_as_of: date, currency: str, base_currency: str) -> tuple[float, date] | None:
+    """Rate and day of currency -> base from the canonical FX snapshot of the newest day that quotes the currency, known by the holdings date.
+
+    Direct, inverse and cross legs of that one day answer. A snapshot that is only too old still answers, so the age tiers of the caller apply.
+    """
+
+    from etf_cockpit.data.fx_data import build_fx_rate_snapshot, fx_cross_rate
+
     if fx_rates is None or fx_rates.empty:
-        return {}
-    required = {"as_of_date", "base_currency", "quote_currency", "rate"}
-    if not required.issubset(fx_rates.columns):
-        return {}
-    frame = fx_rates.copy()
-    frame["as_of_date"] = pd.to_datetime(frame["as_of_date"], errors="coerce").dt.date
-    frame["rate"] = pd.to_numeric(frame["rate"], errors="coerce")
-    frame["base_currency"] = frame["base_currency"].fillna("").astype(str).str.upper().str.strip()
-    frame["quote_currency"] = frame["quote_currency"].fillna("").astype(str).str.upper().str.strip()
-    frame = frame.dropna(subset=["as_of_date", "rate"])
-    frame = frame[np.isfinite(frame["rate"]) & (frame["rate"] > 0) & (frame["as_of_date"] <= effective_as_of)]
-    if frame.empty:
-        return {}
-    lookup: dict[tuple[str, str], tuple[float, date]] = {}
-    for (base, quote), group in frame.groupby(["base_currency", "quote_currency"], sort=False):
-        latest = group.sort_values("as_of_date").iloc[-1]
-        lookup[(str(base), str(quote))] = (float(latest["rate"]), latest["as_of_date"])
-    return lookup
+        return None
+    snapshot = build_fx_rate_snapshot(fx_rates, decision_time=effective_as_of, known_at=effective_as_of, currency=currency)
+    if not snapshot.rates or snapshot.as_of_date is None:
+        return None
+    cross = fx_cross_rate(replace(snapshot, available=True), currency, base_currency)
+    return None if cross is None else (cross.rate, snapshot.as_of_date)
