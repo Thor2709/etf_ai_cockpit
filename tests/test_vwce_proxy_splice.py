@@ -130,7 +130,8 @@ def test_import_writes_only_the_reference_files_and_no_price_or_settings_file(tm
     reference = tmp_path / "data" / "reference"
     assert sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*")
                   if p.is_file() and not p.name.startswith(".atomic")) == [
-        "data/reference/vwce_proxy_vwrl_as.json", "data/reference/vwce_proxy_vwrl_as.parquet"]
+        "data/reference/vwce_proxy_vwrl_as.json", "data/reference/vwce_proxy_vwrl_as.parquet",
+        "data/reference/vwce_proxy_vwrl_as_quarantine.parquet"]  # B-16: a clean import writes an empty quarantine file
     assert written == reference / "vwce_proxy_vwrl_as.parquet"
     stored = pd.read_parquet(written)
     manifest = json.loads((reference / "vwce_proxy_vwrl_as.json").read_text(encoding="utf-8"))
@@ -235,10 +236,11 @@ def _proxy_history() -> pd.DataFrame:
     )
 
 
-def _rank_report(root: Path, benchmark_id: str, inputs: dict[str, Path]) -> dict[str, object]:
+def _rank_report(root: Path, benchmark_id: str, inputs: dict[str, Path], reconstructed: bool = False) -> dict[str, object]:
     from etf_cockpit.application.rank_validation_service import build_rank_validation_report
 
-    return build_rank_validation_report(root=root, years=(1,), benchmark_id=benchmark_id, **inputs)
+    return build_rank_validation_report(
+        root=root, years=(1,), benchmark_id=benchmark_id, reconstructed_pit=reconstructed, **inputs)
 
 
 def _text(report: dict[str, object]) -> str:
@@ -305,17 +307,19 @@ def test_rank_validation_vwce_comparator_uses_the_proxy_and_fails_closed_to_stor
     pd.read_parquet(bad).assign(adjusted_close=lambda frame: frame["adjusted_close"] * 1.01).to_parquet(bad)
     vwce, other = _rank_inputs(tmp_path), _rank_inputs(tmp_path, "VWCX")
 
-    used = _rank_report(with_proxy, "VWCE", vwce)  # check 1: decision dates before the splice get proxy returns
+    used = _rank_report(with_proxy, "VWCE", vwce, True)  # check 1: decision dates before the splice get proxy returns
     times, _ = window_decision_times(pd.read_parquet(vwce["prices_path"]), 1, step_sessions=21, holding_period_sessions=21)
     before = sum(text[:10] < "2019-07-29" for text in times)
     assert before > 0 and used["benchmark_proxy"]["status"] == "used"
-    assert used["windows"][0]["benchmark_proxy"] == {"proxy_source_id": "VWRL.AS", "proxy_decision_dates": before}
+    assert used["windows"][0]["benchmark_proxy"] == {
+        "proxy_source_id": "VWRL.AS", "proxy_decision_dates": before, "pit_basis": "reconstructed"}
 
-    baseline = _text(_rank_report(with_proxy, "VWCX", other)).replace("VWCX", "VWCE")  # stored rows only
-    assert _text(_rank_report(without, "VWCX", other)).replace("VWCX", "VWCE") == baseline  # check 3: other ids unchanged
+    baseline = _text(_rank_report(with_proxy, "VWCX", other, True)).replace("VWCX", "VWCE")  # stored rows only
+    assert _text(_rank_report(without, "VWCX", other, True)).replace("VWCX", "VWCE") == baseline  # check 3: other ids unchanged
     for root, reason in ((without, "proxy_file_missing"), (tampered, "proxy_hash_mismatch")):  # check 2
-        report = _rank_report(root, "VWCE", vwce)
-        assert report.pop("benchmark_proxy") == {"status": "unavailable", "reason": reason, "proxy_source_id": "VWRL.AS"}
+        report = _rank_report(root, "VWCE", vwce, True)
+        assert report.pop("benchmark_proxy") == {
+            "status": "unavailable", "reason": reason, "proxy_source_id": "VWRL.AS", "pit_basis": "reconstructed"}
         assert _text(report) == baseline
 
     import pyarrow

@@ -62,6 +62,7 @@ from etf_cockpit.portfolio.benchmark_reference import (
 )
 
 
+_MEMBERSHIP_COLUMNS = {"instrument_id", "valid_from", "valid_to", "known_at", "snapshot_date", "snapshot_complete"}
 _PRICE_RELATIVE = Path("data") / "validated" / "prices" / "prices_daily.parquet"
 _FX_RELATIVE = Path("data") / "clean" / "fx.parquet"
 _DEFAULT_SCOPE = "listing:euronext_oslo:all"
@@ -460,7 +461,7 @@ def build_rank_validation_report(
         population = {
             text: frozenset(active["instrument_id"]) for text in times
             if not isinstance(active := active_members(inputs, pd.Timestamp(text), base_policy.minimum_universe_support), str)
-        }
+        } if _MEMBERSHIP_COLUMNS <= set(memberships.columns) else None  # no dated membership: the replay is insufficient anyway
         evidence, skipped = price_momentum_risk_evidence(prices, times, population=population)
         benchmark = (
             forward_comparator_frame(
