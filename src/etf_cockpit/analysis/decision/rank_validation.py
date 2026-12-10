@@ -881,8 +881,7 @@ def promotion_decision(
     candidate_stats = candidate if _metric_available(candidate) else {}
     paired_lower_bounds: dict[str, float | None] = {}
     if report.status == "available" and _metric_available(qv) and _metric_available(v3):
-        paired_lower_bounds["QV_minus_v3"] = _paired_lower(report, "QV", "v3")
-        champion_lower = paired_lower_bounds["QV_minus_v3"]
+        champion_lower = _paired_lower(report, "QV", "v3")
         if champion_lower is None or champion_lower <= 0:
             status = "stay_on_v3"
             reason = "QV is not shown better than v3 on the frozen holdout (paired lower 95 % bound not above 0)"
