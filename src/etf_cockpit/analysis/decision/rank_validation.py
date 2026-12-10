@@ -2693,6 +2693,7 @@ def run_stored_rank_validation(
     policy: RankValidationPolicy,
     holdout_fraction: float = _HOLDOUT_FRACTION,
     inputs: ReplayInputs | None = None,
+    holdout_release: Collection[str] | None = None,
 ) -> tuple[RankReplayReport, RankValidationReport]:
     """Fix the holdout from requested dates, then replay and validate.
 
@@ -2725,7 +2726,8 @@ def run_stored_rank_validation(
             replay, holdout, f"terminal holdout dates without replay evidence: {', '.join(missing)}"
         )
     return replay, evaluate_rank_validation(
-        replay, holdout_decision_times=holdout, prices=stamped, policy=policy, inputs=inputs
+        replay, holdout_decision_times=holdout, prices=stamped, policy=policy, inputs=inputs,
+        holdout_release=holdout_release,
     )
 
 

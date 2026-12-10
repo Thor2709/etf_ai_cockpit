@@ -366,3 +366,214 @@ def test_s01_13_without_an_ecb_rates_file_the_section_is_unavailable(tmp_path, m
     assert section == {"status": "unavailable", "reason": "ecb_cash_rates_missing"}
     for label in ("price_factors", "fundamental_factors"):
         assert without["windows"][0]["sections"][label] == with_rates["windows"][0]["sections"][label]
+
+
+# ---------------------------------------------------------------- T-S02b (S-02 integration, report words)
+# The series are injected through ``service._s02_series``; the replay and the metrics are not under test here.
+
+from etf_cockpit.data.local_storage import TransactionalStore  # noqa: E402
+
+_NOW = datetime(2030, 1, 1, tzinfo=timezone.utc)
+_STEP = 21
+_GRID = pd.bdate_range("2019-01-02", periods=90 * _STEP + 30)
+_REGISTERED = datetime.combine(_GRID[59 * _STEP].date() + timedelta(days=1), datetime.min.time(), tzinfo=timezone.utc)
+
+
+def _grid(count: int, last: int = 59) -> tuple[list[str], dict[str, str]]:
+    """``count`` decision times, step = holding = 21, delay 1: the end of a period is the entry of the next one."""
+
+    indices = [last - count + 1 + item for item in range(count)]
+    times = [f"{_GRID[index * _STEP].date().isoformat()}T23:59:59Z" for index in indices]
+    return times, {text: _GRID[(index + 1) * _STEP + 1].date().isoformat() for text, index in zip(times, indices)}
+
+
+def _trial(name: str = "a", *, level: float = 0.02, holding: int = 21, count: int = 36, last: int = 59, sha: str = "h1",
+           none_at: int | None = None, benchmarks=("VWCE", "VUSA")) -> dict:
+    times, ends = _grid(count, last)
+    runs = {}
+    for shift, benchmark in enumerate(benchmarks):
+        series = {text: level + 0.002 * math.sin(1.3 * (index + shift)) for index, text in enumerate(times)}
+        if none_at is not None and shift == 0:
+            series[times[none_at]] = None
+        runs[benchmark] = {"series": series, "rows_sha256": f"rows-{name}-{benchmark}-{count}"}
+    return {"ranker": name, "top_n": 5, "holding": holding, "definition_sha256": sha, "times": times,
+            "holdout_times": times[-math.ceil(count * 0.25):], "ends": ends, "runs": runs}
+
+
+@pytest.fixture
+def reads(monkeypatch) -> list:
+    seen: list = []
+
+    def series(run, times):
+        seen.append(tuple(times))
+        return [run["series"].get(text) for text in times]
+
+    monkeypatch.setattr(service, "_s02_series", series)
+    return seen
+
+
+def _s02(root, trials: dict, *, release: bool = False, now: datetime = _NOW) -> dict:
+    return service._s02_section(root, trials, window_years=3, release_holdout=release, now=now)
+
+
+def _records(root, kind: str) -> list:
+    with TransactionalStore(root, read_only=True) as store:
+        return list(store.list(kind))
+
+
+def test_s02_6_a_trial_is_registered_once_and_the_family_never_shrinks(tmp_path, reads) -> None:
+    root = tmp_path / "root"
+    first = _s02(root, {"a": _trial("a")})
+    again = _s02(root, {"a": _trial("a")})
+    (record,) = _records(root, "inference.trial")
+    assert record.entity_id == "a" and record.revision == 1  # the same definition: no second write
+    assert record.payload == {
+        "trial_id": "a", "definition_sha256": "h1", "ranker": "a", "top_n": 5, "holding_period_sessions": 21,
+        "benchmarks": ["VUSA", "VWCE"], "protocol_version": "s02-inference-v1", "registered_at": _NOW.isoformat(),
+        "prospective_periods": 12,
+    }
+    assert first["family_size"] == again["family_size"] == 1
+    with pytest.raises(service.InferenceLedgerError):
+        _s02(root, {"a": _trial("a", sha="other")})  # a changed definition is a new trial id
+    later = _s02(root, {"b": _trial("b")})
+    assert later["family_size"] == 2 and set(later["trials"]) == {"b"}  # "a" is not in this run and still counts
+
+
+def test_s02_7_a_default_run_reads_no_holdout_row(tmp_path, reads) -> None:
+    trial = _trial("a")
+    section = _s02(tmp_path / "root", {"a": trial})
+    assert section["holdout"] == {"status": "sealed"} and section["status"] == "supported_on_development"
+    assert _records(tmp_path / "root", "inference.stage_use") == []
+    assert reads and not set(trial["holdout_times"]) & {text for call in reads for text in call}
+
+
+def test_s02_7_a_release_run_reads_the_holdout_once_and_records_it(tmp_path, reads) -> None:
+    root = tmp_path / "root"
+    first = _s02(root, {"a": _trial("a")}, release=True)
+    assert first["holdout"]["status"] == "supported" and first["status"] == "supported_retrospective"
+    (record,) = _records(root, "inference.stage_use")
+    assert record.payload["stage"] == "holdout" and record.payload["trial_id"] == "a"
+    assert record.payload["result"] == first["holdout"] and len(record.payload["decision_times"]) == 9
+    reads.clear()
+    second = _s02(root, {"a": _trial("a")}, release=True)
+    (same,) = _records(root, "inference.stage_use")
+    assert second["holdout"] == first["holdout"] and same.revision == record.revision == 1
+    assert not set(_trial("a")["holdout_times"]) & {text for call in reads for text in call}  # the record answers
+
+
+def test_s02_7_an_overlapping_span_is_refused_for_another_trial_and_another_window(tmp_path, reads) -> None:
+    root = tmp_path / "root"
+    _s02(root, {"a": _trial("a")}, release=True)
+    other = _s02(root, {"c": _trial("c")}, release=True)  # another trial, the same span
+    assert other["holdout"] == {"status": "refused", "reason": "holdout_already_used"}
+    assert other["status"] == "supported_on_development"
+    longer = _s02(root, {"a": _trial("a", count=48)}, release=True)  # the same trial, a longer window: another span
+    assert longer["holdout"] == {"status": "refused", "reason": "holdout_already_used"}
+    assert len(_records(root, "inference.stage_use")) == 1
+
+
+def test_s02_7_a_failed_development_stage_reads_no_holdout_row(tmp_path, reads) -> None:
+    trial = _trial("n", level=-0.02)
+    section = _s02(tmp_path / "root", {"n": trial}, release=True)
+    assert section["status"] == "not_supported" and section["holdout"] == {"status": "sealed"}
+    assert _records(tmp_path / "root", "inference.stage_use") == []
+    assert not set(trial["holdout_times"]) & {text for call in reads for text in call}
+
+
+def test_s02_8_the_embargo_drops_the_last_period_before_the_holdout() -> None:
+    times, ends = _grid(36)
+    holdout = tuple(times[-9:])
+    development = service._s02_stage_times(times, holdout, ends)
+    assert len(holdout) == 9 and len(development) == 26
+    assert times[26] not in development and development == times[:26]
+    assert ends[times[26]] >= holdout[0][:10] and ends[times[25]] < holdout[0][:10]  # strict "before"
+
+
+_TEXT = {
+    "not_evaluable": "Not evaluable: period_without_return:VWCE.",
+    "supported_on_development": "Supported on development data only (exploratory).",
+    "supported_retrospective": "Supported on reconstructed history; no authority.",
+    "supported": "Supported.",
+}
+_FORBIDDEN = ("rejected", "confirmed", "proven", "significant")
+
+
+def _assert_words(section: dict, status: str) -> None:
+    assert section["status"] == status
+    if status == "not_supported":
+        assert section["text"].startswith("Not supported. The data could detect a mean excess return of ")
+        assert section["text"].endswith(" per period.")
+    else:
+        assert section["text"] == _TEXT[status]
+    assert not any(word in str(section).lower() for word in _FORBIDDEN)
+    assert section["promotion_applied"] is False and section["rank_authority"] is False
+    assert section["execution_allowed"] is False
+
+
+def test_s02_9_every_status_has_its_text_and_the_flags_stay_false(tmp_path, reads) -> None:
+    _assert_words(_s02(tmp_path / "a", {"x": _trial("x", none_at=3)}), "not_evaluable")
+    _assert_words(_s02(tmp_path / "b", {"x": _trial("x", level=-0.02)}), "not_supported")
+    _assert_words(_s02(tmp_path / "c", {"x": _trial("x")}), "supported_on_development")
+    _assert_words(_s02(tmp_path / "d", {"x": _trial("x")}, release=True), "supported_retrospective")
+    root = tmp_path / "e"
+    _s02(root, {"x": _trial("x")}, release=True, now=_REGISTERED)
+    _assert_words(_s02(root, {"x": _trial("x", count=48, last=71)}), "supported")
+
+
+def test_s02_11_the_prospective_stage_waits_for_its_periods_and_tests_once(tmp_path, reads) -> None:
+    root = tmp_path / "root"
+    _s02(root, {"x": _trial("x")}, release=True, now=_REGISTERED)  # registered after period 59 of the grid
+    pending = _s02(root, {"x": _trial("x", count=47, last=70)})  # 11 periods after the registration
+    assert pending["prospective"] == {"status": "pending", "periods": 11, "required": 12}
+    assert pending["status"] == "supported_retrospective"
+    assert [item.payload["stage"] for item in _records(root, "inference.stage_use")] == ["holdout"]
+    done = _s02(root, {"x": _trial("x", count=48, last=71)})  # 12 periods
+    assert done["prospective"]["status"] == "supported" and done["prospective"]["level"] == 0.95
+    assert done["status"] == "supported" and done["evidence_class"] == "prospective"
+    uses = [item for item in _records(root, "inference.stage_use") if item.payload["stage"] == "prospective"]
+    assert len(uses) == 1 and len(uses[0].payload["decision_times"]) == 12
+    more = _s02(root, {"x": _trial("x", count=50, last=73)})  # 14 periods: the first 12 are the test
+    again = [item for item in _records(root, "inference.stage_use") if item.payload["stage"] == "prospective"]
+    assert more["prospective"] == done["prospective"] and len(again) == 1 and again[0].revision == 1
+
+
+def test_s02_11_trials_with_overlapping_prospective_spans_share_the_level(tmp_path, reads) -> None:
+    root = tmp_path / "root"
+    _s02(root, {"x": _trial("x"), "y": _trial("y", level=0.001)}, release=True, now=_REGISTERED)
+    section = _s02(root, {"x": _trial("x", count=48, last=71), "y": _trial("y", level=0.001, count=48, last=71)})
+    assert section["selected_trial"] == "x" and section["prospective"]["level"] == 0.975
+
+
+def test_s02_12_only_a_passed_prospective_stage_gives_supported(tmp_path, reads) -> None:
+    root = tmp_path / "root"
+    retrospective = _s02(root, {"x": _trial("x")}, release=True)
+    assert retrospective["status"] == "supported_retrospective"
+    assert retrospective["evidence_class"] == "reconstructed_point_in_time"
+    assert retrospective["prospective"]["status"] == "pending"  # registered after every period of this grid: none yet
+
+
+def test_e10_1_a_negative_trial_stays_in_the_report_and_a_reversed_one_is_a_new_trial(tmp_path, reads) -> None:
+    root = tmp_path / "root"
+    negative = _s02(root, {"neg": _trial("neg", level=-0.02)})
+    assert negative["status"] == "not_supported" and negative["selected_trial"] == "neg"
+    for item in negative["development_adjusted"]["benchmarks"].values():
+        assert item["lower"] < 0 and item["mde"] > 0
+    both = _s02(root, {"neg": _trial("neg", level=-0.02), "rev": _trial("rev", level=0.02)})
+    assert set(both["trials"]) == {"neg", "rev"} and both["selected_trial"] == "rev"
+    assert both["trials"]["neg"]["development"]["status"] == "not_supported"
+    assert _records(root, "inference.stage_use") == [] and both["holdout"] == {"status": "sealed"}
+
+
+def test_s02_integration_a_default_report_registers_the_family_and_seals_every_holdout(tmp_path, monkeypatch) -> None:
+    world = _world(tmp_path)
+    window = _report(world, monkeypatch)["windows"][0]
+    section = window["sections"]["inference_s02"]
+    assert section["version"] == "s02-inference-v1" and section["window_years"] == 1
+    assert section["family_size"] == len(_records(world["root"], "inference.trial")) >= 2
+    assert {"s01_n1_h20", "s01_n1_h60"} <= set(section["trials"])
+    assert section["holdout"] == {"status": "sealed"} and _records(world["root"], "inference.stage_use") == []
+    assert section["promotion_applied"] is False and section["rank_authority"] is False and section["execution_allowed"] is False
+    for variant in window["sections"]["target_strategy_s01"]["variants"].values():
+        for part in variant["benchmarks"].values():
+            assert all(item["status"] == "sealed" for item in part["holdout"].values())  # S-02 alone releases a holdout
+
