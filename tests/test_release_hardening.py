@@ -507,6 +507,7 @@ def test_non_eur_holding_reconciles_with_explicit_dated_fx_rate() -> None:
                 "rate": 0.93,
                 "source": "test",
                 "staleness_status": "ok",
+                "ingested_at": "2026-06-25T18:00:00Z",  # T-K04c (AUD-014.c): the holdings check reads the FX snapshot known by the date
             }
         ]
     )
@@ -545,6 +546,7 @@ def test_stale_fx_rate_blocks_non_eur_holding_reconciliation() -> None:
                 "rate": 0.93,
                 "source": "test",
                 "staleness_status": "block",
+                "ingested_at": "2026-06-01T18:00:00Z",  # T-K04c (AUD-014.c): the holdings check reads the FX snapshot known by the date
             }
         ]
     )
