@@ -560,7 +560,7 @@ def _tail_metric_tiles(report: dict[str, object]) -> list[ft.Control]:
     multiplier = _finite_or_none(liquidity.get("multiplier"))
     return [
         tile("Tail VaR 95%", var_95, format_percent(var_95, decimals=2), "1-day loss, 5% tail quantile", "Too few return observations for a tail quantile."),
-        tile("Expected shortfall 95%", shortfall, format_percent(shortfall, decimals=2), "Mean 1-day loss beyond VaR", "Too few return observations for expected shortfall."),
+        tile("Expected shortfall 95%", shortfall, format_percent(shortfall, decimals=2), "Mean of the worst 5 % of 1-day returns", "Too few return observations for expected shortfall."),
         tile("Downside volatility", downside, format_percent(downside, decimals=2), "Annualised, zero target, all observations", "At least two joint return observations are required."),
         tile("Maximum drawdown", drawdown, format_percent(drawdown, decimals=2), "From initial wealth", "No joint return history is available."),
         tile("Lower-tail dependence", lower_tail, format_percent(lower_tail, decimals=1), "Mean pairwise 5% joint tail events", "Pairwise tail dependence is unavailable."),

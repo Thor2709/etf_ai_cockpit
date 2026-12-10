@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from decimal import Decimal
 
 import numpy as np
@@ -144,6 +145,21 @@ def _with_scope(report: dict[str, object], scope: str) -> dict[str, object]:
     if scope == "priced_subset" and labelled.get("status") == "available":
         labelled["status"] = "partial"
     return labelled
+
+
+def expected_shortfall(returns, alpha: float = 0.05) -> float:
+    """Exact discrete expected shortfall (Acerbi-Tasche): the mean return of the worst `alpha` share of the sample.
+
+    The observation that crosses the tail probability enters with the remaining fractional mass.
+    """
+
+    ordered = np.sort(np.asarray(returns, dtype=float))
+    mass = float(alpha) * len(ordered)
+    whole = min(int(math.floor(mass + 1e-9)), len(ordered))
+    tail = float(ordered[:whole].sum())
+    if whole < len(ordered) and mass > whole:
+        tail += (mass - whole) * float(ordered[whole])
+    return tail / mass
 
 
 def _portfolio_log_returns(clean: pd.DataFrame, vector: np.ndarray) -> pd.Series:
@@ -603,14 +619,14 @@ def _tail_risk_report(returns: pd.DataFrame, weights: pd.Series, prices: pd.Data
         return {"status": "unavailable", "portfolio": {}, "tail_dependence": {}, "liquidity_adjusted": {"status": "unavailable"}}
     vector = weights.reindex(clean.columns).fillna(0.0).to_numpy(float)
     portfolio = _portfolio_log_returns(clean, vector)
-    threshold = float(portfolio.quantile(0.05))
-    losses = portfolio[portfolio <= threshold]
+    simple = np.expm1(portfolio)
+    threshold = float(simple.quantile(0.05))
     # Wealth starts at 1.0 before the first return so an immediate loss is a drawdown.
     cumulative = np.concatenate([[1.0], np.exp(portfolio.cumsum().to_numpy(float))])
     drawdown = cumulative / np.maximum.accumulate(cumulative) - 1.0
     # Loss-positive convention: VaR/ES are loss magnitudes floored at 0; the raw signed 5% quantile
     # return stays visible so a positive-only sample is not reported as a negative "loss".
-    expected_shortfall = float(max(0.0, -losses.mean())) if not losses.empty else None
+    shortfall = float(max(0.0, -expected_shortfall(simple.to_numpy(float))))
     tail_dependence = _tail_dependence(clean)
     liquidity = _liquidity_adjusted_risk(prices, allocation, clean, vector)
     return {
@@ -623,7 +639,9 @@ def _tail_risk_report(returns: pd.DataFrame, weights: pd.Series, prices: pd.Data
             "var_sign_convention": "loss_positive_floored_at_zero",
             "var_95": float(max(0.0, -threshold)),
             "return_quantile_05": float(threshold),
-            "expected_shortfall_95": expected_shortfall,
+            "expected_shortfall_95": shortfall,
+            "tail_return_basis": "simple_daily_return",
+            "expected_shortfall_method": "exact_discrete_tail_mass",
             "max_drawdown": float(drawdown.min()),
         },
         "tail_dependence": tail_dependence,
