@@ -156,3 +156,33 @@ def test_l05_4_production_call_keeps_every_other_value() -> None:
     assert _digest(snapshot) == _PRESENT_DIGEST
 
 
+# ----- T-F05b ------------------------------------------------------------------------------------------
+
+
+def test_f05_2_log_price_ratio_survives_an_underflowing_ratio() -> None:
+    from etf_cockpit.features.returns import log_price_ratio
+
+    assert log_price_ratio(1e-200, 1e200) == pytest.approx(-921.034037198, abs=1e-9)
+    assert log_price_ratio(1e200, 1e-200) == pytest.approx(921.034037198, abs=1e-9)
+    assert log_price_ratio(110.0, 100.0) == math.log(110.0 / 100.0)
+
+
+def test_f05_3_actual_horizon_return_uses_the_overflow_safe_ratio() -> None:
+    series = pd.Series([1e200, 1e-200], index=pd.bdate_range("2026-01-01", periods=2))
+    assert _actual_horizon_return(series, series.index[0], 1) == pytest.approx(-921.034037, abs=1e-6)
+
+
+def test_f05_3_matured_outcome_loop_uses_the_overflow_safe_ratio() -> None:
+    prices = _prices(12)
+    prices.loc[0, "adjusted_close"] = 1e200
+    prices.loc[1, "adjusted_close"] = 1e-200
+    forecasts = _forecasts(prices, 2)
+    calibrated = calibrate_forecast_distribution(
+        forecasts,
+        prices,
+        _distribution(),
+        instrument_id="AAA",
+        decision_time=prices["date"].iloc[6],
+        settings=_settings(minimum=2),
+    )
+    assert calibrated["conformal_calibration"]["sample_count"] == 2, calibrated["conformal_calibration"]

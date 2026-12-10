@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from math import ceil, expm1, isfinite, log, log1p, sqrt
+from math import ceil, expm1, isfinite, log1p, sqrt
 from numbers import Real
 from pathlib import Path
 
@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 
 from etf_cockpit.core.paths import DERIVED_DIR, FORECASTS_DIR
+from etf_cockpit.features.returns import log_price_ratio
 from etf_cockpit.models.distribution_store import QUANTILE_FIELDS, QUANTILE_LEVELS
 
 
@@ -274,7 +275,7 @@ def calibrate_forecast_distribution(
             continue
         # Forecast returns are log returns (see models.base), so the realised
         # outcome is a log return too.
-        actual = log(target_close / origin_close)
+        actual = log_price_ratio(target_close, origin_close)
         if not isfinite(actual):
             continue
         prediction_id = str(row["prediction_id"])
@@ -762,7 +763,7 @@ def _actual_horizon_return(series: pd.Series, forecast_date: pd.Timestamp, horiz
     if start_price <= 0 or target_price <= 0:
         return None
     # Forecasts are log returns (see models.base): keep the outcome in log units.
-    return float(np.log(target_price / start_price))
+    return log_price_ratio(target_price, start_price)
 
 
 def _whole_positive_horizon(value: object) -> bool:

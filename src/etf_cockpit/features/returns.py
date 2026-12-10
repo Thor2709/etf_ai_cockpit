@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import math
+
 import numpy as np
 import pandas as pd
 
@@ -29,6 +31,13 @@ def _safe_log_ratio(current: pd.Series, previous: pd.Series) -> pd.Series:
         fallback = np.log(current) - np.log(previous)
     use_direct = valid_pair & np.isfinite(ratio) & (ratio > 0.0)
     return direct.where(use_direct, fallback).where(valid_pair)
+
+
+def log_price_ratio(current: float, previous: float) -> float:
+    """log(current / previous) for two positive finite prices; the log difference when the ratio leaves the float range."""
+
+    ratio = current / previous
+    return math.log(ratio) if math.isfinite(ratio) and ratio > 0.0 else math.log(current) - math.log(previous)
 
 
 def daily_log_returns(prices: pd.Series) -> pd.Series:
