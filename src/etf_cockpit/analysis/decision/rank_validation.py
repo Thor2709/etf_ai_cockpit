@@ -41,6 +41,7 @@ from etf_cockpit.models.monitoring import (
 )
 from etf_cockpit.portfolio.costs import COST_MODEL_ID
 from etf_cockpit.portfolio.factor_risk import build_factor_risk_report
+from etf_cockpit.validation.inference import mean_inference
 from etf_cockpit.validation.protocol import ValidationSpec, _paired_block_bootstrap
 
 
@@ -838,6 +839,17 @@ def _select_from_development(development: Mapping[str, Mapping[str, object]]) ->
     return max(candidates, default=(0.0, None), key=lambda item: (item[0], item[1] or ""))[1]
 
 
+def _paired_lower(report: RankValidationReport, left: str, right: str) -> float | None:
+    """Lower one-sided 95 % bound of the mean of top_net_return(left) - top_net_return(right) on the holdout."""
+
+    first = {row["decision_time"]: row["top_net_return"] for row in report.holdout.get(left, {}).get("per_decision", [])}
+    second = {row["decision_time"]: row["top_net_return"] for row in report.holdout.get(right, {}).get("per_decision", [])}
+    if not first or set(first) != set(second) or not all(_finite(value) for value in (*first.values(), *second.values())):
+        return None
+    result = mean_inference([first[time] - second[time] for time in sorted(first)])
+    return result.lower(0.95) if result.status == "available" else None
+
+
 def promotion_decision(
     report: RankValidationReport,
     challenger: str | None,
@@ -862,10 +874,13 @@ def promotion_decision(
     status = "insufficient_evidence"
     reason = "holdout validation is incomplete"
     candidate_stats = candidate if _metric_available(candidate) else {}
+    paired_lower_bounds: dict[str, float | None] = {}
     if report.status == "available" and _metric_available(qv) and _metric_available(v3):
-        if float(qv["net_return_mean"]) <= float(v3["net_return_mean"]):
+        paired_lower_bounds["QV_minus_v3"] = _paired_lower(report, "QV", "v3")
+        champion_lower = paired_lower_bounds["QV_minus_v3"]
+        if champion_lower is None or champion_lower <= 0:
             status = "stay_on_v3"
-            reason = "QV did not outperform v3 on the frozen holdout net of costs"
+            reason = "QV is not shown better than v3 on the frozen holdout (paired lower 95 % bound not above 0)"
         else:
             selected = "QV"
             status = "baseline_champion"
@@ -885,16 +900,26 @@ def promotion_decision(
                     qvm,
                     active_policy,
                 )
-                if beats_baselines and t_passes and stable_periods >= active_policy.minimum_stable_subperiods:
-                    selected = str(challenger)
-                    status = "promoted"
-                    reason = "challenger beat QV and QVM net of costs and passed the t and stability gates"
-                elif not beats_baselines:
+                paired_lower_bounds.update({name: _paired_lower(report, str(challenger), name) for name in ("QV", "QVM")})
+                if not beats_baselines:
                     reason = "challenger did not beat both QV and QVM net of costs on the frozen holdout"
                 elif not t_passes:
                     reason = "challenger failed the configured multiple-testing t haircut"
-                else:
+                elif stable_periods < active_policy.minimum_stable_subperiods:
                     reason = "challenger subperiods were not stable"
+                else:
+                    reason = "challenger beat QV and QVM net of costs and passed the t and stability gates"
+                    for name in ("QV", "QVM"):  # a mean above the baseline is promoted only with a positive paired bound
+                        bound = paired_lower_bounds[name]
+                        if bound is None:
+                            reason = f"paired_inference_unavailable:{name}"
+                            break
+                        if bound <= 0:
+                            reason = f"paired_net_excess_lower_bound_not_above_zero:{name}"
+                            break
+                    else:
+                        selected = str(challenger)
+                        status = "promoted"
             elif challenger and not challenger_was_selected:
                 reason = "challenger was not selected using development-only evidence"
     selected_metrics = report.holdout.get(selected, {})
@@ -922,6 +947,8 @@ def promotion_decision(
         "incremental_ic": incremental_ic,
         "holdout_decision_times": list(report.holdout_decision_times),
         "rank_authority": rank_authority,
+        "paired_lower_bounds": paired_lower_bounds,
+        "claim": "incremental_top_portfolio_net_return_against_named_rankers",
         "execution_allowed": False,
     }
     record["record_id"] = "rankpromo_" + hashlib.sha256(_canonical_json(record)).hexdigest()[:20]
@@ -1504,7 +1531,13 @@ def _stable_periods(
     c_rows = {str(item["decision_time"]): item for item in challenger.get("per_decision", []) if isinstance(item, Mapping)}
     qv_rows = {str(item["decision_time"]): item for item in qv.get("per_decision", []) if isinstance(item, Mapping)}
     qvm_rows = {str(item["decision_time"]): item for item in qvm.get("per_decision", []) if isinstance(item, Mapping)}
-    common = sorted(set(c_rows) & set(qv_rows) & set(qvm_rows))
+    common = sorted(
+        item for item in set(c_rows) & set(qv_rows) & set(qvm_rows)  # a period without a portfolio return is not stable
+        if all(_finite(row.get(key)) for row, key in (
+            (c_rows[item], "top_net_return"), (c_rows[item], "top_minus_bottom"),
+            (qv_rows[item], "top_net_return"), (qvm_rows[item], "top_net_return"),
+        ))
+    )
     if len(common) < policy.subperiod_count:
         return 0
     stable = 0
