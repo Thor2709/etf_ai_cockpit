@@ -181,6 +181,8 @@ def _reaction(instrument_id: str, receipt: datetime, exact_acceptance: bool, pri
         return {"status": "unavailable", "reason": f"{instrument_id}:entry_close_missing"}
     if benchmark_calendar != _ISSUER_CALENDAR:
         return {"status": "unavailable", "reason": "benchmark_session_not_synchronous"}
+    if "instrument_id" in benchmark and benchmark["instrument_id"].nunique() > 1:  # the frame is read as one series below
+        return {"status": "unavailable", "reason": "benchmark_frame_not_single_instrument"}
     day = receipt.date()
     schedule = xcals.get_calendar(_ISSUER_CALENDAR, start=str(day - timedelta(days=10)), end=str(day + timedelta(days=20))).schedule
     after = (schedule["close"] > pd.Timestamp(receipt)).to_numpy().nonzero()[0]
