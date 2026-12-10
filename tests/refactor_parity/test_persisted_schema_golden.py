@@ -5,7 +5,7 @@ from __future__ import annotations
 from refactor_parity._harness import assert_matches_golden
 
 NOTES = (
-    "Every file the pinned pipeline persists under data/ (excluding atomic-write guards, the tracked universe copy and the tracked "
+    "Every file the pinned pipeline persists under data/ (excluding atomic-write guards, the tracked universe copy data/universe/universe_store.json and the tracked "
     ".schema_versions): CSV -> header columns + row count; parquet -> arrow schema + row count; JSON -> key structure "
     "(types, list lengths) with the values of schema/version/contract/execution_allowed keys; run manifests -> "
     "(artifact_id, kind, version) dependency tuples and run-id pattern; plus the forecast CSV frame digest and the "

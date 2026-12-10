@@ -7,6 +7,7 @@
   "hashes_in_run_id": "the __s<12 hex> settings suffix of run ids is kept: it is derived from committed config only",
   "feature_price_digest": "the _p<12 hex> price-binding digest and the optional _x<12 hex> FX-binding digest in feature manifest filenames are masked: price/FX float text is not bit-stable across platforms; dates and settings suffixes are kept"
  },
+ "excluded_files": ["data/universe/universe_store.json"],
  "files": {
   "data/backtests/backtest_metadata.json": {
    "kind": "json",
