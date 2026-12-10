@@ -2281,7 +2281,7 @@ def price_momentum_risk_evidence(
     risk the canonical annualised realised volatility.  Scores are
     cross-sectional percentile ranks at each cutoff (risk inverted so a higher
     score means lower risk).  Instruments without the full lookback or with a
-    stale last close are omitted and listed per cutoff; nothing is filled.
+    stale last close get a row without scores at that cutoff and are listed per cutoff; nothing is filled.
     With ``population`` (cut-off text -> member ids) the percentile ranks run over the members of that cut-off only,
     and a cut-off without an entry gets no rows.
 
@@ -2376,16 +2376,22 @@ def price_momentum_risk_evidence(
             )
         if reasons:
             skipped[text] = reasons
+        members = None
         if population is not None:
             members = population.get(text)
             if members is None:
                 continue
             cross = [row for row in cross if row["instrument_id"] in members]
-        if not cross:
+        scored = pd.DataFrame(cross, columns=["instrument_id", "momentum_raw", "volatility_raw"])
+        scored["momentum_score"] = scored["momentum_raw"].rank(method="average", pct=True)
+        scored["risk_score"] = 1.0 - scored["volatility_raw"].rank(method="average", pct=True) + 1.0 / max(len(scored), 1)
+        # X-04: a skipped instrument gets a row without scores, so the replay never reaches back to its row of an
+        # earlier cut-off; with a population only its members get one
+        unscored = pd.DataFrame({"instrument_id": sorted(reasons if members is None else set(reasons) & members)})
+        unscored = unscored.reindex(columns=scored.columns)
+        block = unscored if scored.empty else scored if unscored.empty else pd.concat([scored, unscored], ignore_index=True)
+        if block.empty:
             continue
-        block = pd.DataFrame(cross)
-        block["momentum_score"] = block["momentum_raw"].rank(method="average", pct=True)
-        block["risk_score"] = 1.0 - block["volatility_raw"].rank(method="average", pct=True) + 1.0 / len(block)
         block["effective_at"] = text
         block["known_at"] = text
         block["quality_score"] = float("nan")

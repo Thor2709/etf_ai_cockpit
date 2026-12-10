@@ -597,3 +597,86 @@ def test_d02_report_states_the_execution_convention(tmp_path) -> None:
     assert report["execution_delay_sessions"] == 1
     assert report["execution_convention"] == "close_of_first_session_after_cutoff"
     assert report["calendar_basis"] == "union_of_price_panel_sessions"
+
+
+# ---------------------------------------------------------------- T-X04
+
+_X_DAYS = pd.bdate_range("2023-01-02", periods=_SESSIONS)
+_X_CUT2 = pd.Timestamp(_TIMES[-1]).tz_convert(None).normalize()
+
+
+def _x_prices(stale: dict[str, int] | None = None, base=None) -> pd.DataFrame:
+    """The panel of T-B10; an instrument in ``stale`` loses its rows within that many calendar days before cut-off 2."""
+
+    frame = _price_rows(base or _MEMBERS)
+    for name, gap in (stale or {}).items():
+        last = (_X_CUT2 - pd.Timedelta(days=gap)).date().isoformat()
+        frame = frame.loc[~(frame["instrument_id"].eq(name) & frame["date"].gt(last))]
+    return frame.reset_index(drop=True)
+
+
+def _x_replay(evidence: pd.DataFrame, times, ids=("A", "B", "C")):
+    from dataclasses import replace
+
+    from etf_cockpit.analysis.decision.rank_validation import RankerSpec
+    from tests.test_decision_rank_validation import _comparator_rows, _policy
+    from etf_cockpit.portfolio.costs import COST_MODEL_ID
+
+    policy = replace(_policy(), rankers={"M": RankerSpec("m-v1", {"momentum": 1.0})})
+    memberships = pd.DataFrame([
+        {"instrument_id": name, "valid_from": date(2022, 1, 1), "valid_to": None, "known_at": pd.Timestamp("2022-01-01", tz="UTC"),
+         "snapshot_date": pd.Timestamp(text).date(), "snapshot_complete": True}
+        for name in ids for text in times])
+    costs = pd.DataFrame([{"instrument_id": name, "known_at": pd.Timestamp("2022-01-01", tz="UTC"), "round_trip_cost_bps": 10.0,
+                           "cost_model_id": COST_MODEL_ID} for name in ids])
+    day = pd.Timestamp(times[-1]).date()
+    return rv.replay_rank_panel(evidence, memberships, _price_rows(_MEMBERS).assign(delisted=False), costs,
+                                _comparator_rows(day, 0.001, "bench"), _comparator_rows(day, 0.0001, "cash"), list(times),
+                                policy=policy)
+
+
+def test_x04_1_a_skipped_instrument_gets_a_row_without_scores() -> None:
+    evidence, skipped = rv.price_momentum_risk_evidence(_x_prices({"B": 8}), _TIMES)
+    row = evidence.loc[evidence["known_at"].eq(_TIMES[-1]) & evidence["instrument_id"].eq("B")]
+    assert len(row) == 1
+    assert row[["momentum_score", "risk_score", "momentum_raw", "volatility_raw"]].isna().all(axis=None)
+    assert skipped[_TIMES[-1]] == {"B": "stale_last_close"}
+    first = evidence.loc[evidence["known_at"].eq(_TIMES[0]) & evidence["instrument_id"].eq("B")]
+    assert first["momentum_score"].notna().all()  # B was scored at cut-off 1: the later row is a different row
+    without, _ = rv.price_momentum_risk_evidence(_x_prices(base={"A": _MEMBERS["A"], "C": _MEMBERS["C"]}), _TIMES)
+    last = evidence.loc[evidence["known_at"].eq(_TIMES[-1]) & evidence["instrument_id"].isin(["A", "C"])]
+    reference = without.loc[without["known_at"].eq(_TIMES[-1])]
+    pd.testing.assert_frame_equal(last.sort_values("instrument_id").reset_index(drop=True),
+                                  reference.sort_values("instrument_id").reset_index(drop=True))
+
+
+def test_x04_2_the_replay_does_not_rank_a_skipped_member_on_the_row_of_an_earlier_cutoff() -> None:
+    evidence, _ = rv.price_momentum_risk_evidence(_x_prices({"B": 8}), _TIMES)
+    report = _x_replay(evidence, _TIMES[-1:])
+    assert report.pit_availability["reasons"] == {_TIMES[-1]: "point_in_time_rank_inputs_incomplete"}
+
+
+def test_x04_3_a_sparse_supplied_evidence_frame_is_read_at_both_cutoffs() -> None:
+    stamp = pd.Timestamp("2023-01-02", tz="UTC")
+    evidence = pd.DataFrame([
+        {"instrument_id": name, "effective_at": stamp, "known_at": stamp, "quality_score": 0.5, "value_score": 0.5,
+         "momentum_score": score, "v3_score": 0.5} for name, score in (("A", 0.9), ("B", 0.1), ("C", 0.5))])
+    report = _x_replay(evidence, _TIMES)
+    assert "point_in_time_rank_inputs_incomplete" not in report.pit_availability["reasons"].values()
+    assert set(report.rows["decision_time"]) == set(_TIMES)
+
+
+def test_x04_4_a_cutoff_where_every_instrument_is_skipped_gives_rows_without_scores() -> None:
+    late = [f"{(_X_DAYS[-1] + pd.Timedelta(days=30)).date().isoformat()}T23:59:59Z"]
+    evidence, skipped = rv.price_momentum_risk_evidence(_price_rows(_MEMBERS), late)
+    assert skipped[late[0]] == {name: "stale_last_close" for name in _MEMBERS}
+    assert sorted(evidence["instrument_id"]) == sorted(_MEMBERS) and (evidence["known_at"] == late[0]).all()
+    assert evidence[["momentum_score", "risk_score", "momentum_raw", "volatility_raw"]].isna().all(axis=None)
+
+
+def test_x04_5_a_skipped_instrument_outside_the_population_gets_no_row() -> None:
+    population = {text: frozenset(_MEMBERS) for text in _TIMES}
+    evidence, skipped = rv.price_momentum_risk_evidence(
+        _x_prices({"X": 8}, base={**_MEMBERS, "X": _OUTSIDERS["X"]}), _TIMES, population=population)
+    assert "X" not in set(evidence["instrument_id"])
+    assert skipped[_TIMES[-1]] == {"X": "stale_last_close"}
