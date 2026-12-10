@@ -676,3 +676,125 @@ def test_d21_1_the_estimate_id_separates_side_evidence_and_data_quality() -> Non
     sell = estimate_execution_cost(config, "AAA", -10_000.0, adv_eur=1e6, daily_volatility=0.01)
     assert sell.estimate_id != plain.estimate_id
     assert estimate_execution_cost(config, "AAA", 10_000.0, adv_eur=1e6, daily_volatility=0.01).estimate_id == plain.estimate_id
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# T-F06a, T-K13, T-D12, T-F04
+# ---------------------------------------------------------------------------------------------------------------
+from etf_cockpit.portfolio import factor_risk  # noqa: E402
+from etf_cockpit.portfolio.expected_returns import equilibrium_returns  # noqa: E402
+from etf_cockpit.portfolio.risk_analytics import drawdown_contribution  # noqa: E402
+from etf_cockpit.portfolio.valuation import SNAPSHOT_COLUMNS, expected_session_dates  # noqa: E402
+
+
+def _size_rows(allocation: pd.DataFrame) -> pd.DataFrame:
+    exposures = factor_risk.build_factor_exposures(allocation)
+    return exposures[exposures["factor"] == "size"].set_index("instrument_id")
+
+
+def test_f06_1_size_reads_the_issuer_capitalisation_and_never_the_position_value() -> None:
+    allocation = pd.DataFrame(
+        {
+            "etf_id": ["SMALLPOS", "BIGPOS", "MIDPOS"],
+            "market_value_eur": [1000.0, 10000.0, 5000.0],
+            "issuer_market_cap_eur": [500e9, 500e6, 5e9],
+        }
+    )
+    size = _size_rows(allocation)
+    for etf_id, capitalisation in (("SMALLPOS", 500e9), ("BIGPOS", 500e6), ("MIDPOS", 5e9)):
+        assert size.loc[etf_id, "raw_value"] == pytest.approx(float(np.log1p(capitalisation)))
+        assert size.loc[etf_id, "source"] == "issuer_market_capitalisation"
+    assert size["exposure"].idxmax() == "SMALLPOS"
+    without = _size_rows(allocation.drop(columns=["issuer_market_cap_eur"]))
+    assert without["raw_value"].isna().all()
+    assert (without["source"] == "unavailable").all()
+    assert (without["coverage"] == 0.0).all()
+
+
+def test_f06_3_factor_model_version_is_v2() -> None:
+    assert factor_risk.FACTOR_MODEL_VERSION == "factor_risk.v2"
+
+
+def _mwr_snapshots(dates: pd.DatetimeIndex, values: list[float], external: list[float]) -> pd.DataFrame:
+    rows = {
+        "date": list(dates),
+        "cash_value": [0.0] * len(dates),
+        "securities_value": values,
+        "total_value": values,
+        "external_flow": external,
+        "invested_capital": [float("nan")] * len(dates),
+        "dividends": [0.0] * len(dates),
+        "coupons": [0.0] * len(dates),
+        "fees": [0.0] * len(dates),
+        "taxes": [0.0] * len(dates),
+        "investment_pnl": [float("nan")] * len(dates),
+        "period_return": [float("nan")] * len(dates),
+        "valuation_status": ["available"] * len(dates),
+        "flow_status": ["available"] * len(dates),
+        "availability_evidence": ["timestamped"] * len(dates),
+        "missing_reasons": [""] * len(dates),
+        "execution_allowed": [False] * len(dates),
+    }
+    assert set(rows) == set(SNAPSHOT_COLUMNS)
+    return pd.DataFrame(rows)
+
+
+def test_k13_1_the_solver_decides_when_the_flows_change_sign_more_than_once() -> None:
+    dates = pd.bdate_range("2026-01-05", periods=5)
+    snapshots = _mwr_snapshots(dates, [1000.0, 1210.0, 1120.0, 1330.0, 1340.0], [0.0, 200.0, -100.0, 200.0, 0.0])
+    result = calculate_money_weighted_return(snapshots)
+    assert result["method"] == "xirr_deannualized_period_return"
+    assert result["value"] == pytest.approx(0.034808500063, abs=1e-9)
+    assert result["annualized_xirr"] == pytest.approx(21.697281901, abs=1e-6)
+
+
+def test_k13_2_three_roots_keep_the_modified_dietz_fallback() -> None:
+    dates = expected_session_dates("2021-03-01", "2024-02-29")
+    values = [1000.0] * (len(dates) - 1) + [1716.0]
+    external = [0.0] * len(dates)
+    for day, flow in (("2022-03-01", -3600.0), ("2023-03-01", 4310.0)):
+        external[list(dates).index(pd.Timestamp(day))] = flow
+    result = calculate_money_weighted_return(_mwr_snapshots(dates, values, external))
+    assert result["method"] == "modified_dietz_fallback"
+    assert result["annualized_xirr"] is None
+
+
+def test_d12_1_the_drawdown_table_says_that_it_is_a_weighted_own_peak_figure() -> None:
+    allocation = pd.DataFrame({"etf_id": ["A", "B"], "name": ["A", "B"], "current_weight": [0.5, 0.5]})
+    latest = pd.DataFrame(
+        {"etf_id": ["A", "B"], "drawdown_current": [-0.3333333, 0.0], "drawdown_60d_max": [-0.4, -0.5], "vol_60d_ann": [0.2, 0.3]}
+    )
+    result = drawdown_contribution(allocation, latest)
+    assert result.attrs["status"] == "available"
+    assert result.attrs["basis"] == "weight x drawdown from the instrument's own peak; not a split of the portfolio drawdown"
+    assert list(result.columns) == [
+        "etf_id", "name", "current_weight", "drawdown_current", "drawdown_60d_max", "vol_60d_ann", "drawdown_contribution", "risk_share",
+    ]
+
+
+def _scaled_equilibrium(scale: float, rho: float) -> pd.Series:
+    ids = ["A", "B"]
+    covariance = pd.DataFrame(scale * np.array([[1.0, rho], [rho, 1.0]]), index=ids, columns=ids)
+    return equilibrium_returns(covariance, pd.Series([0.5, 0.5], index=ids))
+
+
+def test_f04_1_a_small_covariance_that_is_not_psd_is_rejected() -> None:
+    ids = ["A", "B"]
+    covariance = pd.DataFrame([[1e-9, 2e-9], [2e-9, 1e-9]], index=ids, columns=ids)
+    with pytest.raises(ValueError, match="covariance must be positive semidefinite"):
+        equilibrium_returns(covariance, pd.Series([0.5, 0.5], index=ids))
+
+
+@pytest.mark.parametrize("scale", [1e-12, 1.0, 1e12])
+def test_f04_2_the_answer_does_not_depend_on_the_scale_of_the_matrix(scale: float) -> None:
+    accepted = _scaled_equilibrium(scale, 1.0)
+    assert float(accepted.iloc[0]) / scale == pytest.approx(_scaled_equilibrium(1.0, 1.0).iloc[0], rel=1e-9)
+    with pytest.raises(ValueError, match="positive semidefinite"):
+        _scaled_equilibrium(scale, 2.0)
+
+
+@pytest.mark.parametrize("scale", [1e-12, 1.0, 1e12])
+def test_f04_3_the_psd_boundary_is_relative_to_the_largest_entry(scale: float) -> None:
+    _scaled_equilibrium(scale, 1.0 + 5e-9)
+    with pytest.raises(ValueError, match="positive semidefinite"):
+        _scaled_equilibrium(scale, 1.0 + 2e-8)

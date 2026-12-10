@@ -311,7 +311,7 @@ def factor_profile(
     none = [None] * len(FACTOR_AXES)
     if latest_features is None or latest_features.empty or instrument_id not in universe_ids:
         return none, "No factor descriptors are stored for this instrument."
-    allocation = pd.DataFrame({"etf_id": universe_ids, "market_value_eur": 1.0})
+    allocation = pd.DataFrame({"etf_id": universe_ids})
     try:
         exposures = build_factor_exposures(allocation, latest_features, holdings)
     except (KeyError, ValueError, TypeError):

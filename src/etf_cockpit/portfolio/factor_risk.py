@@ -16,13 +16,13 @@ import pandas as pd
 from etf_cockpit.core.pandas_values import float_nan_text_or_empty as _clean_label
 
 
-FACTOR_MODEL_VERSION = "factor_risk.v1"
+FACTOR_MODEL_VERSION = "factor_risk.v2"
 ANNUALISATION_FACTOR = 252.0
 NUMERIC_FACTORS = ("size", "value", "momentum", "quality", "investment", "low_volatility")
 LOOKTHROUGH_DIMENSIONS = ("industry", "country", "currency")
 EXPOSURE_BASIS = "current_exposure_replay"
 PIT_EXPOSURE_BASIS = "point_in_time_panel_exposure"
-# Not point-in-time even with a panel: size comes from the current market value and the category
+# Not point-in-time even with a panel: size comes from the current issuer capitalisation and the category
 # one-hots from the current allocation and look-through.
 _NON_PIT_DESCRIPTORS = ("size", *LOOKTHROUGH_DIMENSIONS)
 _EXPOSURE_COLUMNS = (
@@ -67,7 +67,7 @@ def build_factor_exposures(
         if not instrument_id:
             continue
         numeric_values = {
-            "size": _positive_log_value(item.get("market_value_eur")),
+            "size": _positive_log_value(item.get("issuer_market_cap_eur")),
             "value": _first_number(item, ("value_score_10", "value_score", "stock_value_score")),
             "momentum": _first_number(item, ("momentum_120d", "momentum_60d", "return_60d_log")),
             "quality": _first_number(item, ("quality_score_10", "quality_score", "stock_quality_score")),
@@ -384,8 +384,8 @@ def _descriptor_name(factor: str) -> str:
 def _numeric_source(item: pd.Series, factor: str) -> str:
     if factor in {"momentum", "low_volatility"} and any(column in item.index for column in ("momentum_120d", "momentum_60d", "vol_60d_ann", "vol_120d_ann", "ewma_vol_ann")):
         return "adjusted_price_features"
-    if factor == "size" and pd.notna(item.get("market_value_eur")):
-        return "portfolio_market_value"
+    if factor == "size" and pd.notna(item.get("issuer_market_cap_eur")):
+        return "issuer_market_capitalisation"
     return "fundamental_descriptors" if factor in {"value", "quality", "investment"} else "unavailable"
 
 
