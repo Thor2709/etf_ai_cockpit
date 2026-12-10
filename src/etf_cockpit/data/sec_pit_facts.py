@@ -82,8 +82,8 @@ def select_facts(companyfacts: dict, as_of: str, *, specs: dict, submissions: di
     Tags outside specs are deliberately out of scope, never guessed.
     By default any unprovable fact raises. With a ``skipped`` dict (explicit opt-in)
     each per-fact evidence problem instead drops that fact and is counted by reason
-    (live data: 8-K/prospectus facts carry no fp, a few share counts are zero);
-    unit mismatches and malformed container shapes still raise.
+    (live data: 8-K/prospectus facts carry no fp, a few share counts are zero, a concept may report a second
+    unit); a year whose Q4 cannot be derived gets no Q4 row and is counted. Malformed container shapes still raise.
     """
     def reject(reason: str, message: str) -> None:
         if skipped is None:
@@ -130,6 +130,9 @@ def select_facts(companyfacts: dict, as_of: str, *, specs: dict, submissions: di
                 if end > filed or not raw.get("accn") or raw.get("dimensions"):
                     reject("invalid_period_accession_dimensions", "invalid fact period/accession/dimensions")
                     continue
+                if unit != spec["unit"]:
+                    reject("unit_not_configured", f"unit mismatch: {tag}")
+                    continue
                 value = raw.get("val")
                 if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
                     reject("non_finite_value", "fact is not a finite reported number")
@@ -165,8 +168,6 @@ def select_facts(companyfacts: dict, as_of: str, *, specs: dict, submissions: di
             continue
         winner = min(winners, key=lambda row: row["accn"])
         spec = specs[tag]
-        if winner["unit"] != spec["unit"]:
-            raise ValueError(f"unit mismatch: {tag}")
         # fp names the filing, not the period: quarter, year-to-date and annual lengths all occur.
         if spec["kind"] == "duration" and not any(low <= winner["period_days"] <= high for low, high in _DURATIONS.values()):
             reject("duration_out_of_range", f"duration mismatch: {tag}/{fp}")
@@ -182,12 +183,17 @@ def select_facts(companyfacts: dict, as_of: str, *, specs: dict, submissions: di
                 continue
             if specs[annual["tag"]].get("q4_additive") is not True:
                 continue
+            if not _DURATIONS["FY"][0] <= annual["period_days"] <= _DURATIONS["FY"][1]:
+                reject("q4_annual_leg_duration", f"Q4 annual leg duration mismatch: {annual['tag']}/{annual['end']}")
+                continue
             candidates = [row for row in selected if row["tag"] == annual["tag"] and row["fp"] == "Q3"
-                          and row["start"] == annual["start"] and row["end"] < annual["end"]]
+                          and row["start"] == annual["start"] and row["end"] < annual["end"]
+                          and _DURATIONS["Q3"][0] <= row["period_days"] <= _DURATIONS["Q3"][1]]
             if not candidates:
                 continue
             if len(candidates) != 1:
-                raise ValueError("ambiguous 9M leg for Q4")
+                reject("q4_ambiguous_9m_leg", "ambiguous 9M leg for Q4")
+                continue
             nine = candidates[0]
             # The 9M leg belongs to the reporting cycle of the annual report: the latest version filed with or before it.
             versions = [row for row in grouped[(nine["tag"], nine["end"], "Q3", nine["start"])]
@@ -201,8 +207,9 @@ def select_facts(companyfacts: dict, as_of: str, *, specs: dict, submissions: di
                 continue
             nine = min(winners, key=lambda row: row["accn"])
             days = (date.fromisoformat(annual["end"]) - date.fromisoformat(nine["end"])).days
-            if nine["unit"] != annual["unit"] or not 70 <= days <= 110:
-                raise ValueError("Q4 unit/duration mismatch")
+            if not 70 <= days <= 110:
+                reject("q4_gap_duration", "Q4 unit/duration mismatch")
+                continue
             value = annual["val"] - nine["val"]
             if not math.isfinite(value):
                 raise ValueError("non-finite derived Q4")
