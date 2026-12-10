@@ -572,3 +572,201 @@ def test_f14_6_ordered_rows_keep_their_scores_and_the_crps_matches_the_closed_fo
         )
     ).iloc[0]
     assert uniform["crps"] == pytest.approx(0.1233333, abs=1e-6)  # y^2 - y + 1/3 at y = 0.3
+
+
+# ----- T-L06a ------------------------------------------------------------------------------------------
+
+
+def _uncertainty_settings(**overrides: object) -> dict[str, object]:
+    from tests.test_forecast_uncertainty import SETTINGS
+
+    return {**SETTINGS, **overrides}
+
+
+def test_l06_1_scenario_support_and_tail_statistics_are_stated() -> None:
+    from etf_cockpit.models.uncertainty import generate_scenarios
+    from tests.test_forecast_uncertainty import _model
+
+    z90 = NormalDist().inv_cdf(0.9)
+    model = {**_model("only", 0.0), "q10_return": -z90, "q50_return": 0.0, "q90_return": z90}
+    result = generate_scenarios(_unc_distribution([model]), _uncertainty_settings(scenario_count=20_000))
+    assert result["status"] == "available"
+    assert result["scenario_inputs"]["method"] == "piecewise_linear_q10_q50_q90_v2"
+    support = result["scenario_support"]
+    assert support["basis"] == "linear_extension_of_q10_q50_q90"
+    assert support["lower"] == pytest.approx(-1.6019394569, abs=1e-9)
+    assert support["upper"] == pytest.approx(1.6019394569, abs=1e-9)
+    scenarios = result["scenario_returns"]
+    assert len(scenarios) == 20_000
+    assert min(scenarios) >= support["lower"] - 1e-12 and max(scenarios) <= support["upper"] + 1e-12
+    assert result["tail_statistics"] == "unavailable_bounded_support"
+
+
+def test_l06_2_replay_of_a_stored_record_and_the_input_keys_are_unchanged() -> None:
+    from etf_cockpit.models.uncertainty import generate_scenarios, replay_scenarios
+    from tests.test_forecast_uncertainty import _model
+
+    result = generate_scenarios(_unc_distribution([_model("a", 0.02), _model("b", -0.03)]), _uncertainty_settings())
+    stored = json.loads(json.dumps({"scenario_seed": result["scenario_seed"], "scenario_inputs": result["scenario_inputs"]}))
+    assert replay_scenarios(stored) == result["scenario_returns"]
+    assert set(result["scenario_inputs"]) == {"method", "scenario_count", "independent_models"}  # pinned
+    docs = " ".join(" ".join((function.__doc__ or "").split()) for function in (generate_scenarios, replay_scenarios))
+    assert "expected shortfall" in docs and "outside the support" in docs
+
+
+def test_l06_3_the_uncertainty_result_does_not_depend_on_the_input_order() -> None:
+    from itertools import permutations
+
+    from etf_cockpit.models.uncertainty import decompose_forecast_uncertainty, generate_scenarios
+    from tests.test_forecast_uncertainty import _model
+
+    models = [_model("a", 0.05), _model("b", -0.02), _model("c", 0.01)]
+    settings = _uncertainty_settings()
+    reference_decomposition = decompose_forecast_uncertainty(_unc_distribution(models), settings, base_confidence=0.8)
+    reference_scenarios = generate_scenarios(_unc_distribution(models), settings)
+    assert reference_decomposition["status"] == "available" and reference_scenarios["status"] == "available"
+    for order in permutations(models):
+        distribution = _unc_distribution(list(order))
+        assert decompose_forecast_uncertainty(distribution, settings, base_confidence=0.8) == reference_decomposition
+        assert generate_scenarios(distribution, settings) == reference_scenarios
+
+
+# ----- T-L06b ------------------------------------------------------------------------------------------
+
+
+def _ensemble_calibration() -> dict[str, object]:
+    prices = _prices(14)
+    first = _forecasts(prices, 8)
+    second = first.assign(
+        model_id="model-B", prediction_id=[f"prediction-b-{index}" for index in range(len(first))]
+    )
+    members = [
+        {"model_name": "baseline", "model_id": identifier, "model_version": "v1", "target_id": "target-1"}
+        for identifier in ("model-A", "model-B")
+    ]
+    return calibrate_forecast_distribution(
+        pd.concat([first, second], ignore_index=True),
+        prices,
+        _distribution(per_model_distributions=members),
+        instrument_id="AAA",
+        decision_time=prices["date"].iloc[10],
+        settings=_settings(minimum=2),
+    )
+
+
+def test_l06_4_calibration_labels_the_band_basis_and_the_widening_scope() -> None:
+    calibrated = _ensemble_calibration()
+    evidence = calibrated["conformal_calibration"]
+    assert evidence["status"] == "calibrated", evidence
+    assert evidence["nonconformity_band_basis"] == "median_of_member_bands"
+    assert evidence["widening_scope"] == "one_adjustment_from_the_q10_q90_band_applied_to_every_level"
+    assert evidence["adjustment"] == 0.0  # the stored bands cover every outcome: the quantiles stay as they were
+    for field, value in _distribution().items():
+        if field.endswith("_return"):
+            assert calibrated[field] == pytest.approx(value, abs=1e-12)
+
+
+def _long_prices(sessions: int = 3700, instruments: int = 4) -> pd.DataFrame:
+    rng = np.random.default_rng(11)
+    days = pd.bdate_range("2005-01-03", periods=sessions)
+    return pd.concat(
+        [
+            pd.DataFrame(
+                {"etf_id": f"E{index}", "date": days, "adjusted_close": 100 * np.exp(np.cumsum(rng.normal(0.0004, 0.01, sessions)))}
+            )
+            for index in range(instruments)
+        ],
+        ignore_index=True,
+    )
+
+
+def _toto_promotion(prices: pd.DataFrame, step: int):
+    from etf_cockpit.core.config import ModelPromotionSettings
+    from etf_cockpit.models.model_promotion import evaluate_model_promotions
+    from tests.test_work_q_promotion import _forecasts as promotion_forecasts
+
+    sessions = pd.DatetimeIndex(sorted(prices["date"].unique()))
+    origins = [sessions[10 + step * index].date().isoformat() for index in range(60)]
+    history = promotion_forecasts(prices, {"toto": origins})
+    history["created_at"] = (pd.Timestamp(origins[0]) - pd.Timedelta(days=3)).isoformat()
+    return evaluate_model_promotions(history, prices, prices["date"].max().date(), ModelPromotionSettings())["toto"]
+
+
+def test_l06_5_promotion_evidence_publishes_the_independent_origin_count() -> None:
+    prices = _long_prices()
+    overlapping = _toto_promotion(prices, step=1)
+    spaced = _toto_promotion(prices, step=60)
+    assert overlapping.forecast_origins == 60 and spaced.forecast_origins == 60
+    assert overlapping.independent_origins == 1
+    assert spaced.independent_origins == 60
+    assert overlapping.state == spaced.state  # the status is not changed by the count
+    assert "independent_origins" in __import__("etf_cockpit.models.model_promotion", fromlist=["x"]).PROMOTION_COLUMNS
+
+
+# ----- T-L09 -------------------------------------------------------------------------------------------
+
+
+def _decile_quantiles(deciles: list[float]) -> np.ndarray:
+    return np.asarray(deciles, dtype=float).reshape(9, 1, 1, 1)
+
+
+def test_l09_1_toto_deciles_must_not_decrease() -> None:
+    unordered = [-0.03, -0.01, -0.02, 0.0, 0.01, 0.02, 0.03, 0.04, 0.05]
+    with pytest.raises(ValueError, match="decreasing"):
+        toto_quantiles_to_log_return_results(
+            quantiles=_decile_quantiles(unordered), horizons=[1], etf_id="A",
+            forecast_date=date(2025, 1, 9), run_id="r", model_version="m",
+        )
+    (flat,) = toto_quantiles_to_log_return_results(
+        quantiles=_decile_quantiles([0.01] * 9), horizons=[1], etf_id="A",
+        forecast_date=date(2025, 1, 9), run_id="r", model_version="m",
+    )
+    assert flat.q10_return == flat.q90_return == 0.01
+    ordered = toto_quantiles_to_log_return_results(
+        quantiles=_decile_quantiles([-0.04, -0.03, -0.02, -0.01, 0.0, 0.01, 0.02, 0.03, 0.04]), horizons=[1],
+        etf_id="A", forecast_date=date(2025, 1, 9), run_id="r", model_version="m",
+    )
+    assert ordered[0].q10_return == -0.04 and ordered[0].q90_return == 0.04
+
+
+def test_l09_2_adapters_report_no_excess_return_without_a_benchmark() -> None:
+    from etf_cockpit.models.timesfm_adapter import timesfm_level_forecast_to_results
+
+    (toto,) = toto_quantiles_to_log_return_results(
+        quantiles=_exp_deciles(1), horizons=[1], etf_id="A",
+        forecast_date=date(2025, 1, 9), run_id="r", model_version="m",
+    )
+    deciles = [80.0, 90.0, 95.0, 100.0, 105.0, 110.0, 120.0, 140.0, 180.0]
+    (timesfm,) = timesfm_level_forecast_to_results(
+        mean_predictions=[[120.0]], quantile_predictions=[[deciles]], last_value=100.0, horizons=[1],
+        etf_id="A", forecast_date=date(2026, 1, 2), run_id="r", model_version="v",
+    )
+    for result in (toto, timesfm):
+        assert result.expected_excess_return is None
+        assert result.expected_return == result.q50_return
+
+
+def _flat_or_trending(last_bar: date, prices: list[float] | None = None) -> pd.Series:
+    index = pd.bdate_range(end=pd.Timestamp(last_bar), periods=100)
+    return pd.Series(prices if prices is not None else [100.0] * 100, index=index)
+
+
+def test_l09_3_baseline_keeps_the_date_of_the_last_observed_bar() -> None:
+    from etf_cockpit.models.baseline_models import baseline_forecast
+
+    series = _flat_or_trending(date(2026, 12, 7), list(100 * np.exp(np.cumsum(0.001 + 0.01 * np.sin(np.arange(100))))))
+    results = baseline_forecast("A", series, [20], date(2026, 12, 9), "r")
+    assert [row.forecast_date for row in results] == [date(2026, 12, 7)]  # pinned (AUD-035.c)
+
+
+def test_l09_4_baseline_has_no_probability_at_zero_volatility() -> None:
+    from etf_cockpit.models.baseline_models import baseline_forecast
+
+    (flat,) = baseline_forecast("A", _flat_or_trending(date(2026, 12, 7)), [20], date(2026, 12, 7), "r")
+    assert flat.forecast_vol == 0.0
+    assert flat.heuristic_probability_positive is None
+    rising = pd.Series(
+        list(100 * np.exp(np.cumsum(0.001 + 0.01 * np.sin(np.arange(100))))), index=_flat_or_trending(date(2026, 12, 7)).index
+    )
+    (moving,) = baseline_forecast("A", rising, [20], date(2026, 12, 7), "r")
+    assert moving.forecast_vol > 0 and 0.0 < moving.heuristic_probability_positive < 1.0

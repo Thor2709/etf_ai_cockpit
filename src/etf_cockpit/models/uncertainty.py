@@ -185,6 +185,9 @@ def generate_scenarios(
 
     The scenario values are log returns (the unit of the stored quantiles); the tails extend the
     outer slopes, so a value below -1 is a legal log return (a simple return above -100 %).
+    The method gives no value outside the support ``scenario_support`` (the linear extension of the
+    q10, q50 and q90 of every model), so the scenarios carry no expected shortfall and no tail statistic
+    is reported: ``tail_statistics`` is ``unavailable_bounded_support``.
     """
 
     if settings is None:
@@ -214,11 +217,21 @@ def generate_scenarios(
         "status": "available",
         **replay_record,
         "scenario_returns": replay_scenarios(replay_record),
+        "scenario_support": {
+            "basis": "linear_extension_of_q10_q50_q90",
+            "lower": min(m["q50_return"] - 1.25 * (m["q50_return"] - m["q10_return"]) for m in independent),
+            "upper": max(m["q50_return"] + 1.25 * (m["q90_return"] - m["q50_return"]) for m in independent),
+        },
+        "tail_statistics": "unavailable_bounded_support",
     }
 
 
 def replay_scenarios(record: Mapping[str, object]) -> list[float]:
-    """Replay the recorded scenario inputs exactly using the stored seed; the values are log returns."""
+    """Replay the recorded scenario inputs exactly using the stored seed; the values are log returns.
+
+    No value lies outside the support of the recorded models (see ``generate_scenarios``) and the replay
+    gives no expected shortfall.
+    """
 
     seed = _integer(record.get("scenario_seed"))
     inputs = record.get("scenario_inputs")
