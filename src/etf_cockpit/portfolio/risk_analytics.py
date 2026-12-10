@@ -1,16 +1,19 @@
 from __future__ import annotations
 
+import math
+
 import numpy as np
 import pandas as pd
 
 from etf_cockpit.core.config import AppConfig
+from etf_cockpit.portfolio.factor_risk import validated_lookthrough
 
 
 def exposure_limit_report(config: AppConfig, allocation: pd.DataFrame) -> pd.DataFrame:
     rows: list[dict[str, object]] = []
     limits = config.risks.portfolio_limits
     for _, row in allocation.iterrows():
-        current = float(row.get("current_weight", 0.0) or 0.0)
+        current = float(pd.to_numeric(row.get("current_weight"), errors="coerce"))
         row_cap = pd.to_numeric(row.get("max_weight"), errors="coerce")
         limit = min(float(row_cap) if pd.notna(row_cap) else 1.0, limits.max_single_etf_weight)  # 0.0 is a zero cap
         rows.append(_limit_row("etf", str(row["etf_id"]), current, limit))
@@ -22,7 +25,7 @@ def exposure_limit_report(config: AppConfig, allocation: pd.DataFrame) -> pd.Dat
     ]:
         if column not in allocation:
             continue
-        grouped = allocation.groupby(column, dropna=False)["current_weight"].sum()
+        grouped = allocation.groupby(column, dropna=False)["current_weight"].agg(lambda s: s.sum(skipna=False))
         for bucket, current in grouped.items():
             if pd.isna(bucket):
                 continue
@@ -31,7 +34,7 @@ def exposure_limit_report(config: AppConfig, allocation: pd.DataFrame) -> pd.Dat
     for column, kind in [("currency", "currency"), ("asset_class", "asset_class")]:
         if column not in allocation:
             continue
-        grouped = allocation.groupby(column, dropna=False)["current_weight"].sum()
+        grouped = allocation.groupby(column, dropna=False)["current_weight"].agg(lambda s: s.sum(skipna=False))
         for bucket, current in grouped.items():
             if pd.isna(bucket):
                 continue
@@ -170,16 +173,12 @@ def underlying_holdings_exposure(allocation: pd.DataFrame, etf_holdings: pd.Data
     if not required.issubset(etf_holdings.columns):
         return pd.DataFrame(columns=columns)
 
-    holdings = etf_holdings.copy()
-    holdings["as_of_date"] = pd.to_datetime(holdings["as_of_date"], errors="coerce")
-    holdings["weight"] = pd.to_numeric(holdings["weight"], errors="coerce")
-    holdings = holdings.dropna(subset=["as_of_date", "weight", dimension])
+    holdings, _ = validated_lookthrough(etf_holdings)
+    holdings = holdings.dropna(subset=[dimension])
     if holdings.empty:
         return pd.DataFrame(columns=columns)
 
-    latest_dates = holdings.groupby("etf_id")["as_of_date"].transform("max")
-    holdings = holdings[holdings["as_of_date"] == latest_dates]
-    merged = holdings.merge(allocation[["etf_id", "current_weight", "target_weight"]], on="etf_id", how="inner")
+    merged =holdings.merge(allocation[["etf_id", "current_weight", "target_weight"]], on="etf_id", how="inner")
     if merged.empty:
         return pd.DataFrame(columns=columns)
 
@@ -196,7 +195,11 @@ def underlying_holdings_exposure(allocation: pd.DataFrame, etf_holdings: pd.Data
 
 
 def _limit_row(risk_type: str, bucket: str, current: float, limit: float | None) -> dict[str, object]:
-    if limit is None:
+    if not (math.isfinite(current) and current >= 0.0 and (limit is None or (math.isfinite(limit) and limit >= 0.0))):
+        status = "unavailable"
+        status_rank = 0
+        headroom = None
+    elif limit is None:
         status = "info"
         status_rank = 3
         headroom = None

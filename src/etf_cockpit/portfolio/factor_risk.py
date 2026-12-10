@@ -321,6 +321,41 @@ def _latest_feature_rows(features: pd.DataFrame | None, *, as_of: object | None 
     return frame.groupby("etf_id", as_index=False, sort=True).tail(1).reset_index(drop=True)
 
 
+_IDENTITY_COLUMNS = ("holding_id", "holding_name", "security")
+
+
+def validated_lookthrough(holdings: pd.DataFrame, id_column: str = "etf_id") -> tuple[pd.DataFrame, dict[str, str]]:
+    """Latest look-through snapshot of each fund that passes validation, and the rejection reason of each other fund.
+
+    A snapshot is rejected, not repaired; only an exact repeat of one constituent row (same identity and weight) counts once.
+    """
+
+    frame = holdings.dropna(subset=[id_column]).reset_index(drop=True)
+    if "as_of_date" in frame.columns:
+        frame = frame.assign(as_of_date=pd.to_datetime(frame["as_of_date"], errors="coerce"))
+        frame = frame[frame["as_of_date"].notna() & (frame["as_of_date"] == frame.groupby(id_column)["as_of_date"].transform("max"))]
+    identity = next((column for column in _IDENTITY_COLUMNS if column in frame.columns), None)
+    kept: list[pd.DataFrame] = []
+    rejected: dict[str, str] = {}
+    for key, group in frame.groupby(id_column, sort=True):
+        weights = group["weight"].map(_safe_holding_weight)
+        if weights.isna().any():
+            rejected[str(key)] = "invalid_weight"
+            continue
+        group = group.assign(weight=weights.astype(float))
+        if identity is not None:
+            named = group[identity].notna() & group[identity].astype(str).str.strip().ne("")
+            group = group[~(named & group.duplicated(subset=[identity, "weight"]))]
+            if group.loc[named.loc[group.index], identity].duplicated().any():
+                rejected[str(key)] = "conflicting_duplicate_constituent"
+                continue
+        if math.fsum(group["weight"]) > 1.01 + 1e-9:
+            rejected[str(key)] = "weights_exceed_100_percent"
+            continue
+        kept.append(group)
+    return (pd.concat(kept) if kept else frame.iloc[0:0]), rejected
+
+
 def _lookthrough_map(holdings: pd.DataFrame | None) -> dict[str, dict[str, dict[str, float]]]:
     result: dict[str, dict[str, dict[str, float]]] = {}
     if holdings is None or holdings.empty:
@@ -328,11 +363,8 @@ def _lookthrough_map(holdings: pd.DataFrame | None) -> dict[str, dict[str, dict[
     id_column = "instrument_id" if "instrument_id" in holdings.columns else "etf_id" if "etf_id" in holdings.columns else None
     if id_column is None or "weight" not in holdings.columns:
         return result
-    frame = holdings.copy()
-    frame["weight"] = frame["weight"].map(_safe_holding_weight)
-    for instrument_id, group in frame.dropna(subset=[id_column, "weight"]).groupby(id_column, sort=True):
-        if math.fsum(float(value) for value in group["weight"]) > 1.01 + 1e-9:
-            continue
+    frame, _ = validated_lookthrough(holdings, id_column)
+    for instrument_id, group in frame.groupby(id_column, sort=True):
         dimensions: dict[str, dict[str, float]] = {}
         for dimension, column in (("industry", "sector"), ("country", _geo_column(group)), ("currency", "currency")):
             if column not in group.columns:

@@ -242,7 +242,7 @@ from etf_cockpit.portfolio.allocation import (
     exposure_summary,
 )
 from etf_cockpit.portfolio.costs import cost_capacity_status
-from etf_cockpit.portfolio.factor_risk import build_factor_risk_report
+from etf_cockpit.portfolio.factor_risk import build_factor_risk_report, validated_lookthrough
 from etf_cockpit.portfolio.attribution import build_performance_attribution
 from etf_cockpit.portfolio.rebalancing import (
     RebalanceConstraints,
@@ -618,6 +618,7 @@ __all__ = [
     "validate_encrypted_restore",
     "validate_import",
     "validate_restore",
+    "validated_lookthrough",
     "validate_universe",
     "write_coverage_audit",
 ]

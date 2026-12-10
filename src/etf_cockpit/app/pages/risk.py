@@ -45,6 +45,7 @@ from etf_cockpit.application.ui_facade import (
     normalise_holdings,
     return_correlation_matrix,
     underlying_holdings_exposure,
+    validated_lookthrough,
 )
 from etf_cockpit.core.paths import EXPORTS_DIR, ROOT
 
@@ -517,10 +518,12 @@ def _underlying_holdings_card(holdings: pd.DataFrame, allocation: pd.DataFrame) 
                 expand=True,
             )
         )
+    _, rejected = validated_lookthrough(holdings) if {"etf_id", "weight"}.issubset(holdings.columns) else (None, {})
+    rejected_notes = [Note(f"Look-through rejected: {fund} ({reason})") for fund, reason in rejected.items()]
     return GlassCard(
         "Underlying holdings context",
         note="portfolio-weighted look-through; latest holding date per instrument",
-        body=ft.Row(tables, spacing=theme.SPACE_2),
+        body=ft.Column([ft.Row(tables, spacing=theme.SPACE_2), *rejected_notes], spacing=theme.SPACE_2),
     )
 
 
