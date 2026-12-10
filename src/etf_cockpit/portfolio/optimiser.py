@@ -409,6 +409,8 @@ class PortfolioOptimiser:
         return {
             "method": str(method),
             "shock": float(shock),
+            "shocked_asset": self.ids[0] if self.ids else None,
+            "basis": "first_asset_only",
             "base_status": base.status,
             "shocked_status": shocked.status,
             "max_abs_weight_change": float(movement.abs().max()) if not movement.empty else 0.0,
@@ -737,18 +739,30 @@ def _maximum_ratio(score: np.ndarray, covariance: pd.DataFrame, constraints: Opt
     return pd.Series(_certified_minimum(value, gradient, rows, best.x, len(ids)), index=ids)
 
 
-def _equal_risk_contribution(covariance: pd.DataFrame, constraints: OptimiserConstraints, ids: list[str]) -> pd.Series:
-    weights = np.ones(len(ids), dtype=float) / len(ids)
-    matrix = covariance.reindex(index=ids, columns=ids).to_numpy(float)
-    for _ in range(500):
-        marginal = matrix @ weights
-        risk = weights * marginal
-        target = max(float(risk.sum()), 1e-12) / len(ids)
-        updated = weights * np.sqrt(target / np.maximum(risk, 1e-12))
-        updated = updated / max(float(updated.sum()), 1e-12)
-        if float(np.max(np.abs(updated - weights))) < 1e-10:
+def _equal_risk_weights(matrix: np.ndarray) -> np.ndarray:
+    """Equal risk contributions: w = y / sum(y), y = argmin 0.5 y'Cy - (1/n) sum(log y) (strictly convex, y > 0)."""
+
+    n = len(matrix)
+    y = 1.0 / np.sqrt(np.diag(matrix))
+    for _ in range(100):
+        gradient = matrix @ y - 1.0 / (n * y)
+        if float(np.max(np.abs(gradient) * y)) < 1e-13:
             break
-        weights = 0.5 * weights + 0.5 * updated
+        step = np.linalg.solve(matrix + np.diag(1.0 / (n * y * y)), gradient)
+        scale = 1.0
+        while np.any(y - scale * step <= 0.0):
+            scale *= 0.5
+        y = y - scale * step
+    weights = y / y.sum()
+    shares = weights * (matrix @ weights)
+    if not np.isfinite(weights).all() or float(np.max(np.abs(shares / shares.sum() - 1.0 / n))) > 1e-8:
+        raise np.linalg.LinAlgError("equal risk contribution did not converge")
+    return weights
+
+
+def _equal_risk_contribution(covariance: pd.DataFrame, constraints: OptimiserConstraints, ids: list[str]) -> pd.Series:
+    matrix = covariance.reindex(index=ids, columns=ids).to_numpy(float)
+    weights = _equal_risk_weights(matrix)
     return _project_weights(pd.Series(weights * (1.0 - constraints.cash_weight), index=ids), constraints, ids, None)
 
 
