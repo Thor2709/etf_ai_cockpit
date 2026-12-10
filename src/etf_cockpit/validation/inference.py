@@ -9,12 +9,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
-from typing import Sequence
+from typing import Mapping, Sequence
 
 import numpy as np
 
 MINIMUM_OBSERVATIONS = 9
 MAX_AUTOCORRELATION = 0.7
+S02_VERSION = "s02-inference-v1"  # inference protocol S-02: a change of a constant below is a new version
+LEVEL, POWER = 0.95, 0.80
 
 
 def _student_t():
@@ -76,3 +78,44 @@ def mean_inference(values: Sequence[float], *, stride: int = 1) -> MeanInference
 def circular_block_index(starts: np.ndarray, n: int, block: int) -> np.ndarray:
     """Row index of one circular block resample (shared by the protocol bootstrap and the rank bootstrap)."""
     return ((np.asarray(starts)[:, None] + np.arange(block)) % n).ravel()[:n]
+
+
+def evaluate_claim(excess: Mapping[str, Sequence[float | None]], *, level: float = LEVEL) -> dict[str, object]:
+    """The claim "better than every benchmark" of one stage (S-02). ``excess``: benchmark id -> d_k in period order.
+
+    Intersection-union test: the joint bound is the smallest bound, the joint p-value the largest p-value, so
+    two benchmarks need no further adjustment. One reason makes the claim not evaluable; no value is filled and
+    no period is dropped.
+    """
+
+    results = {}
+    for benchmark, values in excess.items():
+        if any(value is None for value in values):
+            return {"status": "not_evaluable", "reason": f"period_without_return:{benchmark}"}
+        results[benchmark] = mean_inference(values)
+        if results[benchmark].status != "available":
+            return {"status": "not_evaluable", "reason": f"{results[benchmark].reason}:{benchmark}"}
+    joint_lower = min(item.lower(level) for item in results.values())
+    return {
+        "status": "supported" if joint_lower > 0 else "not_supported", "level": level,
+        "joint_lower": joint_lower, "joint_p": max(item.p_value() for item in results.values()),
+        "benchmarks": {
+            key: {
+                "mean": item.mean, "lower": item.lower(level), "p": item.p_value(), "periods": item.observations,
+                "standard_error": item.standard_error, "degrees_of_freedom": item.degrees_of_freedom,
+                "mde": item.minimum_detectable_effect(level, POWER),
+                "mde_basis": "approximate_small_sample" if item.observations < 26 else "formula",
+            }
+            for key, item in results.items()
+        },
+    }
+
+
+def select_trial(development: Mapping[str, Mapping[str, object]], holding: Mapping[str, int]) -> str | None:
+    """development: trial id -> ``evaluate_claim`` at level 0.95. Largest annualised joint bound; tie: smaller id."""
+
+    rows = [
+        (-float(claim["joint_lower"]) * 252.0 / holding[trial], trial)  # simple scaling, only to compare holdings
+        for trial, claim in development.items() if claim["status"] != "not_evaluable"
+    ]
+    return min(rows)[1] if rows else None
