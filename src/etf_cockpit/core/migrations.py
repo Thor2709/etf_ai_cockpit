@@ -91,6 +91,49 @@ def _load_state(path: Path) -> dict[str, object]:
     return payload
 
 
+_RECOVERY_TEXT = (
+    "restore data/.migration_state.json and data/.schema_versions from the last folder under "
+    "backups/schema_migrations, or remove both to run all migrations again"
+)
+
+
+def _read_json_object(path: Path) -> dict[str, object] | None:
+    """Return the JSON object in `path`; None when the file is absent or malformed."""
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _validated_state(context: MigrationContext) -> tuple[dict[str, object], int]:
+    """Read the state and check it against the registry and the schema markers. Never writes."""
+    versions = [migration.version for migration in MIGRATIONS]
+    if versions != sorted(set(versions)):
+        raise ValueError("migration registry versions must be unique and ascending")
+    state = _load_state(context.state_path)
+    raw_version = state.get("schema_version", 0)
+    latest_version = max(versions)
+    if isinstance(raw_version, bool) or not isinstance(raw_version, int) or not 0 <= raw_version <= latest_version:
+        raise ValueError(
+            f"unsupported migration state schema_version {raw_version!r}; this build supports 0..{latest_version}"
+        )
+    current_version = raw_version
+    expected = [(m.version, m.name) for m in MIGRATIONS if m.version <= current_version]
+    recorded = [
+        (item.get("version"), item.get("name")) if isinstance(item, dict) else None for item in state["applied"]
+    ]
+    if recorded != expected or any(type(item[0]) is not int for item in recorded):
+        raise ValueError(
+            f"migration state history does not match schema_version {current_version}; {_RECOVERY_TEXT}"
+        )
+    for version, name in expected:
+        marker = _read_json_object(context.metadata_root / f"{name}.json")
+        if marker is None or marker.get("schema_version") != version or marker.get("name") != name:
+            raise ValueError(f"schema marker {name}.json is missing or does not match; {_RECOVERY_TEXT}")
+    return state, current_version
+
+
 def run_migrations(context: MigrationContext) -> MigrationReport:
     from etf_cockpit.operations.recovery import recover_incomplete_transactions
 
@@ -104,14 +147,7 @@ def run_migrations(context: MigrationContext) -> MigrationReport:
     if blocked:
         reasons = "; ".join(result.reason for result in blocked)
         raise OSError(f"migration blocked by incomplete atomic transaction: {reasons}")
-    state = _load_state(context.state_path)
-    raw_version = state.get("schema_version", 0)
-    latest_version = max(migration.version for migration in MIGRATIONS)
-    if isinstance(raw_version, bool) or not isinstance(raw_version, int) or not 0 <= raw_version <= latest_version:
-        raise ValueError(
-            f"unsupported migration state schema_version {raw_version!r}; this build supports 0..{latest_version}"
-        )
-    current_version = raw_version
+    state, current_version = _validated_state(context)
     pending = tuple(migration for migration in MIGRATIONS if migration.version > current_version)
     if not pending:
         return MigrationReport((), current_version, None, context.state_path)
