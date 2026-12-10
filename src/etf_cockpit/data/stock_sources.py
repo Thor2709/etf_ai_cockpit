@@ -764,6 +764,7 @@ def parse_edgar_companyfacts(payload: Mapping[str, Any], config: Mapping[str, An
     # ----- balance sheet items ---------------------------------------------------------------
     equity = collect_instant(concepts.get("equity_parent", []))
     minority = collect_instant(concepts.get("minority_interest", []))
+    temporary = collect_instant(concepts.get("temporary_equity", []))
     total_assets = collect_instant(concepts.get("total_assets", []))
     total_liabilities = collect_instant(concepts.get("total_liabilities", []))
     cash = collect_instant(concepts.get("cash", []))
@@ -825,12 +826,15 @@ def parse_edgar_companyfacts(payload: Mapping[str, Any], config: Mapping[str, An
                 return None
             return value, filed, unit
 
-        for name, series in (("equity_parent", equity), ("minority_interest", minority), ("total_assets", total_assets), ("total_liabilities", total_liabilities), ("shares_outstanding", shares), *line_items.items()):
+        for name, series in (("equity_parent", equity), ("minority_interest", minority), ("temporary_equity", temporary), ("total_assets", total_assets), ("total_liabilities", total_liabilities), ("shares_outstanding", shares), *line_items.items()):
             item = pick(series, name)
             if item is not None:
                 entry[name] = item[0]
                 entry[f"{name}_currency"] = item[2]
                 entry["_filed"].append(item[1])
+        if entry.get("temporary_equity", 0.0) < 0:
+            for key in ("temporary_equity", "temporary_equity_currency"):  # a negative amount is not stored
+                entry.pop(key)
         if mapped_preferred and "equity_parent" in entry and "preferred_equity" not in statuses[(end, ptype)]:
             equity_value, equity_filed, equity_unit = equity[end]
             counts = [series[end] for series in preferred_counts if end in series]

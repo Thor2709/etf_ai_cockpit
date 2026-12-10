@@ -100,6 +100,8 @@ sec_edgar_concepts:
   acquisition_cost_amortization: [DeferredPolicyAcquisitionCostAmortizationExpense]
   # Preferred claims (FINAL-01): StockholdersEquity and NetIncomeLoss include them; ordinary-share multiples remove them.
   preferred_equity: [PreferredStockValue]
+  # Temporary (mezzanine) equity as reported: an optional leg of the balance identity (J-08).
+  temporary_equity: [TemporaryEquityCarryingAmountIncludingPortionAttributableToNoncontrollingInterests, TemporaryEquityCarryingAmountAttributableToParent, RedeemableNoncontrollingInterestEquityCarryingAmount]
   preferred_dividends: [PreferredStockDividendsAndOtherAdjustments, PreferredStockDividendsIncomeStatementImpact, DividendsPreferredStock]
   # Income available to common shareholders as the filer reports it: the numerator of its own EPS.
   net_income_common: [NetIncomeLossAvailableToCommonStockholdersBasic]

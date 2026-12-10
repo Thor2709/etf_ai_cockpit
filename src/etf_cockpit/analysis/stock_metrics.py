@@ -67,6 +67,7 @@ FLOW_FIELDS = (
 BALANCE_FIELDS = (
     "equity_parent",
     "minority_interest",
+    "temporary_equity",
     "ib_debt",
     "lease_liabilities",
     "cash_sti",
