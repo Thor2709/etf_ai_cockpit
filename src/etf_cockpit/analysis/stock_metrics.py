@@ -906,6 +906,8 @@ def beneish_m(cur: Mapping[str, float], prev: Mapping[str, float], *, sector_app
                                    "sga", "total_liabilities"), cur, prev)) | set(_lacking(("net_income_parent", "cfo"), cur)))
     if missing:
         return _unavailable(key, label, "needs " + ", ".join(missing) + " in the fiscal years", formula=formula)
+    if cur["da"] < 0 or prev["da"] < 0:
+        return _unavailable(key, label, "depreciation and amortisation is negative in the fiscal years", formula=formula)
     if any(item["revenue"] <= 0 or item["total_assets"] <= 0 for item in (cur, prev)):
         return _not_meaningful(key, label, "revenue or total assets is zero or negative", formula=formula)
     tata = accruals_ratio(cur["net_income_parent"], cur["cfo"], cur["total_assets"]).value

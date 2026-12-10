@@ -30,6 +30,7 @@ from etf_cockpit.data.stock_fundamentals import load_stock_config
 from tests.test_stock_evidence import _evidence, _market
 from tests.test_stock_evidence import _period as _fixture_period
 from tests.test_stock_sources import _companyfacts, _fact, _frame as _yf_frame, _ticker
+from tests.test_stock_metrics import BENEISH as _BENEISH_M, CUR as _BENEISH_CUR, PREV as _BENEISH_PREV
 
 UTC = timezone.utc
 DECISION = datetime(2026, 10, 9, 12, 0, tzinfo=UTC)
@@ -769,3 +770,108 @@ def test_j09_2_a_major_currency_snapshot_is_unchanged() -> None:
     minor = CONFIG["reporting"]["minor_currency_units"]
     market = su._market_from_snapshot(_peer_snapshot("USD"), DECISION, minor)
     assert market.price == pytest.approx(10.0) and market.price_currency == "USD"
+
+
+# ----- J-10: Beneish M refuses a negative depreciation; the tax-rate convention is pinned -------------------------------------
+
+def _beneish_with_da(cur_da: float, prev_da: float = 50.0) -> sm.Metric:
+    return sm.beneish_m(dict(_BENEISH_CUR, da=cur_da), dict(_BENEISH_PREV, da=prev_da))
+
+
+def test_j10_8_beneish_m_refuses_a_negative_depreciation_in_either_year() -> None:
+    for metric in (_beneish_with_da(-40.0), _beneish_with_da(60.0, prev_da=-50.0)):
+        assert metric.status == sm.UNAVAILABLE and metric.value is None
+        assert "negative" in str(metric.reason)
+    depi_old = (50.0 / 350.0) / (60.0 / 390.0)
+    depi_new = (50.0 / 350.0) / (40.0 / 370.0)
+    assert _beneish_with_da(40.0).value == pytest.approx(_BENEISH_M + 0.115 * (depi_new - depi_old), rel=1e-12)  # J10-8 positive depreciation: the value of the existing test, DEPI aside
+
+
+def test_j10_10_the_effective_tax_rate_convention_is_pinned() -> None:
+    assert sm.effective_tax_rate(10.0, -5.0) == 0.0
+    assert sm.effective_tax_rate(None, 5.0) is None
+
+
+# ----- A-04: ROIC checks the currency of each available balance ---------------------------------------------------------------
+
+def _roic_period(**overrides) -> list[sm.Period]:
+    values = {"equity_parent": 800.0, "ib_debt": 300.0, "cash_sti": 100.0, "lease_liabilities": 0.0, "minority_interest": 0.0}
+    values.update(overrides)
+    return [_period(2025, **values)]
+
+
+def test_a04_1_a_closing_balance_in_another_currency_without_an_opening_balance_is_unavailable() -> None:
+    usd = {"__currency_equity_parent": "USD", "__currency_ib_debt": "USD", "__currency_cash_sti": "USD"}
+    roic = _metrics(_roic_period(**usd))["roic"]
+    assert roic.value is None and roic.reason == "currency_mismatch between NOPAT and invested capital"
+
+
+def test_a04_2_a_closing_balance_in_the_nopat_currency_without_an_opening_balance_gives_the_value() -> None:
+    assert _metrics(_roic_period())["roic"].value == pytest.approx(150.0 / 1000.0, rel=1e-12)
+
+
+def test_a04_3_a_closing_field_marker_in_another_currency_is_unavailable() -> None:
+    roic = _metrics(_roic_period(__currency_cash_sti="USD"))["roic"]
+    assert roic.value is None and roic.reason == "currency_mismatch between NOPAT and invested capital"
+
+
+# ----- X-07: one age rule for the filed share count, on its publication date ----------------------------------------------------
+
+def _filed_shares(age_days: int, *, provider: float | None = None) -> _Builder:
+    published = DECISION - timedelta(days=age_days)
+    period = replace(_period(2025, shares_outstanding=100.0, **ZERO_CLAIMS), period_end=date(2024, 12, 31), known_at=published)
+    extra = {} if provider is None else {"shares_fallback": provider, "shares_fallback_known_at": DECISION - timedelta(days=30)}
+    return _builder([period], _market(**extra))
+
+
+def test_a16_26_a_filed_share_count_published_over_the_limit_gives_no_market_cap() -> None:
+    stale = _filed_shares(401)
+    assert stale.shares()[0] is None and "published more than 400 days" in str(stale.share_count_reason)
+    assert _filed_shares(400).shares()[0] == pytest.approx(100.0)
+
+
+def test_a16_27_a_provider_count_that_agrees_does_not_replace_a_current_filed_count() -> None:
+    assert _filed_shares(401, provider=100.0).shares()[0] is None
+    assert _filed_shares(400, provider=100.0).shares()[0] == pytest.approx(100.0)
+
+
+def _yearly_filer(publication_age: int) -> _Builder:
+    when = date(2026, 4, 10)
+    income = _period(2025, net_income_parent=100.0, shares_outstanding=None, known="2026-02-15")  # income window ends 100 days before `when`
+    published = sm.as_utc(when) - timedelta(days=publication_age)
+    shares = sm.Period(when - timedelta(days=470), "SHARES", published, "EUR", "sec_edgar", {"shares_outstanding": 100.0},
+                       field_sources={"shares_outstanding": "sec_dei"})
+    return _builder([income, shares], _market())
+
+
+def test_a16_28_a_yearly_filer_has_a_history_pe_while_its_share_publication_is_current() -> None:
+    assert _yearly_filer(350)._pe_at(date(2026, 4, 10), 100.0) == pytest.approx(100.0, rel=1e-12)  # cover date 470 days, publication 350
+    assert _yearly_filer(401)._pe_at(date(2026, 4, 10), 100.0) is None
+
+
+# ----- K-05: EDGAR filing end from the duration facts; parent-income guard; ESEF share-conflict label -----------------------
+
+def _facts_payload(**gaap) -> dict:
+    return {"facts": {"us-gaap": {name: {"units": {"USD": [{**fact, "accn": "0001"} for fact in facts]}} for name, facts in gaap.items()}}}
+
+
+def test_k05_1_a_subsequent_event_fact_does_not_remove_the_fiscal_year_row() -> None:
+    payload = _facts_payload(
+        Revenues=[_fact("2025-01-01", "2025-12-31", 1e9, "2026-02-20")],
+        CashAndCashEquivalentsAtCarryingValue=[_fact(None, "2025-12-31", 5e7, "2026-02-20"), _fact(None, "2026-02-15", 4e7, "2026-02-20")],
+    )
+    rows = [row for row in src.parse_edgar_companyfacts(payload, CONFIG, source_ref="test") if row["period_type"] == "FY"]
+    assert [row["period_end"] for row in rows] == ["2025-12-31"]
+    assert rows[0]["revenue"] == 1e9 and rows[0]["cash_sti"] == 5e7
+
+
+def test_k04_6_a_negative_minority_interest_with_unverified_parent_income_is_blocked() -> None:
+    config = {**CONFIG, "sec_edgar_concepts": {**CONFIG["sec_edgar_concepts"], "net_income_parent": ["ProfitLoss"]}}
+    payload = _facts_payload(ProfitLoss=[_fact("2025-01-01", "2025-12-31", 90.0, "2026-02-10")],
+                             MinorityInterest=[_fact(None, "2025-12-31", -5.0, "2026-02-10")])
+    row = next(row for row in src.parse_edgar_companyfacts(payload, config, source_ref="test") if row["period_type"] == "FY")
+    assert "net_income_parent" not in row
+
+
+def test_k05_3_the_esef_share_rule_says_that_a_later_filing_can_withhold_a_count() -> None:
+    assert "a later filing can withhold" in str(src.parse_esef_statement_facts.__doc__)
