@@ -57,7 +57,9 @@ def test_search_recovers_planted_best_parameter_and_proposal_is_flagged_syntheti
     proposal = run_walk_forward_tuning(tmp_path / "store", "plant", registry, evaluate, dates, data_provenance="synthetic", defaults=DEFAULTS)
     body = proposal.to_dict()
 
-    assert proposal.decision == "keep_current" and proposal.reasons == ("failed_validation_gate:promotion_eligible,deflated_sharpe,false_discovery_rate,useful_edge",)
+    # T-L04a (AUD-030.b): the development checks fail, so the final test stays sealed.
+    assert proposal.decision == "keep_current" and proposal.reasons == ("development_checks_not_passed",)
+    assert proposal.out_of_sample is not None and proposal.out_of_sample["final_test"] == "sealed_development_checks_not_passed"
     assert proposal.candidate is not None
     for key, target in PLANTED.items():
         assert proposal.candidate[key] == pytest.approx(target, abs=0.1)
@@ -122,9 +124,9 @@ def test_candidate_that_does_not_beat_current_out_of_sample_keeps_current(tmp_pa
 
     assert best_at["ens.z"] > 0.5
     assert proposal.decision == "keep_current"
-    assert proposal.reasons == (
-        "failed_validation_gate:promotion_eligible,lower_bound_above_margin,deflated_sharpe,false_discovery_rate,final_test_same_sign,useful_edge",
-    )
+    # T-L04a (AUD-030.b): the development checks fail, so the final test stays sealed.
+    assert proposal.reasons == ("development_checks_not_passed",)
+    assert proposal.out_of_sample["final_test"] == "sealed_development_checks_not_passed"
     assert proposal.out_of_sample is not None and proposal.out_of_sample["win_fraction"] < DEFAULTS.guards.min_block_win_fraction
     assert proposal.to_dict()["applied"] is False
     short = run_walk_forward_tuning(tmp_path / "store2", "short", registry, regime_flip, dates[:120], defaults=DEFAULTS)
