@@ -4958,9 +4958,7 @@ def _candidate_quality_why(row: pd.Series) -> str:
 
 
 def _candidate_revision_why(row: pd.Series) -> str:
-    if _safe_float(row.get("analyst_revision_score_10")) is None:
-        return "No usable yfinance analyst revision data is present in the latest candidate report, so this low-authority component is excluded."
-    return "Analyst/revision score uses available Yahoo estimate or recommendation context and remains low-authority."
+    return "No usable yfinance analyst revision data is present in the latest candidate report, so this low-authority component is excluded."
 
 
 def _latest_price_lookup(prices: pd.DataFrame) -> dict[str, dict[str, object]]:

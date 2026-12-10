@@ -113,3 +113,74 @@ def test_a07_report_rows_carry_the_new_columns() -> None:
     assert report.loc[0, "fundamental_known_at"]
     missing = tca.analyse_candidate_prices(candidates, prices.iloc[0:0], fundamentals=fundamentals)
     assert {"fundamental_known_at", "forward_to_trailing_eps_ratio", "forward_to_trailing_eps_note"} <= set(missing.columns)
+
+
+def test_c06_1_recommendation_level_is_not_a_revision() -> None:
+    row = tca._fundamental_row("X", "X.US", {"recommendationMean": 2.0})
+
+    assert row["analyst_revision_score_10"] is None
+    assert row["recommendation_mean"] == 2.0
+    assert not hasattr(tca, "_analyst_score_10")
+
+
+def test_c06_2_revision_component_from_that_row_is_not_available() -> None:
+    row = pd.Series(tca._fundamental_row("X", "X.US", {"recommendationMean": 2.0}))
+
+    component = simple_scores._optional_score_component(
+        "analyst_revision",
+        row.get("analyst_revision_score_10"),
+        simple_scores._candidate_revision_why(row),
+        authority="low",
+    )
+
+    assert component.status == "N/A"
+    assert component.score_10 is None
+
+
+def test_c03_1_positive_inputs_score_as_before() -> None:
+    assert tca._value_score_10(trailing_pe=20.0, forward_pe=15.0, price_to_book=1.5, fcf_yield=0.08) == 9.0
+
+
+def test_c03_2_known_losses_score_zero_not_missing() -> None:
+    assert tca._value_score_10(trailing_pe=-5.0, forward_pe=-8.0, price_to_book=1.5, fcf_yield=0.08) == 5.0
+
+
+def test_c03_3_loss_without_trailing_pe_scores_zero_but_missing_stays_missing() -> None:
+    assert tca._value_score_10(
+        trailing_pe=None, forward_pe=None, price_to_book=1.5, fcf_yield=0.08, profit_margin=-0.1
+    ) == pytest.approx(6.7, abs=0.05)
+    assert tca._value_score_10(
+        trailing_pe=None, forward_pe=None, price_to_book=1.5, fcf_yield=0.08, profit_margin=None
+    ) == 10.0
+
+
+def test_c03_4_negative_book_value_scores_zero() -> None:
+    assert tca._value_score_10(trailing_pe=None, forward_pe=None, price_to_book=-2.0, fcf_yield=None) == 0.0
+
+
+def test_c03_5_roe_sign_is_checked_against_its_legs() -> None:
+    def quality(**kwargs):
+        base = dict(roe=0.20, operating_margin=None, profit_margin=None, debt_to_equity=None)
+        return tca._quality_score_10(**{**base, **kwargs})
+
+    # ROE 10.0 with a profit; profit-margin sub-score 8.8 -> mean 9.4.
+    assert quality(profit_margin=0.10) == pytest.approx(9.4, abs=0.05)
+    # ROE 0.0 and margin sub-score 0.0 for a loss (was 10.0 and 0.0 -> 5.0).
+    assert quality(profit_margin=-0.10) == 0.0
+    assert quality(price_to_book=-1.0) == 0.0
+
+
+def test_c03_6_negative_debt_to_equity_scores_zero_and_unverifiable_roe_is_not_scored() -> None:
+    assert tca._quality_score_10(roe=None, operating_margin=None, profit_margin=None, debt_to_equity=-50.0) == 0.0
+    # ROE not scored: the mean is the debt/equity score alone (0.0), not (10.0 + 0.0) / 2.
+    assert tca._quality_score_10(roe=0.20, operating_margin=None, profit_margin=None, debt_to_equity=250.0) == 0.0
+
+
+def test_c03_fundamental_row_passes_margin_and_book_to_the_scores() -> None:
+    row = tca._fundamental_row(
+        "X", "X.US",
+        {"profitMargins": -0.1, "priceToBook": 1.5, "marketCap": 1e9, "freeCashflow": 8e7, "returnOnEquity": 0.2},
+    )
+
+    assert row["value_score_10"] == pytest.approx(6.7, abs=0.05)
+    assert row["quality_score_10"] == 0.0

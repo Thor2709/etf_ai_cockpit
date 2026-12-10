@@ -670,7 +670,6 @@ def _fundamental_row(instrument_id: str, yahoo_symbol: str, info: dict[str, obje
         profit_margin=profit_margin,
         debt_to_equity=debt_to_equity,
     )
-    analyst_score = _analyst_score_10(recommendation_mean)
     required_fields = {
         "trailing_pe": trailing_pe,
         "forward_pe": forward_pe,
@@ -707,7 +706,7 @@ def _fundamental_row(instrument_id: str, yahoo_symbol: str, info: dict[str, obje
         "recommendation_mean": recommendation_mean,
         "value_score_10": value_score,
         "quality_score_10": quality_score,
-        "analyst_revision_score_10": analyst_score,
+        "analyst_revision_score_10": None,  # a recommendation level is not a revision
         "fundamental_available": bool(len(missing_fields) < len(required_fields)),
         "fundamental_missing_fields": "|".join(missing_fields),
         "fundamental_source": "yfinance",
@@ -766,12 +765,6 @@ def _quality_score_10(
         # Yahoo reports this as a percentage for many equities.
         scores.append(_lower_is_better_score(debt_to_equity, good=40.0, bad=250.0))
     return _mean_score(scores)
-
-
-def _analyst_score_10(recommendation_mean: float | None) -> float | None:
-    if recommendation_mean is None or recommendation_mean <= 0:
-        return None
-    return round(max(0.0, min(10.0, 10.0 * (5.0 - recommendation_mean) / 4.0)), 1)
 
 
 def _higher_is_better_score(value: float, *, good: float, bad: float) -> float:
