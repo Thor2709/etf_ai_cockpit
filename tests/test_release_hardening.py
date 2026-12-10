@@ -500,7 +500,7 @@ def test_non_eur_holding_reconciles_with_explicit_dated_fx_rate() -> None:
     fx_rates = pd.DataFrame(
         [
             {
-                "as_of_date": "2026-06-26",
+                "as_of_date": "2026-06-25",  # T-K04c (AUD-014.c): a quote cannot be ingested before its own day
                 "base_currency": "USD",
                 "quote_currency": "EUR",
                 "pair": "USD/EUR",
