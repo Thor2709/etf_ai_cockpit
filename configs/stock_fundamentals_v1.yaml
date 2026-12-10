@@ -263,6 +263,9 @@ scoring:
   # replace the default lists per sector or Yahoo industry; an industry match wins; a default input a set leaves out is
   # "not applicable" (dropped, never scored 0). None is shipped: 2-input sets cut value coverage 53 -> 21 of 300 on
   # fork A (supervisor ruling 2026-11-23, Round 3); wider sets follow once share counts heal.
+  # A set states its own minimum input count per group: `<group>_min_inputs` (e.g. `value_min_inputs: 3`, an integer
+  # from 1 to the number of inputs of that group in the set). The group `min_inputs` below does not apply to a set;
+  # a set without a valid minimum leaves the component unscored (T-C02c, IT-037).
   # Pre-revenue firms (no positive revenue known at the decision time) of these industries: value and quality are
   # "not scorable" (never ranked at loss_subscore). With revenue they score as any other stock.
   not_scorable:

@@ -1637,23 +1637,33 @@ class _Builder:
         label, fmt, lower_is_better, floor = SET_INPUTS.get(key, (METRIC_LABELS.get(key, (key, ""))[0], tx.pct, False, False))
         return self._cohort_sub(self._metric_sub(group, key, key, label, fmt), key, group, lower_is_better=lower_is_better, yield_floor=floor)
 
-    def _apply_set(self, group: str, subs: list[SubScore]) -> tuple[list[SubScore], Mapping[str, float] | None, str]:
-        """The set's inputs and weights for ``group``; the default inputs it leaves out are "not applicable" (never 0)."""
+    def _apply_set(self, group: str, subs: list[SubScore]) -> tuple[list[SubScore], Mapping[str, float] | None, str, int | None]:
+        """The set's inputs, weights and minimum input count for ``group``; the default inputs it leaves out are "not applicable" (never 0).
+
+        The minimum is the set's ``<group>_min_inputs`` (an integer from 1 to the number of set inputs); None when it is
+        missing or invalid, and then the component is not scored (IT-037).
+        """
 
         name, spec = self._metric_set()
         chosen = spec.get(group) if spec else None
         if not isinstance(chosen, Mapping) or not chosen:
-            return subs, None, ""
+            return subs, None, "", None
         by_key = {item.key: item for item in subs}
         selected = [by_key.get(str(key)) or self._extra_sub(group, str(key)) for key in chosen]
         left_out = [item.label for item in subs if item.key not in chosen]
         note = f" Not applicable for the {name} metric set: {', '.join(left_out)}." if left_out else ""
-        return selected, {str(key): float(weight) for key, weight in chosen.items()}, note
+        minimum = spec.get(f"{group}_min_inputs")
+        if isinstance(minimum, bool) or not isinstance(minimum, int) or not 1 <= minimum <= len(chosen):
+            minimum = None
+            note += f" Not scored: metric set {name} has no valid {group}_min_inputs."
+        return selected, {str(key): float(weight) for key, weight in chosen.items()}, note, minimum
 
     def _assemble(self, key: str, label: str, subs: list[SubScore], group: str, source_id: str, as_of: str | None, freshness: str) -> Component:
         cfg = self.scoring.get(group, {}) or {}
         min_inputs = int(cfg.get("min_inputs", 2)) if isinstance(cfg, Mapping) else 2
-        subs, set_weights, note = self._apply_set(group, subs) if key in {"stock_value", "stock_quality"} else (subs, None, "")
+        subs, set_weights, note, set_minimum = self._apply_set(group, subs) if key in {"stock_value", "stock_quality"} else (subs, None, "", None)
+        if set_minimum is not None:
+            min_inputs = set_minimum  # a set states its own minimum; the group minimum does not apply to it
         if freshness == "stale":
             subs = [
                 SubScore(
@@ -1672,7 +1682,7 @@ class _Builder:
             weights = dict(set_weights)
         total_weight = sum(weights.get(s.key, 1.0) for s in used)
         score = None
-        if len(used) >= min_inputs and total_weight > 0:
+        if len(used) >= min_inputs and total_weight > 0 and (set_weights is None or set_minimum is not None):
             score = round(sum(float(s.score) * weights.get(s.key, 1.0) for s in used) / total_weight, 2)  # type: ignore[arg-type]
         why = self._why(label, score, subs, min_inputs) + note
         band_low = band_high = None
