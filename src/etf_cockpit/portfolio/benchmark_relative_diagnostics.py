@@ -16,6 +16,7 @@ import re
 from types import MappingProxyType
 from typing import Any, Iterable, Literal, Mapping
 
+import numpy as np
 import pandas as pd
 
 from etf_cockpit.portfolio.valuation import calculate_money_weighted_return, link_time_weighted_return
@@ -820,10 +821,12 @@ def build_relative_performance(
     """
 
     reasons: list[str] = []
-    twr_p = link_time_weighted_return(strategy_snapshots, start=start, end=end, calendar=strategy_snapshots.attrs.get("calendar", "XNYS") if isinstance(strategy_snapshots, pd.DataFrame) else "XNYS")
-    twr_b = link_time_weighted_return(benchmark_snapshots, start=start, end=end, calendar=benchmark_snapshots.attrs.get("calendar", "XNYS") if isinstance(benchmark_snapshots, pd.DataFrame) else "XNYS")
-    mwr_p = calculate_money_weighted_return(strategy_snapshots, start=start, end=end)
-    mwr_b = calculate_money_weighted_return(benchmark_snapshots, start=start, end=end)
+    calendar_p = strategy_snapshots.attrs.get("calendar", "XNYS") if isinstance(strategy_snapshots, pd.DataFrame) else "XNYS"
+    calendar_b = benchmark_snapshots.attrs.get("calendar", "XNYS") if isinstance(benchmark_snapshots, pd.DataFrame) else "XNYS"
+    twr_p = link_time_weighted_return(strategy_snapshots, start=start, end=end, calendar=calendar_p)
+    twr_b = link_time_weighted_return(benchmark_snapshots, start=start, end=end, calendar=calendar_b)
+    mwr_p = calculate_money_weighted_return(strategy_snapshots, start=start, end=end, calendar=calendar_p)
+    mwr_b = calculate_money_weighted_return(benchmark_snapshots, start=start, end=end, calendar=calendar_b)
 
     def value(result: dict[str, object], label: str) -> float | None:
         if result.get("status") != "available" or not isinstance(result.get("value"), (int, float)):
@@ -859,6 +862,14 @@ def build_relative_performance(
     )
 
 
+def _starts_at_inception(frame: pd.DataFrame) -> bool:
+    """No capital before the first selected row: the opening capital is the first row's own funding flow."""
+
+    capital = pd.to_numeric(frame["invested_capital"], errors="coerce").iloc[0]
+    flow = pd.to_numeric(frame["external_flow"], errors="coerce").iloc[0]
+    return bool(np.isfinite(capital) and abs(capital - flow) <= 0.01)
+
+
 def _relative_wealth(
     strategy: pd.DataFrame | None,
     benchmark: pd.DataFrame | None,
@@ -877,7 +888,7 @@ def _relative_wealth(
             selected = selected.loc[selected["date"] >= pd.Timestamp(start)]
         if end is not None:
             selected = selected.loc[selected["date"] <= pd.Timestamp(end)]
-        if not {"valuation_status", "flow_status", "availability_evidence"}.issubset(selected.columns):
+        if not {"valuation_status", "flow_status", "availability_evidence", "invested_capital"}.issubset(selected.columns):
             return None, "relative_wealth_unavailable:canonical_evidence_missing"
         if (not selected["valuation_status"].eq("available").all()
                 or not selected["flow_status"].eq("available").all()
@@ -891,6 +902,9 @@ def _relative_wealth(
     flows_right = pd.to_numeric(right["external_flow"], errors="coerce")
     if flows_left.isna().any() or flows_right.isna().any() or not (flows_left == flows_right).all():
         return None, "relative_wealth_unavailable:cash_flows_not_matched"
+    same_opening = abs(float(left["total_value"].iloc[0]) - float(right["total_value"].iloc[0])) <= 0.01
+    if not ((_starts_at_inception(left) and _starts_at_inception(right)) or same_opening):
+        return None, "relative_wealth_unavailable:opening_capital_not_matched"
     try:
         w_p = Decimal(repr(float(left["total_value"].iloc[-1])))
         w_b = Decimal(repr(float(right["total_value"].iloc[-1])))
