@@ -1070,13 +1070,27 @@ def _pinball(actual: np.ndarray, predicted: np.ndarray, level: float) -> np.ndar
     return np.maximum(level * error, (level - 1.0) * error)
 
 
-def _date_clustered_mean(values: pd.Series, dates: pd.Series) -> tuple[float | None, float | None]:
+def _independent_date_count(origins: pd.Series, targets: pd.Series) -> int:
+    """Longest chain of origin dates whose label windows do not overlap (each origin is at or after the previous target)."""
+
+    spans = pd.DataFrame({"origin": origins, "target": targets}).dropna().groupby("origin")["target"].max().sort_index()
+    count, last = 0, None
+    for origin, target in spans.items():
+        if last is None or origin >= last:
+            count, last = count + 1, target
+    return count
+
+
+def _date_balanced_mean(
+    values: pd.Series, dates: pd.Series, independent_dates: int | None
+) -> tuple[float | None, float | None]:
     valid = values.notna() & np.isfinite(values)
     if not valid.any():
         return None, None
     per_date = values[valid].groupby(dates[valid]).mean()
-    spread = float(per_date.std(ddof=1) / sqrt(len(per_date))) if len(per_date) >= 2 else None
-    return float(values[valid].mean()), spread
+    count = min(len(per_date), independent_dates or 0)
+    spread = float(per_date.std(ddof=1) / sqrt(count)) if len(per_date) >= 2 and count >= 2 else None
+    return float(per_date.mean()), spread
 
 
 def horizon_calibration_scores(frame: pd.DataFrame, *, minimum_dates: int = MIN_EFFECTIVE_DATES) -> pd.DataFrame:
@@ -1086,20 +1100,25 @@ def horizon_calibration_scores(frame: pd.DataFrame, *, minimum_dates: int = MIN_
 
     ``frame`` needs ``forecast_date``, ``horizon_days``, ``actual`` (realised log return) and the
     ``qNN_return`` columns (a missing level is skipped); ``probability`` is optional (P(actual > 0),
-    scored with Brier). Forecasts of one origin date share the market move, so the effective sample
-    size is the number of distinct dates: the standard error is the spread of the per-date means over
-    the square root of the date count, and ``status`` is ``ok`` only with at least ``minimum_dates``
-    dates ("100 forecasts from 5 origins" is 5 effective dates).
+    scored with Brier); ``target_date`` is optional. Forecasts of one origin date share the market
+    move, so each score is the date-balanced mean (the mean of the per-date means) and ``status`` is
+    ``ok`` only with at least ``minimum_dates`` dates ("100 forecasts from 5 origins" is 5 effective
+    dates). Its standard error is the spread of the per-date means over the square root of
+    ``independent_dates``, the longest chain of origin dates whose label windows (origin to
+    ``target_date``) do not overlap; without ``target_date`` it is ``None`` (no date is guessed from the
+    horizon). The ``status`` rule counts ``effective_dates``, not ``independent_dates``.
     """
 
     columns = [
-        "horizon_days", "forecasts", "effective_dates", "pinball", "pinball_se", "crps", "brier", "brier_se",
+        "horizon_days", "forecasts", "effective_dates", "independent_dates", "pinball", "pinball_se", "crps", "brier", "brier_se",
         "coverage_80", "coverage_se", "sharpness_80", "status",
     ]
     if not {"forecast_date", "horizon_days", "actual"}.issubset(frame.columns):
         return pd.DataFrame(columns=columns)
     data = frame.copy()
     data["forecast_date"] = pd.to_datetime(data["forecast_date"], errors="coerce", utc=True).dt.normalize()
+    if "target_date" in data:
+        data["target_date"] = pd.to_datetime(data["target_date"], errors="coerce", utc=True).dt.normalize()
     data["horizon_days"] = pd.to_numeric(data["horizon_days"], errors="coerce")
     data["actual"] = pd.to_numeric(data["actual"], errors="coerce")
     data = data.dropna(subset=["forecast_date", "horizon_days", "actual"])
@@ -1115,20 +1134,25 @@ def horizon_calibration_scores(frame: pd.DataFrame, *, minimum_dates: int = MIN_
         valid &= complete["q10_return"].le(complete["q50_return"]) & complete["q50_return"].le(complete["q90_return"])
         effective_dates = int(group.loc[valid, "forecast_date"].nunique())
         valid_group = group.loc[valid]
+        independent = (
+            _independent_date_count(valid_group["forecast_date"], valid_group["target_date"])
+            if "target_date" in valid_group
+            else None
+        )
         actual = complete.loc[valid, "actual"].to_numpy(dtype=float)
         losses = []
         for level, field in levels:
             predicted = pd.to_numeric(valid_group[field], errors="coerce").to_numpy(dtype=float)
             losses.append(pd.Series(_pinball(actual, predicted, level), index=valid_group.index))
         pinball_series = pd.concat(losses, axis=1).mean(axis=1, skipna=True) if losses else pd.Series(dtype=float)
-        pinball, pinball_se = _date_clustered_mean(pinball_series, valid_group["forecast_date"])
+        pinball, pinball_se = _date_balanced_mean(pinball_series, valid_group["forecast_date"], independent)
         crps_series = pd.Series(_quantile_crps(actual, valid_group, levels), index=valid_group.index)
-        crps, _ = _date_clustered_mean(crps_series, valid_group["forecast_date"])
+        crps, _ = _date_balanced_mean(crps_series, valid_group["forecast_date"], independent)
         low = complete.loc[valid, "q10_return"]
         high = complete.loc[valid, "q90_return"]
         covered = ((complete.loc[valid, "actual"] >= low) & (complete.loc[valid, "actual"] <= high)).astype(float)
-        coverage, coverage_se = _date_clustered_mean(covered, valid_group["forecast_date"])
-        sharpness, _ = _date_clustered_mean(high - low, valid_group["forecast_date"])
+        coverage, coverage_se = _date_balanced_mean(covered, valid_group["forecast_date"], independent)
+        sharpness, _ = _date_balanced_mean(high - low, valid_group["forecast_date"], independent)
         brier = brier_se = None
         if "probability" in group:
             probability = pd.to_numeric(valid_group["probability"], errors="coerce")
@@ -1136,13 +1160,14 @@ def horizon_calibration_scores(frame: pd.DataFrame, *, minimum_dates: int = MIN_
             if probability_valid.any():
                 probability = probability.loc[probability_valid]
                 outcome = (complete.loc[probability.index, "actual"] > 0).astype(float)
-                brier, brier_se = _date_clustered_mean(
-                    (probability - outcome) ** 2, valid_group.loc[probability.index, "forecast_date"]
+                brier, brier_se = _date_balanced_mean(
+                    (probability - outcome) ** 2, valid_group.loc[probability.index, "forecast_date"], independent
                 )
         rows.append({
             "horizon_days": int(horizon),
             "forecasts": int(valid.sum()),
             "effective_dates": effective_dates,
+            "independent_dates": independent,
             "pinball": pinball,
             "pinball_se": pinball_se,
             "crps": crps,
