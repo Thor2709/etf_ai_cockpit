@@ -94,7 +94,7 @@ def test_j11_4_rescore_of_a_live_shaped_store_stays_inside_the_memory_limit(monk
 
 
 def test_j11_5_chunked_records_digest_equals_the_whole_list_digest() -> None:
-    frame = pd.DataFrame({"etf_id": ["A", "Bé", "C", "D", "E", "F", "G"], "volume": [1.0, None, 3.5, 4.0, None, 6.0, 7.0],
+    frame = pd.DataFrame({"etf_id": ["A", "B\u00e9", "C", "D", "E", "F", "G"], "volume": [1.0, None, 3.5, 4.0, None, 6.0, 7.0],
                           "date": ["2026-01-02", "2026-01-03", "2026-01-04", "2026-01-05", "2026-01-06", "2026-01-07", "2026-01-08"]})
     frame["volume"] = frame["volume"].map(lambda value: None if pd.isna(value) else float(value))
     whole = hashlib.sha256(json.dumps(frame.to_dict(orient="records"), sort_keys=True, separators=(",", ":"),
