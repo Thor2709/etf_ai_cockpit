@@ -121,6 +121,14 @@ def _statement_rows(
         total_debt = values.pop("total_debt", None)
         lease = values.get("lease_liabilities")
         derived: dict[str, str] = {}
+        total_equity_row, common_equity_row = values.pop("stockholders_equity_row", None), values.pop("common_equity_row", None)
+        if "preferred_equity" not in values and total_equity_row is not None and common_equity_row is not None:
+            difference = total_equity_row - common_equity_row
+            if abs(difference) <= 1e-9 * abs(total_equity_row):
+                difference = 0.0  # float noise of the provider values
+            if difference >= 0:
+                values["preferred_equity"] = difference
+                derived["preferred_equity"] = "derived"
         if total_debt is not None:
             gross_debt = total_debt - (lease or 0.0)
             if gross_debt >= 0:
@@ -534,7 +542,8 @@ def parse_edgar_companyfacts(payload: Mapping[str, Any], config: Mapping[str, An
     # Exclude late comparative-only facts: retaining them would postpone every
     # original value on a row because the storage contract has one known_at.
     max_lag = int((config.get("sec_edgar_rules", {}) or {}).get("max_original_filing_lag_days", 120))
-    filing_ends: dict[tuple[str, str], str] = {}
+    duration_ends: dict[tuple[str, str], str] = {}
+    instant_ends: dict[tuple[str, str], str] = {}
     # A filing's end comes from the existing concepts only, so a line-item or lease-inclusive debt tag never moves it.
     for concept_name in {name for key, names in concepts.items() if key not in LINE_ITEM_FIELDS for name in names} - _LEASE_DEBT_TAGS:
         for unit, facts in (gaap.get(concept_name, {}).get("units", {}) or {}).items():
@@ -544,7 +553,10 @@ def parse_edgar_companyfacts(payload: Mapping[str, Any], config: Mapping[str, An
                 end, filed = _valid_filed(fact.get("end")), _valid_filed(fact.get("filed"))
                 if end and filed and end <= filed:
                     key = (filed, str(fact.get("accn") or ""))
-                    filing_ends[key] = max(end, filing_ends.get(key, end))
+                    ends = duration_ends if fact.get("start") else instant_ends
+                    ends[key] = max(end, ends.get(key, end))
+    # The filing end comes from the duration facts; an instant fact dated after the year end (a subsequent event) cannot move it.
+    filing_ends = {**instant_ends, **duration_ends}
 
     def original(end: str, filed: str, fact: Mapping[str, Any]) -> bool:
         if preselected_vintage:
@@ -756,6 +768,7 @@ def parse_edgar_companyfacts(payload: Mapping[str, Any], config: Mapping[str, An
     # ----- balance sheet items ---------------------------------------------------------------
     equity = collect_instant(concepts.get("equity_parent", []))
     minority = collect_instant(concepts.get("minority_interest", []))
+    temporary = collect_instant(concepts.get("temporary_equity", []))
     total_assets = collect_instant(concepts.get("total_assets", []))
     total_liabilities = collect_instant(concepts.get("total_liabilities", []))
     cash = collect_instant(concepts.get("cash", []))
@@ -766,6 +779,22 @@ def parse_edgar_companyfacts(payload: Mapping[str, Any], config: Mapping[str, An
     lease_parts = {name: collect_instant([name]) for name in concepts.get("lease_parts", [])}
     shares = collect_instant(concepts.get("shares_outstanding", []), shares=True)
     line_items = {name: collect_instant(concepts.get(name, [])) for name in LINE_ITEM_BALANCE_FIELDS}
+    zero_rules = (config.get("sec_edgar_rules", {}) or {}).get("preferred_zero_evidence", {}) or {}
+    mapped_preferred = set(concepts.get("preferred_equity", []))  # empty in the parse without line items: nothing is derived there
+    preferred_counts = [collect_instant([name], shares=True) for name in zero_rules.get("share_counts", [])] if mapped_preferred else []
+    equity_parts = {key: collect_instant(names) for key, names in (zero_rules.get("equity_components", {}) or {}).items()} if mapped_preferred else {}
+
+    def other_preferred_amount(end: str) -> bool:
+        """A non-zero currency amount at this instant under a PreferredStock* tag other than the mapped value concept."""
+        for name, concept in gaap.items():
+            if not name.startswith("PreferredStock") or name in mapped_preferred:
+                continue
+            for _, fact in _unit_values(concept, shares=False):
+                filed = _valid_filed(fact.get("filed"))
+                if fact.get("end") == end and "start" not in fact and filed and original(end, filed, fact) and _number(fact.get("val")) != 0:
+                    return True
+        return False
+
     # Per-share items take only a fact whose own interval is the row's (its start date is the one behind the row's period_days),
     # earliest filing first; a year-to-date fact is never differenced, so a quarter reported only year to date stays unavailable.
     per_share: dict[tuple[str, str, str], tuple[float, str, str]] = {}
@@ -801,14 +830,38 @@ def parse_edgar_companyfacts(payload: Mapping[str, Any], config: Mapping[str, An
                 return None
             return value, filed, unit
 
-        for name, series in (("equity_parent", equity), ("minority_interest", minority), ("total_assets", total_assets), ("total_liabilities", total_liabilities), ("shares_outstanding", shares), *line_items.items()):
+        for name, series in (("equity_parent", equity), ("minority_interest", minority), ("temporary_equity", temporary), ("total_assets", total_assets), ("total_liabilities", total_liabilities), ("shares_outstanding", shares), *line_items.items()):
             item = pick(series, name)
             if item is not None:
                 entry[name] = item[0]
                 entry[f"{name}_currency"] = item[2]
                 entry["_filed"].append(item[1])
+        if entry.get("temporary_equity", 0.0) < 0:
+            for key in ("temporary_equity", "temporary_equity_currency"):  # a negative amount is not stored
+                entry.pop(key)
+        if mapped_preferred and "equity_parent" in entry and "preferred_equity" not in statuses[(end, ptype)]:
+            equity_value, equity_filed, equity_unit = equity[end]
+            counts = [series[end] for series in preferred_counts if end in series]
+            if entry.get("preferred_equity") == 0.0 and any(item[0] is None or item[0] > 0 for item in counts):
+                # a carrying value of zero while preferred shares are issued: the two facts conflict, the claim is unknown
+                entry.pop("preferred_equity")
+                statuses[(end, ptype)]["preferred_equity"] = "conflicted"
+            elif "preferred_equity" not in entry and not other_preferred_amount(end):
+                def same_filing(item: tuple[float | None, str, str]) -> bool:
+                    return item[0] is not None and item[1] == equity_filed
+
+                if counts:
+                    zero = all(same_filing(item) and item[0] == 0 for item in counts)
+                else:
+                    parts = {key: series[end] for key, series in equity_parts.items() if end in series}
+                    zero = ("common" in parts and "retained" in parts
+                            and all(same_filing(item) and item[2] == equity_unit for item in parts.values())
+                            and equity_value - sum(-item[0] if key == "treasury" else item[0] for key, item in parts.items()) == 0)
+                if zero:
+                    entry["preferred_equity"], entry["preferred_equity_currency"] = 0.0, equity_unit
+                    statuses[(end, ptype)]["preferred_equity"] = "derived"
         minority_item = pick(minority, "minority_interest")
-        if minority_item is not None and minority_item[0] > 0:
+        if minority_item is not None and minority_item[0] != 0:
             if "net_income_parent" in entry and entry.get("_income_concepts") == {"NetIncomeLoss"}:
                 # us-gaap NetIncomeLoss is "attributable to the parent" by definition (ProfitLoss is the consolidated
                 # total). The explicit state tells the store the scope is verified; a derived quarter keeps "derived".
@@ -1071,6 +1124,8 @@ def parse_esef_statement_facts(facts: pd.DataFrame, config: Mapping[str, Any], *
     latest ``known_at`` among its values. Only consolidated, undimensioned ifrs-full facts qualify (plus the
     equity-axis member fallbacks named in ``esef_concepts``). A fact without a valid ``known_at`` or a numeric
     value is dropped; a field nobody tagged is simply absent (never zero), a disagreement is ``conflicted``.
+    The share count pools every filing of one period end, so a later filing can withhold a count that was available
+    before (fail closed; the alternative mixes two share bases).
     """
 
     concepts: dict[str, list[str]] = {name: list(items or []) for name, items in (config.get("esef_concepts", {}) or {}).items()}

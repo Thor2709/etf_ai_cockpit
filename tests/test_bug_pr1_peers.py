@@ -36,6 +36,8 @@ def _period(year: int, *, income: float = 100.0, known: str | None = None) -> sm
         "revenue": 1000.0, "gross_profit": 400.0, "ebit": 200.0, "da": 60.0, "pretax_income": 180.0, "income_tax": 45.0,
         "net_income_parent": income, "cfo": 220.0, "capex": 70.0, "dividends_paid": 30.0, "equity_parent": 900.0,
         "minority_interest": 30.0, "ib_debt": 300.0, "lease_liabilities": 50.0, "cash_sti": 150.0, "shares_outstanding": 10.0,
+        # a complete balance: assets - liabilities - parent equity = minority interest, and a reported zero preferred claim (A-01 fixture rule)
+        "preferred_equity": 0.0, "total_liabilities": 1000.0, "total_assets": 1930.0,
     }
     known_at = datetime.fromisoformat(known or f"{year + 1}-02-15").replace(tzinfo=UTC)
     return sm.Period(date(year, 12, 31), "FY", known_at, "EUR", "sec_edgar", values,
@@ -56,9 +58,10 @@ def _universe(monkeypatch: pytest.MonkeyPatch, periods: dict[str, list[sm.Period
     monkeypatch.setattr(su, "load_user_peers", lambda _root: {"T": picks_for_t})
     prices = pd.DataFrame(
         {
-            "etf_id": ids, "date": pd.to_datetime(["2026-02-27"] * len(ids)), "close": [50.0] * len(ids),
-            "currency": ["EUR"] * len(ids), "dividends": [0.0] * len(ids),
-            "stock_splits": [0.0] * len(ids), "actions_evidenced": [True] * len(ids),
+            # a first bar before every filing's period end: every action since the filed share count is evidenced (A-03)
+            "etf_id": ids * 2, "date": pd.to_datetime(["2019-12-31"] * len(ids) + ["2026-02-27"] * len(ids)), "close": [50.0] * (2 * len(ids)),
+            "currency": ["EUR"] * (2 * len(ids)), "dividends": [0.0] * (2 * len(ids)),
+            "stock_splits": [0.0] * (2 * len(ids)), "actions_evidenced": [True] * (2 * len(ids)),
         }
     )
     return su.build_universe_evidence(records, prices, NOW, config=CONFIG)
@@ -66,7 +69,10 @@ def _universe(monkeypatch: pytest.MonkeyPatch, periods: dict[str, list[sm.Period
 
 def test_stale_peer_pe_is_excluded_from_the_discount(monkeypatch: pytest.MonkeyPatch) -> None:
     fresh = [_period(y) for y in (2022, 2023, 2024, 2025)]
-    periods = {"T": fresh, "A": fresh, "B": fresh, "C": fresh, "S": [_period(y, income=1.0) for y in (2020, 2021)]}
+    # T-A16d (X-07): a share count older than 400 days gives no market cap, so the stale peer keeps a current share publication
+    shares = sm.Period(date(2025, 12, 31), "SHARES", datetime(2026, 2, 15, tzinfo=UTC), "EUR", "sec_edgar", {"shares_outstanding": 10.0},
+                       field_sources={"shares_outstanding": "sec_dei"})
+    periods = {"T": fresh, "A": fresh, "B": fresh, "C": fresh, "S": [_period(y, income=1.0) for y in (2020, 2021)] + [shares]}
     evidence = _universe(monkeypatch, periods, ["A", "B", "C", "S"])
     assert evidence.evidence["S"].metrics["pe"].available  # the stale peer still has a P/E ...
     stat = evidence.evidence["T"].peer_stats["pe"]

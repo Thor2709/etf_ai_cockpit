@@ -13,7 +13,8 @@ pages and Stock Research all call these. Definitions (owner coordinator addendum
 * Net debt = interest-bearing debt + lease liabilities (when reported) - cash and short-term investments.
 * Net debt / EBITDA uses window EBITDA = EBIT + D&A. Debt / equity = interest-bearing debt / parent equity.
 * Market cap = decision-time price x shares of the latest filing known at the decision time.
-* EV = market cap + net debt + minority interest + preferred equity. P/E = market cap / (parent net income - preferred dividends);
+* EV = market cap + net debt + preferred equity + claims outside parent equity (total assets - total liabilities - parent equity).
+  P/E = market cap / income available to ordinary shareholders (reported, or net income to parent - preferred dividends);
   EV/EBIT and EV/Sales follow the same rule; a loss is "not meaningful (loss)", never a negative multiple.
 * P/B = market cap / (parent equity - preferred equity); an unreported preferred claim is unknown, not zero. Dividend yield = dividends per share of the trailing 12 months / price.
 * Growth = CAGR over the stated window; a zero or negative start is "not meaningful".
@@ -39,7 +40,7 @@ from etf_cockpit.core.values import finite_non_bool_float_or_none
 # F6: sector inputs (REIT FFO legs, bank and insurer lines) follow the same line-item rules.
 LINE_ITEM_FLOW_FIELDS = ("sga", "rd_expense", "stock_based_compensation", "gross_buybacks", "share_issuance",
                          "gain_on_property_sales", "real_estate_impairment", "credit_loss_provision", "net_interest_income",
-                         "premiums_earned", "claims_incurred", "acquisition_cost_amortization", "preferred_dividends")
+                         "premiums_earned", "claims_incurred", "acquisition_cost_amortization", "preferred_dividends", "net_income_common")
 LINE_ITEM_BALANCE_FIELDS = ("current_assets", "current_liabilities", "receivables", "inventory", "retained_earnings", "ppe_net", "goodwill",
                             "intangibles_ex_goodwill", "loans_net", "preferred_equity")
 # Per-share items are neither currency amounts nor cumulative: each is reported for its own period and never differenced.
@@ -66,6 +67,7 @@ FLOW_FIELDS = (
 BALANCE_FIELDS = (
     "equity_parent",
     "minority_interest",
+    "temporary_equity",
     "ib_debt",
     "lease_liabilities",
     "cash_sti",
@@ -224,6 +226,14 @@ def _not_meaningful(key: str, label: str, reason: str, *, formula: str = "", uni
     return Metric(key, label, None, unit, NOT_MEANINGFUL, reason, formula=formula)
 
 
+def _ok(key: str, label: str, value: float, unit: str, *, formula: str) -> Metric:
+    """The one constructor of an ``ok`` metric: a value outside the representable range is never ok."""
+
+    if not math.isfinite(value):
+        return _not_meaningful(key, label, "result is outside the representable range", formula=formula, unit=unit)
+    return Metric(key, label, value, unit, OK, formula=formula)
+
+
 # ---------------------------------------------------------------------------------------------
 # Point-in-time period selection
 # ---------------------------------------------------------------------------------------------
@@ -362,6 +372,11 @@ def latest_reported_shares(periods: Sequence[Period], decision_time: datetime) -
     return latest[0] if len({p.values["shares_outstanding"] for p in latest}) == 1 else None
 
 
+def share_count_is_stale(publication: Period, when: datetime, max_age_days: int) -> bool:
+    """True when the latest reported share count was published more than ``max_age_days`` before ``when``."""
+    return (when - (publication.available_at or publication.known_at)).days > max_age_days
+
+
 # ---------------------------------------------------------------------------------------------
 # Currency
 # ---------------------------------------------------------------------------------------------
@@ -417,7 +432,7 @@ def roe(net_income_parent: float | None, equity_open: float | None, equity_close
         return _unavailable(key, label, "needs net income to parent and closing parent equity", formula=formula)
     if equity_close <= 0:
         return _not_meaningful(key, label, "closing parent equity was zero or negative", formula=formula)
-    return Metric(key, label, float(net_income_parent) / float(equity_close), "ratio", OK, formula=formula)
+    return _ok(key, label, float(net_income_parent) / float(equity_close), "ratio", formula=formula)
 
 
 def effective_tax_rate(income_tax: float | None, pretax_income: float | None) -> float | None:
@@ -446,6 +461,8 @@ def invested_capital(equity: float | None, ib_debt: float | None, lease: float |
 
 
 def roic(nopat_value: float | None, capital_open: float | None, capital_close: float | None) -> Metric:
+    """Closing-capital ROIC; capital_open is validated (finite, positive) and is not part of the denominator."""
+
     key, label = "roic", "Return on invested capital"
     formula = "NOPAT / invested_capital"
     if (_finite(nopat_value) is None or _finite(capital_close) is None
@@ -456,7 +473,7 @@ def roic(nopat_value: float | None, capital_open: float | None, capital_close: f
     if capital_open is not None and capital_open <= 0:
         # a negative or zero endpoint makes the capital base of the window meaningless, whichever end it is
         return _not_meaningful(key, label, "opening invested capital is zero or negative", formula=formula)
-    return Metric(key, label, nopat_value / capital_close, "ratio", OK, formula=formula)
+    return _ok(key, label, nopat_value / capital_close, "ratio", formula=formula)
 
 
 def margin(key: str, label: str, item: float | None, revenue: float | None) -> Metric:
@@ -465,7 +482,7 @@ def margin(key: str, label: str, item: float | None, revenue: float | None) -> M
         return _unavailable(key, label, "needs the item and revenue in the same window", formula=formula)
     if revenue <= 0:
         return _not_meaningful(key, label, "revenue is zero or negative", formula=formula)
-    return Metric(key, label, item / revenue, "ratio", OK, formula=formula)
+    return _ok(key, label, item / revenue, "ratio", formula=formula)
 
 
 def free_cash_flow(cfo: float | None, capex: float | None) -> float | None:
@@ -495,7 +512,7 @@ def net_debt_to_ebitda(net_debt_value: float | None, ebitda_value: float | None)
         return _unavailable(key, label, "needs net debt and EBIT plus D&A", formula=formula, unit="multiple")
     if ebitda_value <= 0:
         return _not_meaningful(key, label, "EBITDA is zero or negative", formula=formula, unit="multiple")
-    return Metric(key, label, net_debt_value / ebitda_value, "multiple", OK, formula=formula)
+    return _ok(key, label, net_debt_value / ebitda_value, "multiple", formula=formula)
 
 
 def debt_to_equity(ib_debt: float | None, equity_parent: float | None) -> Metric:
@@ -504,7 +521,7 @@ def debt_to_equity(ib_debt: float | None, equity_parent: float | None) -> Metric
         return _unavailable(key, label, "needs interest-bearing debt and parent equity", formula=formula, unit="multiple")
     if equity_parent <= 0:
         return _not_meaningful(key, label, "parent equity is zero or negative", formula=formula, unit="multiple")
-    return Metric(key, label, ib_debt / equity_parent, "multiple", OK, formula=formula)
+    return _ok(key, label, ib_debt / equity_parent, "multiple", formula=formula)
 
 
 def market_cap(price: float | None, shares: float | None) -> float | None:
@@ -539,7 +556,7 @@ def multiple(key: str, label: str, numerator: float | None, denominator: float |
         return _not_meaningful(key, label, f"not meaningful (loss): {denominator_name} is zero or negative", formula=formula, unit="multiple")
     if numerator <= 0:
         return _not_meaningful(key, label, "not meaningful: the numerator (market cap or enterprise value) is zero or negative", formula=formula, unit="multiple")
-    return Metric(key, label, numerator / denominator, "multiple", OK, formula=formula)
+    return _ok(key, label, numerator / denominator, "multiple", formula=formula)
 
 
 def yield_of(key: str, label: str, amount: float | None, mcap: float | None, *, formula: str) -> Metric:
@@ -547,7 +564,7 @@ def yield_of(key: str, label: str, amount: float | None, mcap: float | None, *, 
         return _unavailable(key, label, "needs the amount and market cap", formula=formula)
     if mcap <= 0:
         return _unavailable(key, label, "market cap is not positive", formula=formula)
-    return Metric(key, label, amount / mcap, "ratio", OK, formula=formula)
+    return _ok(key, label, amount / mcap, "ratio", formula=formula)
 
 
 def dividend_yield(dividends_per_share_12m: float | None, price: float | None) -> Metric:
@@ -556,7 +573,7 @@ def dividend_yield(dividends_per_share_12m: float | None, price: float | None) -
         return _unavailable(key, label, "needs dividends per share (12 months) and a price", formula=formula)
     if dividends_per_share_12m < 0:
         return _not_meaningful(key, label, "trailing dividends per share are negative", formula=formula)
-    return Metric(key, label, dividends_per_share_12m / price, "ratio", OK, formula=formula)
+    return _ok(key, label, dividends_per_share_12m / price, "ratio", formula=formula)
 
 
 def cagr(start: float | None, end: float | None, years: float, *, key: str, label: str) -> Metric:
@@ -571,7 +588,7 @@ def cagr(start: float | None, end: float | None, years: float, *, key: str, labe
         value = math.inf
     if not math.isfinite(value):
         return _not_meaningful(key, label, "growth rate is outside the representable range", formula=formula)
-    return Metric(key, label, value, "ratio", OK, formula=formula)
+    return _ok(key, label, value, "ratio", formula=formula)
 
 
 def percentile_rank(history: Sequence[float], current: float | None) -> float | None:
@@ -613,7 +630,7 @@ def implied_growth_from_pe(pe: float | None, payout: float | None, cost_of_equit
     g = (cost_of_equity - payout / pe) / (1.0 + payout / pe)  # divided through by P/E: no overflow for large P/E
     if not math.isfinite(g) or g <= -1.0 or g >= cost_of_equity:
         return _not_meaningful(key, label, "implied growth is not between -100 % and the cost of equity", formula=formula)
-    return Metric(key, label, g, "ratio", OK, formula=formula)
+    return _ok(key, label, g, "ratio", formula=formula)
 
 
 def _dcf_value(fcf0: float, growth: float, cost: float, years: int, terminal: float) -> float:
@@ -659,7 +676,7 @@ def implied_growth_from_dcf(
             low = mid
         else:
             high = mid
-    return Metric(key, label, (low + high) / 2.0, "ratio", OK, formula=formula)
+    return _ok(key, label, (low + high) / 2.0, "ratio", formula=formula)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -725,6 +742,8 @@ def cash_rollforward_check(
         return IdentityCheck(name, "unavailable", "cash roll-forward needs " + ", ".join(missing))
     expected = float(opening_cash) + float(cfo) + float(cfi) + float(cff) + float(fx_effect)  # type: ignore[arg-type]
     difference = float(closing_cash) - expected  # type: ignore[arg-type]
+    if not math.isfinite(difference):
+        return IdentityCheck(name, "failed", "identity legs are outside the representable range")
     if abs(difference) > _tolerance(float(closing_cash), relative_tolerance, absolute_tolerance):  # type: ignore[arg-type]
         return IdentityCheck(name, "failed", f"closing cash differs from the roll-forward by {difference:,.2f}", difference)
     return IdentityCheck(name, "ok", None, difference)
@@ -736,10 +755,11 @@ def balance_identity_check(
     equity_parent: float | None,
     non_controlling_interest: float | None,
     *,
+    temporary_equity: float | None = None,
     relative_tolerance: float = 0.01,
     absolute_tolerance: float = 1.0,
 ) -> IdentityCheck:
-    """assets = liabilities + parent equity + non-controlling interest (NCI is part of the identity)."""
+    """assets = liabilities + parent equity + non-controlling interest (+ reported temporary equity)."""
 
     name = "balance_identity"
     legs = {"total assets": total_assets, "total liabilities": total_liabilities, "parent equity": equity_parent, "non-controlling interest": non_controlling_interest}
@@ -747,7 +767,13 @@ def balance_identity_check(
     if missing:
         return IdentityCheck(name, "unavailable", "balance identity needs " + ", ".join(missing))
     difference = float(total_assets) - (float(total_liabilities) + float(equity_parent) + float(non_controlling_interest))  # type: ignore[arg-type]
-    if abs(difference) > _tolerance(float(total_assets), relative_tolerance, absolute_tolerance):  # type: ignore[arg-type]
+    if not math.isfinite(difference):
+        return IdentityCheck(name, "failed", "identity legs are outside the representable range")
+    tolerance = _tolerance(float(total_assets), relative_tolerance, absolute_tolerance)  # type: ignore[arg-type]
+    if abs(difference) > tolerance:
+        temporary = _finite(temporary_equity)
+        if temporary is not None and temporary > 0 and abs(difference - temporary) <= tolerance:
+            return IdentityCheck(name, "ok", None, difference - temporary)
         return IdentityCheck(name, "failed", f"assets differ from liabilities + equity + NCI by {difference:,.2f}", difference)
     return IdentityCheck(name, "ok", None, difference)
 
@@ -783,7 +809,7 @@ def accruals_ratio(net_income: float | None, cfo: float | None, average_assets: 
         return _unavailable(key, label, "needs net income, CFO and total assets", formula=formula)
     if average_assets <= 0:
         return _not_meaningful(key, label, "total assets are zero or negative", formula=formula)
-    return Metric(key, label, (net_income - cfo) / average_assets, "ratio", OK, formula=formula)
+    return _ok(key, label, (net_income - cfo) / average_assets, "ratio", formula=formula)
 
 
 def cash_conversion(cfo: float | None, net_income: float | None) -> Metric:
@@ -792,7 +818,7 @@ def cash_conversion(cfo: float | None, net_income: float | None) -> Metric:
         return _unavailable(key, label, "needs CFO and net income", formula=formula)
     if net_income <= 0:
         return _not_meaningful(key, label, "not meaningful (loss): net income is zero or negative", formula=formula)
-    return Metric(key, label, cfo / net_income, "ratio", OK, formula=formula)
+    return _ok(key, label, cfo / net_income, "ratio", formula=formula)
 
 
 def interest_cover(ebit: float | None, interest_expense: float | None) -> Metric:
@@ -801,7 +827,7 @@ def interest_cover(ebit: float | None, interest_expense: float | None) -> Metric
         return _unavailable(key, label, "needs EBIT and interest expense", formula=formula, unit="multiple")
     if abs(interest_expense) <= 0:
         return _not_meaningful(key, label, "interest expense is zero: no cover multiple", formula=formula, unit="multiple")
-    return Metric(key, label, ebit / abs(interest_expense), "multiple", OK, formula=formula)
+    return _ok(key, label, ebit / abs(interest_expense), "multiple", formula=formula)
 
 
 def split_factor(splits: Sequence[tuple[date, float]], after: date, through: date) -> float:
@@ -816,7 +842,7 @@ def dilution(shares_open: float | None, shares_close: float | None) -> Metric:
         return _unavailable(key, label, "needs the opening and closing share count", formula=formula)
     if shares_open <= 0 or shares_close <= 0:
         return _not_meaningful(key, label, "share count is zero or negative", formula=formula)
-    return Metric(key, label, shares_close / shares_open - 1.0, "ratio", OK, formula=formula)
+    return _ok(key, label, shares_close / shares_open - 1.0, "ratio", formula=formula)
 
 
 SECTOR_REASON = "banks and insurers: the statement lines of this formula are not defined for financial institutions"
@@ -852,7 +878,7 @@ def piotroski_f(cur: Mapping[str, float], prev: Mapping[str, float], *, sector_a
     roa_0, _, leverage_0, current_0, margin_0, turnover_0 = ratios(prev)
     tests = (roa > 0, cur["cfo"] > 0, roa > roa_0, cfo_assets > roa, leverage < leverage_0, current > current_0,
              cur["share_issuance"] <= 0, margin_now > margin_0, turnover > turnover_0)
-    return Metric(key, label, float(sum(tests)), unit, OK, formula=formula)
+    return _ok(key, label, float(sum(tests)), unit, formula=formula)
 
 
 def altman_z(values: Mapping[str, float], mcap: float | None, *, sector_applicable: bool = True) -> Metric:
@@ -873,7 +899,7 @@ def altman_z(values: Mapping[str, float], mcap: float | None, *, sector_applicab
     assets = values["total_assets"]
     z = (1.2 * (values["current_assets"] - values["current_liabilities"]) / assets + 1.4 * values["retained_earnings"] / assets
          + 3.3 * values["ebit"] / assets + 0.6 * mcap / values["total_liabilities"] + values["revenue"] / assets)
-    return Metric(key, label, z, "ratio", OK, formula=formula)
+    return _ok(key, label, z, "ratio", formula=formula)
 
 
 def beneish_m(cur: Mapping[str, float], prev: Mapping[str, float], *, sector_applicable: bool = True) -> Metric:
@@ -887,9 +913,13 @@ def beneish_m(cur: Mapping[str, float], prev: Mapping[str, float], *, sector_app
                                    "sga", "total_liabilities"), cur, prev)) | set(_lacking(("net_income_parent", "cfo"), cur)))
     if missing:
         return _unavailable(key, label, "needs " + ", ".join(missing) + " in the fiscal years", formula=formula)
+    if cur["da"] < 0 or prev["da"] < 0:
+        return _unavailable(key, label, "depreciation and amortisation is negative in the fiscal years", formula=formula)
     if any(item["revenue"] <= 0 or item["total_assets"] <= 0 for item in (cur, prev)):
         return _not_meaningful(key, label, "revenue or total assets is zero or negative", formula=formula)
     tata = accruals_ratio(cur["net_income_parent"], cur["cfo"], cur["total_assets"]).value
+    if tata is None:
+        return _not_meaningful(key, label, "result is outside the representable range", formula=formula)
 
     def non_current_share(item: Mapping[str, float]) -> float:
         return 1.0 - (item["current_assets"] + item["ppe_net"]) / item["total_assets"]
@@ -906,7 +936,7 @@ def beneish_m(cur: Mapping[str, float], prev: Mapping[str, float], *, sector_app
         return _not_meaningful(key, label, "an index has a zero denominator", formula=formula)
     m = (-4.84 + 0.920 * dsri + 0.528 * gmi + 0.404 * aqi + 0.892 * sgi + 0.115 * depi - 0.172 * sgai + 4.679 * tata
          - 0.327 * lvgi)
-    return Metric(key, label, m, "ratio", OK, formula=formula)
+    return _ok(key, label, m, "ratio", formula=formula)
 
 
 def gross_profitability(gross_profit: float | None, total_assets: float | None, *, sector_applicable: bool = True) -> Metric:
@@ -917,7 +947,7 @@ def gross_profitability(gross_profit: float | None, total_assets: float | None, 
         return _unavailable(key, label, "needs gross profit and total assets", formula=formula)
     if total_assets <= 0:
         return _not_meaningful(key, label, "total assets are zero or negative", formula=formula)
-    return Metric(key, label, gross_profit / total_assets, "ratio", OK, formula=formula)
+    return _ok(key, label, gross_profit / total_assets, "ratio", formula=formula)
 
 
 def sbc_adjusted_fcf(fcf: float | None, sbc: float | None, *, sector_applicable: bool = True) -> Metric:
@@ -927,7 +957,7 @@ def sbc_adjusted_fcf(fcf: float | None, sbc: float | None, *, sector_applicable:
         return _not_meaningful(key, label, SECTOR_REASON, formula=formula, unit="money")
     if _finite(fcf) is None or _finite(sbc) is None:
         return _unavailable(key, label, "needs free cash flow and stock-based compensation", formula=formula, unit="money")
-    return Metric(key, label, fcf - sbc, "money", OK, formula=formula)
+    return _ok(key, label, fcf - sbc, "money", formula=formula)
 
 
 def buyback_yield(gross_buybacks: float | None, mcap: float | None, *, sector_applicable: bool = True) -> Metric:
@@ -996,7 +1026,7 @@ def funds_from_operations(net_income: float | None, da: float | None, gains: flo
     formula = "net income to parent + D&A - gains on property sales + real-estate impairments"
     if any(_finite(item) is None for item in (net_income, da, gains, impairment)):
         return _unavailable(key, label, "needs net income, D&A, gains on property sales and real-estate impairments", formula=formula, unit="money")
-    return Metric(key, label, net_income + da - gains + impairment, "money", OK, formula=formula)
+    return _ok(key, label, net_income + da - gains + impairment, "money", formula=formula)
 
 
 def tangible_equity(equity: float | None, goodwill: float | None, intangibles: float | None) -> float | None:
@@ -1012,7 +1042,7 @@ def flow_ratio(key: str, label: str, numerator: float | None, denominator: float
         return _unavailable(key, label, f"needs the numerator and {denominator_name}", formula=formula)
     if denominator <= 0:
         return _not_meaningful(key, label, f"{denominator_name} is zero or negative", formula=formula)
-    return Metric(key, label, numerator / denominator, "ratio", OK, formula=formula)
+    return _ok(key, label, numerator / denominator, "ratio", formula=formula)
 
 
 def consecutive_fiscal_years(period_ends: Sequence[date], *, span_days: tuple[int, int] = (345, 385)) -> bool:

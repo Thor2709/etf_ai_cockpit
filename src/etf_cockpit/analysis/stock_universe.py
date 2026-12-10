@@ -123,13 +123,11 @@ def _blank(value: object) -> bool:
 def stock_records(universe_rows: Iterable[Mapping[str, Any]], config: Mapping[str, Any]) -> list[StockRecord]:
     """Analysis membership retains historical stocks; only the refresh path applies current flags."""
 
-    excluded = (config.get("scope", {}) or {}).get("excluded_sectors", [])
-    blocked = {str(item).casefold() for item in excluded}
     records = []
     for row in universe_rows:
         kind = str(row.get("instrument_type") or row.get("asset_type") or "").casefold()
-        if kind != "stock" or str(row.get("sector") or "").casefold() in blocked:
-            continue
+        if kind != "stock":
+            continue  # the sector scope is decided at the decision time in ``build_universe_evidence``
         instrument_id = str(row.get("id") or "")
         if not instrument_id:
             continue
@@ -481,6 +479,11 @@ def market_inputs(
         then = sm._finite(closes[closes.index <= snap_time.date()].iloc[-1]) if (closes.index <= snap_time.date()).any() else None
         now = sm._finite(last["close"])
         provider_cap = None if then is None or now is None or then <= 0 or now <= 0 else provider_cap * now / then
+    max_age = int((config.get("valuation", {}) or {}).get("provider_cap_max_age_days", 400))
+    if provider_cap is not None and (price_date - snap_time.date()).days > max_age:
+        # issuance and buybacks over a long time make the rolled cap wrong in both directions: it is no longer a check
+        provider_cap = None
+        cap_basis = None
     cap_currency = snap_currency or bar_currency
     if provider_cap is not None and reporting_currency and cap_currency:
         reporting_major, _ = sm.minor_unit(reporting_currency, minor)
@@ -517,7 +520,7 @@ def _split_events(frame: pd.DataFrame) -> dict[str, object]:
     ratios = pd.to_numeric(frame["stock_splits"], errors="coerce").to_numpy(dtype=float)
     unevidenced = np.flatnonzero(~evidenced | ~np.isfinite(ratios) | (ratios < 0))
     if not len(unevidenced):  # the stored history carries every action from its first row
-        return {"splits": tuple((day, float(ratio)) for day, ratio in zip(dates, ratios) if ratio > 0), "splits_evidenced_from": date.min}
+        return {"splits": tuple((day, float(ratio)) for day, ratio in zip(dates, ratios) if ratio > 0), "splits_evidenced_from": dates[0]}
     start = int(unevidenced[-1]) + 1  # a split can hide in or before the last unevidenced row
     if start >= len(dates):
         return {"splits": (), "splits_evidenced_from": date.max}
@@ -605,7 +608,7 @@ def build_universe_evidence(
             reporting = known[-1].currency
         if iid.startswith("peer:"):
             frame = pd.DataFrame()
-            market = _market_from_snapshot(snapshot, decision_time)
+            market = _market_from_snapshot(snapshot, decision_time, (cfg.get("reporting", {}) or {}).get("minor_currency_units", {}) or {})
         else:
             frame = _price_frame(price_rows(iid), iid)
             # one id per frame: without the id column it may take the kernel; frames with carried factors take today's path
@@ -620,6 +623,21 @@ def build_universe_evidence(
         profile = result.profiles[iid] = _profile(record, snapshot, fx, cfg, decision_time)
         first[iid] = build_stock_evidence(iid, periods, decision_time, market, analyst_inputs(analyst), cfg, no_data_reason=reason,
                                           sector=getattr(profile, "sector", None), industry=getattr(profile, "industry", None), blocks=blocks)
+    # one sector rule at the decision time: the snapshot known then, else the universe entry (no earlier dated source exists)
+    blocked = {str(item).casefold() for item in (cfg.get("scope", {}) or {}).get("excluded_sectors", [])}
+    out_of_scope: set[str] = set()
+    for record in records:
+        iid = record.instrument_id
+        label = sector_label(getattr(result.profiles[iid], "sector", None))
+        if label.casefold() in blocked:
+            basis = "snapshot_known_at_decision" if sector_label((result.snapshots[iid] or {}).get("sector")) else "universe_current"
+            result.excluded[iid] = f"out_of_scope_sector: {label} ({basis})"
+            out_of_scope.add(iid)
+    if out_of_scope:
+        records = [record for record in records if record.instrument_id not in out_of_scope]
+        for iid in out_of_scope:
+            for table in (result.profiles, result.snapshots, result.periods, result.prices, result.names, first):
+                table.pop(iid, None)
     stale_days = int((cfg.get("reporting", {}) or {}).get("max_balance_staleness_days", 400))
     peer_values = {
         key: {
@@ -703,7 +721,7 @@ def financial_route_why(label: str, reason: str) -> str:
     )
 
 
-def _market_from_snapshot(snapshot: Mapping[str, Any] | None, decision_time: datetime) -> MarketInputs:
+def _market_from_snapshot(snapshot: Mapping[str, Any] | None, decision_time: datetime, minor: Mapping[str, Any]) -> MarketInputs:
     """Market inputs for a user-picked external peer: provider market cap / shares (no price file exists)."""
 
     if not snapshot:
@@ -713,7 +731,9 @@ def _market_from_snapshot(snapshot: Mapping[str, Any] | None, decision_time: dat
     known = sm.as_utc(snapshot.get("known_at"))
     if cap is None or shares is None or shares <= 0 or known is None or known > decision_time:
         return MarketInputs(unavailable_reason="provider market cap is not available for this peer")
-    return MarketInputs(price=cap / shares, price_currency=str(snapshot.get("quote_currency") or "") or None, price_date=known.date(), shares_fallback=shares, shares_fallback_known_at=known)
+    # the provider cap is in the major unit, so the price is too: a minor-unit quote label would read it 100 times too low
+    price_currency = sm.minor_unit(str(snapshot.get("quote_currency") or ""), minor)[0] or None
+    return MarketInputs(price=cap / shares, price_currency=price_currency, price_date=known.date(), shares_fallback=shares, shares_fallback_known_at=known)
 
 
 _CACHE: dict[str, Any] = {}

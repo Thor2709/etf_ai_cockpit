@@ -60,17 +60,17 @@ _SPECS: tuple[FormulaSpec, ...] = (
           "consecutive fiscal years only; a missing year is never bridged"),
     _spec("dilution", "Share dilution", "closing shares", "opening shares", "multi-year", "ratio", "minus 1"),
     _spec("market_cap", "Market cap", "decision-time price x shares", "1", "spot", "money"),
-    _spec("ev", "Enterprise value", "market cap + net debt + minority interest + preferred equity (book)", "1", "spot", "money"),
-    _spec("pe", "P/E", "market cap", "net income attributable to parent", "spot / TTM|FY", "multiple"),
+    _spec("ev", "Enterprise value", "market cap + net debt + preferred equity (book) + claims outside parent equity (total assets - total liabilities - parent equity)", "1", "spot", "money"),
+    _spec("pe", "P/E", "market cap", "income available to ordinary shareholders (reported, or net income to parent - preferred dividends)", "spot / TTM|FY", "multiple"),
     _spec("ev_ebit", "EV / EBIT", "enterprise value", "EBIT", "spot / TTM|FY", "multiple"),
     _spec("ev_sales", "EV / Sales", "enterprise value", "revenue", "spot / TTM|FY", "multiple"),
     _spec("pb", "P/B", "market cap", "parent equity - preferred equity", "spot / latest balance", "multiple"),
-    _spec("earnings_yield", "Earnings yield", "net income attributable to parent", "market cap", "spot / TTM|FY", "ratio"),
+    _spec("earnings_yield", "Earnings yield", "income available to ordinary shareholders (reported, or net income to parent - preferred dividends)", "market cap", "spot / TTM|FY", "ratio"),
     _spec("ebit_ev_yield", "EBIT / EV", "EBIT", "enterprise value", "spot / TTM|FY", "ratio"),
     _spec("dividend_yield", "Dividend yield", "dividends per share (12 months)", "price", "12 months", "ratio"),
     _spec("pe_percentile", "P/E percentile vs own history", "past month-end P/E readings at or below the current P/E", "all readings", "5y point-in-time", "percentile"),
     _spec("pe_vs_peers", "P/E vs peer median", "own P/E", "median peer P/E", "spot", "ratio", "minus 1; the instrument is excluded from the peer set"),
-    _spec("implied_growth_pe", "Implied growth (P/E)", "cost of equity - payout / P/E", "1", "spot", "ratio", "needs a configured cost of equity"),
+    _spec("implied_growth_pe", "Implied growth (P/E)", "cost of equity x P/E - payout", "P/E + payout", "spot", "ratio", "needs a configured cost of equity"),
     _spec("implied_growth_dcf", "Implied growth (2-stage DCF)", "stage-1 FCF growth that equates the DCF to market cap", "1", "spot", "ratio",
           f"needs configured cost of equity and terminal growth; FCF is {FCF_PROXY_LABEL}"),
     _spec("piotroski_f", "Piotroski F-score", "count of 9 passed tests: ROA > 0, CFO > 0, ROA up, CFO / assets > ROA, interest-bearing debt / assets down, "
@@ -78,15 +78,18 @@ _SPECS: tuple[FormulaSpec, ...] = (
           "two consecutive fiscal years, one currency; ending total assets in both years (reference: beginning); interest-bearing debt stands for long-term debt; "
           "the issuance point reads the reported share_issuance of the latest year (not the share-count change); "
           "a missing input, share_issuance included, is unavailable; zero or negative assets, current liabilities or revenue is not_meaningful; banks and insurers are not_meaningful "
-          "(callers pass sector_applicable=False; the evidence build has no sector input)"),
+          "(callers pass sector_applicable=False; the evidence build has no sector input); "
+          "variant: thresholds published for the original model are not validated for this variant"),
     _spec("altman_z", "Altman Z-score", "1.2 (CA - CL) / TA + 1.4 RE / TA + 3.3 EBIT / TA + 0.6 market cap / TL + revenue / TA", "1", "FY / spot", "ratio",
           "original 1968 form for public manufacturers; ending balances of the latest fiscal year, decision-time market cap in the reporting currency; "
           "book equity is not an input, so negative equity still scores; zero or negative TA, TL or market cap is not_meaningful; "
-          "a missing input is unavailable; banks and insurers are not_meaningful (sector_applicable=False)"),
+          "a missing input is unavailable; banks and insurers are not_meaningful (sector_applicable=False); "
+          "variant: thresholds published for the original model are not validated for this variant"),
     _spec("beneish_m", "Beneish M-score", "-4.84 + 0.920 DSRI + 0.528 GMI + 0.404 AQI + 0.892 SGI + 0.115 DEPI - 0.172 SGAI + 4.679 TATA - 0.327 LVGI", "1", "FY", "ratio",
           "8 indices over two consecutive fiscal years, one currency; TATA = (net income - CFO) / ending total assets; DEPI uses D&A; LVGI uses total liabilities / total assets "
           "(long-term debt is not separate); a zero denominator or non-positive revenue or assets is not_meaningful; a missing input is unavailable; "
-          "banks and insurers are not_meaningful (sector_applicable=False)"),
+          "banks and insurers are not_meaningful (sector_applicable=False); "
+          "variant: thresholds published for the original model are not validated for this variant"),
     _spec("gross_profitability", "Gross profitability", "gross profit", "ending total assets", "TTM|FY / latest balance", "ratio",
           "zero or negative assets is not_meaningful; banks and insurers are not_meaningful (sector_applicable=False)"),
     _spec("sbc_adjusted_fcf", "SBC-adjusted free cash flow", "CFO - capex - stock-based compensation", "1", "TTM|FY", "money",
@@ -99,10 +102,10 @@ _SPECS: tuple[FormulaSpec, ...] = (
     _spec("ffo", "Funds from operations (FFO)", "net income to parent + D&A - gains on property sales + real-estate impairments", "1", "TTM|FY", "money",
           "Nareit 2018 legs from tagged facts; a missing leg is unavailable, never 0"),
     _spec("ffo_yield", "FFO yield", "FFO", "market cap", "TTM|FY / spot", "ratio"),
-    _spec("ptbv", "P/TBV", "market cap", "parent equity - goodwill - other intangibles", "spot / latest balance", "multiple",
-          "no multiple when tangible equity is zero or negative"),
+    _spec("ptbv", "P/TBV", "market cap", "parent equity - preferred stock - goodwill - other intangibles", "spot / latest balance", "multiple",
+          "no multiple when ordinary tangible equity is zero or negative; unavailable when the preferred stock is unknown"),
     _spec("rote", "Return on tangible equity", "net income attributable to parent", "average tangible equity (ending and one year earlier)", "TTM|FY", "ratio",
-          "zero or negative average tangible equity is not_meaningful"),
+          "parent basis, preferred stock included; zero or negative average tangible equity is not_meaningful"),
     _spec("credit_cost", "Credit cost", "provisions for credit losses", "average net loans", "TTM|FY", "ratio"),
     _spec("nii_to_assets", "Net interest income / assets", "net interest income", "average total assets", "TTM|FY", "ratio"),
     _spec("combined_ratio", "Combined ratio", "claims incurred + amortised acquisition costs", "net earned premiums", "TTM|FY", "ratio",

@@ -248,6 +248,10 @@ def _nci_payload() -> dict[str, object]:
                 "units": {"USD": [_fact("2025-01-01", "2025-12-31", 10.0, "2026-02-10")]}
             },
             "MinorityInterest": {"units": {"USD": [_fact(None, "2025-12-31", 20.0, "2026-02-10")]}},
+            # a complete balance: assets - liabilities - parent equity = minority interest, and a reported zero preferred claim (A-01 fixture rule)
+            "Assets": {"units": {"USD": [_fact(None, "2025-12-31", 200.0, "2026-02-10")]}},
+            "Liabilities": {"units": {"USD": [_fact(None, "2025-12-31", 80.0, "2026-02-10")]}},
+            "PreferredStockValue": {"units": {"USD": [_fact(None, "2025-12-31", 0.0, "2026-02-10")]}},
         }
     )
 
@@ -279,6 +283,7 @@ def test_unattributed_consolidated_income_is_unavailable_when_nci_exists(income_
 
     initial_payload = deepcopy(payload)
     initial_payload["facts"]["us-gaap"]["MinorityInterest"]["units"]["USD"][0]["val"] = 0.0
+    initial_payload["facts"]["us-gaap"]["Assets"]["units"]["USD"][0]["val"] = 180.0  # the residual follows the minority interest
     initial = next(r for r in sources.parse_edgar_companyfacts(initial_payload, config, source_ref="first") if r["period_type"] == "FY")
     later = {**row, "known_at": "2026-03-10"}
     fallback = {**initial, "source": "yfinance", "known_at": "2026-03-11"}
@@ -319,8 +324,9 @@ def test_parent_income_from_net_income_loss_survives_nci_but_consolidated_ratios
         assert "non-controlling interests" in str(evidence.metrics[metric].reason)
 
 
-MIXED_SCOPE_METRICS = ("net_margin", "accruals", "piotroski_f", "beneish_m", "ffo", "ffo_yield", "rote", "fcf_conversion")
-PARENT_SCOPE_METRICS = ("net_income", "pe", "earnings_yield", "roe", "net_income_cagr")
+MIXED_SCOPE_METRICS = ("net_margin", "accruals", "piotroski_f", "beneish_m", "ffo", "ffo_yield", "fcf_conversion")
+# T-J07 (AUD-007.c): rote uses parent income and parent equity
+PARENT_SCOPE_METRICS = ("net_income", "pe", "earnings_yield", "roe", "rote", "net_income_cagr")
 
 
 def test_under_nci_parent_income_feeds_only_parent_scope_metrics() -> None:
