@@ -363,14 +363,14 @@ def insider_features(root: Path | None, instrument_id: str, cik: str | None, dec
 
 
 def sue_revenue_feature(root: Path | None, instrument_id: str, decision_time: datetime) -> tuple[float | None, str, str | None]:
-    """(value, detail, reason) of the latest stored revenue SUE known at ``decision_time``."""
+    """(value, detail, reason) of the latest stored revenue SUE (seasonal random walk with drift) known at ``decision_time``."""
 
     try:
         with BitemporalStore(Path(root or ROOT)) as ledger:
             rows = ledger.observations(EARNINGS_DATASET, entity_id=instrument_id, available_at_lte=decision_time)
     except Exception as exc:
         return None, "—", f"SEC evidence store unavailable: {_why(exc)}"
-    known = [row for row in rows if row.status == "active" and row.value.get("feature") == "sue_revenue"]
+    known = [row for row in rows if row.status == "active" and row.value.get("feature") == "sue_revenue_v2"]
     if not known:
         return None, "—", "no revenue surprise known by the decision time (weekly SEC refresh, US stocks only)"
     row = max(known, key=lambda item: (item.valid_from, item.revision))  # the latest quarter, not the latest revision

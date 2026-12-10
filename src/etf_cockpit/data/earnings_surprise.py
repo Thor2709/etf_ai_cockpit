@@ -2,8 +2,11 @@
 
 ``sec_receipt_time`` is the acceptance time of the first SEC filing that carries the quarter:
 an 8-K with Item 2.02, else the 10-Q/10-K. It is not the public announcement time, which is
-``unavailable`` unless that 8-K's parsed release prints it explicitly (ISSUE-0200). ``sue_revenue`` uses the earliest-filed (originally reported) revenue
-and is visible from the later of the receipt gate and the filing that holds the figure.
+``unavailable`` unless that 8-K's parsed release prints it explicitly (ISSUE-0200). ``sue_revenue_v2`` uses the earliest-filed (originally reported) revenue
+and is visible from the later of the receipt gate and the filing that holds the figure. It is the seasonal random walk
+with drift (Foster, Olshen and Shevlin 1984): the year-over-year change minus the mean of the earlier changes, over their
+sample standard deviation. It replaces ``sue_revenue``, which counted expected growth as surprise; old rows stay in the
+ledger and are not read.
 ``filing_reaction_3s`` is the VWCE-relative return from the close before the first session
 closing after the receipt (``t``) to the close of ``t+1``, visible at the open after ``t+1``.
 Anything unprovable is ``unavailable`` with a reason; nothing is zero-filled.
@@ -31,7 +34,7 @@ if TYPE_CHECKING:
     from etf_cockpit.data.sec_filing_documents import EightKFiling
 
 DATASET_ID = "earnings_information"
-FEATURES = ("sue_revenue", "filing_reaction_3s")
+FEATURES = ("sue_revenue_v2", "filing_reaction_3s")
 _REVENUE_TAGS = ("Revenues", "RevenueFromContractWithCustomerExcludingAssessedTax", "SalesRevenueNet", "Revenue")
 _US = {"US", "USA", "UNITED STATES"}
 _ISSUER_CALENDAR = "XNYS"  # only US issuers reach the reaction: their listing sessions
@@ -160,8 +163,9 @@ def _sue(quarters: list[dict], index: int, receipt: datetime) -> dict:
     dispersion = statistics.stdev(history)
     if dispersion <= 0:
         return {"status": "unavailable", "reason": "zero_seasonal_dispersion"}
-    return {"status": "available", "value": current / dispersion,
-            "inputs": {"seasonal_difference": current, "std": dispersion, "n_differences": len(history)}}
+    drift = statistics.fmean(history)
+    return {"status": "available", "value": (current - drift) / dispersion,
+            "inputs": {"seasonal_difference": current, "drift": drift, "std": dispersion, "n_differences": len(history)}}
 
 
 def _reaction(instrument_id: str, receipt: datetime, exact_acceptance: bool, prices: pd.DataFrame, benchmark: pd.DataFrame) -> dict:
@@ -223,7 +227,7 @@ def compute_earnings_events(
             "quarter_end": quarter["end"], "sec_receipt_time": receipt.isoformat(), "receipt_source": source,
             "exact_acceptance": exact, "public_announcement_time": announced,
             "receipt_candidates": candidates, "receipt_ambiguity": "multiple_item_2_02_releases" if candidates > 1 else None,
-            "features": {"sue_revenue": sue, "filing_reaction_3s": _reaction(instrument_id, receipt, exact, prices, benchmark_prices)},
+            "features": {"sue_revenue_v2": sue, "filing_reaction_3s": _reaction(instrument_id, receipt, exact, prices, benchmark_prices)},
         })
     return {"status": "available" if events else "unavailable", "reason": None if events else "no_quarterly_revenue",
             "events": events, "ambiguous_quarters": ambiguous}

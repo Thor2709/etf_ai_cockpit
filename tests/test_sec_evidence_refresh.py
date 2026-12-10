@@ -79,7 +79,8 @@ def _setup(tmp_path: Path, documents: dict[str, bytes]) -> tuple[SimpleNamespace
 
 
 def _sue(i: int) -> float:
-    return (_REVENUE[i] - _REVENUE[i - 4]) / statistics.stdev([_REVENUE[j] - _REVENUE[j - 4] for j in range(max(4, i - 8), i)])
+    history = [_REVENUE[j] - _REVENUE[j - 4] for j in range(max(4, i - 8), i)]
+    return (_REVENUE[i] - _REVENUE[i - 4] - statistics.fmean(history)) / statistics.stdev(history)
 
 
 def test_int06_weekly_refresh_stores_sec_receipt_earnings_rows_once_and_skips_non_us_issuers(tmp_path: Path, monkeypatch) -> None:
@@ -188,8 +189,8 @@ def test_int18_8k_release_time_reaches_the_earnings_rows_and_the_latest_10k_of_a
     assert first["ten_k_chunks"] == 2
     with BitemporalStore(tmp_path) as store:
         stored = {(o.value["event_key"], o.value["feature"]): o.value for o in store.observations(DATASET_ID, entity_id="ZZA")}
-    assert stored[("2026-06-30", "sue_revenue")]["public_announcement_time"] == "2026-07-30T20:05:00+00:00"
-    assert stored[("2026-06-30", "sue_revenue")]["sec_receipt_time"] == "2026-07-30T20:15:00+00:00"
+    assert stored[("2026-06-30", "sue_revenue_v2")]["public_announcement_time"] == "2026-07-30T20:05:00+00:00"
+    assert stored[("2026-06-30", "sue_revenue_v2")]["sec_receipt_time"] == "2026-07-30T20:15:00+00:00"
 
     hits = search_document_chunks(tmp_path, "competition larger vendors", as_of="2026-03-01T00:00:00Z")["hits"]
     assert hits and hits[0]["source_id"].endswith(":risk_factors")
@@ -255,7 +256,7 @@ def test_int18_a_failed_8k_is_retried_and_its_release_time_is_then_recorded_as_a
 
     def announcement() -> tuple[str, str]:
         with BitemporalStore(tmp_path) as store:
-            rows = [o for o in store.observations(DATASET_ID, entity_id="ZZA") if o.stable_id == "2026-06-30:sue_revenue"]
+            rows = [o for o in store.observations(DATASET_ID, entity_id="ZZA") if o.stable_id == "2026-06-30:sue_revenue_v2"]
         latest = max(rows, key=lambda o: o.revision)
         return latest.value["public_announcement_time"], latest.available_at
 
@@ -290,7 +291,7 @@ def test_only_an_item_202_8k_filed_in_the_last_120_days_is_fetched(tmp_path: Pat
     assert parsed == [recent]
     with BitemporalStore(tmp_path) as store:
         stored = {o.stable_id: o.value for o in store.observations(DATASET_ID, entity_id="ZZA")}
-    assert stored["2026-06-30:sue_revenue"]["public_announcement_time"] == "unavailable"
+    assert stored["2026-06-30:sue_revenue_v2"]["public_announcement_time"] == "unavailable"
 
 
 def test_empty_prices_build_no_trading_calendar(monkeypatch) -> None:
