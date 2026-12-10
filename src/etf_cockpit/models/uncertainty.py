@@ -85,7 +85,7 @@ def decompose_forecast_uncertainty(
         q50 = _finite(band.get("q50_return"))
     has_width = q10 is not None and q90 is not None
     ordered = has_width and q10 <= q90 and (q50 is None or q10 <= q50 <= q90)
-    aleatoric = (q90 - q10) / (2.0 * _Z90) if ordered else None
+    aleatoric = (q90 - q10) / (2.0 * _Z90) if ordered and q90 > q10 else None
 
     coverage = _probability(distribution.get("coverage_ratio"))
     freshness = _freshness_age_days(distribution, models)
@@ -113,7 +113,7 @@ def decompose_forecast_uncertainty(
     if has_width and not ordered:
         reasons.append("Distribution quantiles are not ordered.")
     elif aleatoric is None:
-        reasons.append("Distribution q10/q90 width is unavailable.")
+        reasons.append("Distribution q10/q90 width is zero or unavailable.")
     if coverage is None:
         reasons.append("Coverage ratio is unavailable.")
     if freshness is None:
