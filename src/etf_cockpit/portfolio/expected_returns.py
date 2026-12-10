@@ -69,7 +69,7 @@ def _validate_covariance(covariance: pd.DataFrame) -> tuple[list[object], np.nda
         raise ValueError("covariance must be numeric and finite") from exc
     if not np.isfinite(sigma).all():
         raise ValueError("covariance must be a finite, non-empty matrix")
-    scale = max(1.0, float(np.max(np.abs(sigma))))
+    scale = float(np.max(np.abs(sigma)))
     if not np.allclose(sigma, sigma.T, rtol=_SYMMETRY_RTOL, atol=_SYMMETRY_ATOL * scale):
         raise ValueError("covariance must be symmetric")
     sym = 0.5 * (sigma + sigma.T)
