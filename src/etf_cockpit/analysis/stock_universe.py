@@ -608,7 +608,7 @@ def build_universe_evidence(
             reporting = known[-1].currency
         if iid.startswith("peer:"):
             frame = pd.DataFrame()
-            market = _market_from_snapshot(snapshot, decision_time)
+            market = _market_from_snapshot(snapshot, decision_time, (cfg.get("reporting", {}) or {}).get("minor_currency_units", {}) or {})
         else:
             frame = _price_frame(price_rows(iid), iid)
             # one id per frame: without the id column it may take the kernel; frames with carried factors take today's path
@@ -721,7 +721,7 @@ def financial_route_why(label: str, reason: str) -> str:
     )
 
 
-def _market_from_snapshot(snapshot: Mapping[str, Any] | None, decision_time: datetime) -> MarketInputs:
+def _market_from_snapshot(snapshot: Mapping[str, Any] | None, decision_time: datetime, minor: Mapping[str, Any]) -> MarketInputs:
     """Market inputs for a user-picked external peer: provider market cap / shares (no price file exists)."""
 
     if not snapshot:
@@ -731,7 +731,9 @@ def _market_from_snapshot(snapshot: Mapping[str, Any] | None, decision_time: dat
     known = sm.as_utc(snapshot.get("known_at"))
     if cap is None or shares is None or shares <= 0 or known is None or known > decision_time:
         return MarketInputs(unavailable_reason="provider market cap is not available for this peer")
-    return MarketInputs(price=cap / shares, price_currency=str(snapshot.get("quote_currency") or "") or None, price_date=known.date(), shares_fallback=shares, shares_fallback_known_at=known)
+    # the provider cap is in the major unit, so the price is too: a minor-unit quote label would read it 100 times too low
+    price_currency = sm.minor_unit(str(snapshot.get("quote_currency") or ""), minor)[0] or None
+    return MarketInputs(price=cap / shares, price_currency=price_currency, price_date=known.date(), shares_fallback=shares, shares_fallback_known_at=known)
 
 
 _CACHE: dict[str, Any] = {}
