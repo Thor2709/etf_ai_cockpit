@@ -205,7 +205,9 @@ def _fake_builder(unknown: frozenset[str] = frozenset(), calls: list | None = No
             evidence[record.instrument_id] = SimpleNamespace(
                 metrics={"pe": metric(pe, decision_time), "pb": metric(pb, decision_time)},
                 components={"stock_quality": SimpleNamespace(score_10=quality, inputs=()),
-                            "stock_value": SimpleNamespace(score_10=5.0, inputs=())},
+                            "stock_value": SimpleNamespace(score_10=5.0, inputs=tuple(
+                                SimpleNamespace(key=key, score=float((int(record.instrument_id[1]) * (3 + place) + place * place) % 9 + 1))
+                                for place, key in enumerate(rv.VALUE_INPUTS)))},
             )
             profiles[record.instrument_id] = SimpleNamespace(sector="" if record.instrument_id in unknown else sector)
         return SimpleNamespace(evidence=evidence, profiles=profiles, excluded={})

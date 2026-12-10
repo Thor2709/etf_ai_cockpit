@@ -719,3 +719,51 @@ def test_f06_2_factor_attribution_passes_the_issuer_capitalisation_without_a_con
     size = exposures.loc[exposures["factor"].eq("size")]
     assert size["raw_value"].isna().all() and (size["coverage"] == 0.0).all()
     assert (size["source"] == "unavailable").all()
+
+
+# ---------------------------------------------------------------- T-C01 (IT-001, IT-033)
+
+def _factorial(columns: int) -> pd.DataFrame:
+    return pd.DataFrame([[(row >> bit) & 1 for bit in range(columns)] for row in range(2**columns)], columns=list("abcde"[:columns]))
+
+
+def test_c01_1_three_copies_of_one_input_and_two_independent_ones() -> None:
+    base = _factorial(3)
+    frame = pd.DataFrame({"x1": base["a"], "x2": base["a"], "x3": base["a"], "x4": base["b"], "x5": base["c"], "known_at": "t"})
+    result = rv.value_dependence(frame, ["x1", "x2", "x3", "x4", "x5"], minimum_support=8)
+    assert result["n_eff"] == pytest.approx(25 / 11, abs=1e-9)
+
+
+def test_c01_2_five_independent_inputs_give_five() -> None:
+    base = _factorial(5).assign(known_at="t")
+    result = rv.value_dependence(base, list("abcde"), minimum_support=32)
+    assert result["n_eff"] == pytest.approx(5.0, abs=1e-9) and result["dates_used"] == 1
+
+
+def test_c01_3_a_date_below_the_support_is_not_in_the_mean() -> None:
+    full = _factorial(5).assign(known_at="t1")
+    small = _factorial(5).iloc[:6].assign(known_at="t2")
+    result = rv.value_dependence(pd.concat([full, small], ignore_index=True), list("abcde"), minimum_support=32)
+    assert result["dates_used"] == 1 and result["dates_total"] == 2 and result["n_eff"] == pytest.approx(5.0, abs=1e-9)
+    assert rv.value_dependence(small, list("abcde"), minimum_support=32)["status"] == "unavailable"
+
+
+def test_c01_4_the_three_value_challengers() -> None:
+    frame = pd.DataFrame([{"earnings_yield": 9.0, "fcf_yield": 2.0, "ebit_ev_yield": 4.0, "pe_history_percentile": 6.0,
+                           "pe_vs_peers_discount": 3.0}])
+    result = rv.value_challengers(frame).iloc[0]
+    assert result["value_default"] == pytest.approx(4.8, abs=1e-12)
+    assert result["value_grouped"] == pytest.approx(4.0, abs=1e-12)  # mean(mean(9, 6, 3), 2, 4)
+    assert result["value_no_pe_transforms"] == pytest.approx(5.0, abs=1e-12)
+    for column, needed in (("earnings_yield", 3), ("pe_history_percentile", 2), ("fcf_yield", 3)):
+        missing = rv.value_challengers(frame.assign(**{column: np.nan})).iloc[0]
+        assert missing.isna().sum() == needed  # NaN for every challenger that needs the sub-score, no fill
+
+
+def test_c01_5_the_report_gives_the_dependence_and_the_three_challengers(tmp_path, monkeypatch) -> None:
+    from tests.test_remediation_20261209_wp14 import _report, _world
+
+    shadow = _report(_world(tmp_path), monkeypatch)["windows"][0]["sections"]["shadow_quality_value"]
+    assert shadow["value_dependence"]["status"] == "available" and shadow["value_dependence"]["dates_used"] > 0
+    assert set(shadow["value_challengers"]["challengers"]) == {"value_default", "value_grouped", "value_no_pe_transforms"}
+    assert shadow["value_challengers"]["promotion_applied"] is False

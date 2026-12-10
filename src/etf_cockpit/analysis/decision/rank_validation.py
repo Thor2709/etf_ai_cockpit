@@ -1163,6 +1163,59 @@ def composite_percentile(
     return ranks.fillna(0.5).mean(axis=1).where(ranks.notna().sum(axis=1) >= need)
 
 
+VALUE_INPUTS = ("earnings_yield", "fcf_yield", "ebit_ev_yield", "pe_history_percentile", "pe_vs_peers_discount")
+
+
+def value_dependence(
+    frame: pd.DataFrame, columns: Sequence[str], *, by: str = "known_at", minimum_support: int,
+) -> dict[str, object]:
+    """How many independent inputs the ``columns`` carry: ``n_eff = k^2 / sum(R_ij^2)`` of the mean Spearman matrix.
+
+    For each ``by`` group (a decision date) the rows with every column present give one ``k x k`` Spearman matrix
+    when there are at least ``minimum_support`` of them; a group below that, or with a constant column, is not used.
+    ``R`` is the element-wise mean over the dates used (``dates_used``). Five independent inputs give 5.0.
+    """
+
+    names = list(columns)
+    matrices: list[np.ndarray] = []
+    groups = 0
+    for _, group in frame.groupby(by, sort=True):
+        groups += 1
+        complete = group[names].apply(pd.to_numeric, errors="coerce").dropna()
+        if len(complete) < minimum_support:
+            continue
+        matrix = complete.corr(method="spearman").to_numpy()
+        if np.isfinite(matrix).all():
+            matrices.append(matrix)
+    if not matrices:
+        return {"status": "unavailable", "reason": "no_date_with_enough_complete_rows", "dates_used": 0, "dates_total": groups}
+    mean = np.mean(matrices, axis=0)
+    return {
+        "status": "available", "inputs": names, "correlation": mean.tolist(),
+        "n_eff": float(len(names) ** 2 / np.sum(mean**2)), "dates_used": len(matrices), "dates_total": groups,
+        "minimum_support": minimum_support,
+    }
+
+
+def value_challengers(frame: pd.DataFrame) -> pd.DataFrame:
+    """The three predeclared value challengers (complete case: a missing needed sub-score gives NaN).
+
+    ``value_default`` is the mean of the five sub-scores; ``value_grouped`` the mean of (the mean of the three P/E
+    sub-scores, ``fcf_yield``, ``ebit_ev_yield``); ``value_no_pe_transforms`` the mean of the three yield inputs.
+    """
+
+    earnings, fcf, ebit, history, peers = (pd.to_numeric(frame[name], errors="coerce") for name in VALUE_INPUTS)
+
+    def mean_of(*parts: pd.Series) -> pd.Series:
+        return pd.concat(parts, axis=1).mean(axis=1, skipna=False)
+
+    return pd.DataFrame({
+        "value_default": mean_of(earnings, fcf, ebit, history, peers),
+        "value_grouped": mean_of(mean_of(earnings, history, peers), fcf, ebit),
+        "value_no_pe_transforms": mean_of(earnings, fcf, ebit),
+    }, index=frame.index)
+
+
 def _rank_metrics(rows: pd.DataFrame, ranker: str, policy: RankValidationPolicy) -> dict[str, object]:
     if rows.empty or not {"decision_time", "ranker", "score", "net_return"}.issubset(rows.columns):
         return {"status": "unavailable", "reason": "rank/return panel is incomplete"}
@@ -2729,6 +2782,8 @@ __all__ = [
     "attach_fundamental_evidence",
     "champion_monitoring_registration",
     "composite_percentile",
+    "value_challengers",
+    "value_dependence",
     "cutover_consumer_evidence",
     "decision_doc_entry",
     "fixed_terminal_holdout",

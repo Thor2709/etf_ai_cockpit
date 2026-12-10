@@ -41,6 +41,7 @@ from etf_cockpit.analysis.decision.rank_validation import (
     PriceMultiplier,
     RankerSpec,
     ReplayInputs,
+    VALUE_INPUTS,
     active_members,
     attach_fundamental_evidence,
     composite_percentile,
@@ -52,6 +53,8 @@ from etf_cockpit.analysis.decision.rank_validation import (
     rank_validation_report_dict,
     research_policy,
     run_stored_rank_validation,
+    value_challengers,
+    value_dependence,
     window_coverage,
     window_decision_times,
 )
@@ -100,7 +103,7 @@ _S01_VERSION = "s01-value-quality-v1"
 _S01_CONFIG_PATH = CONFIG_DIR / "target_strategy_s01_v1.yaml"
 _S01_CACHE_RELATIVE = Path("data") / "derived" / "cache" / "rank_validation_s01"
 _S01_ROW_COLUMNS = ("instrument_id", "effective_at", "known_at", "s01_pe", "s01_pb", "s01_quality", "s01_sector_known",
-                    "quality_score", "value_score", "momentum_score", "v3_score")
+                    "quality_score", "value_score", "momentum_score", "v3_score", *VALUE_INPUTS)
 _S01_PROJECTION_SAMPLE = 12  # decision times measured before the run is projected
 _S01_PROJECTION_LIMIT_SECONDS = 3600.0
 # every price column a reader of the report reads (replay, comparators, shadow market inputs, VWCE splice); the rest stay unread
@@ -506,7 +509,9 @@ def _s01_rows(
             evidence = universe.evidence.get(name)
             quality = None if evidence is None else evidence.components.get("stock_quality")
             score = None if quality is None else quality.score_10
+            subs = {item.key: item.score for item in getattr(evidence.components.get("stock_value"), "inputs", ())} if evidence else {}
             rows.append({
+                **{key: float(subs[key]) if subs.get(key) is not None else float("nan") for key in VALUE_INPUTS},
                 "instrument_id": name, "effective_at": text, "known_at": text,
                 "s01_pe": _s01_metric(evidence, "pe", moment, stale_days), "s01_pb": _s01_metric(evidence, "pb", moment, stale_days),
                 "s01_quality": float(score) if score is not None and math.isfinite(float(score)) else float("nan"),
@@ -813,6 +818,31 @@ def build_rank_validation_report(
                 section["fundamental_conflicts"] = conflicts
             return section
 
+        def value_section() -> tuple[dict[str, object], dict[str, object]]:
+            """C-01: the dependence of the five value inputs and the three value challengers, on the S-01 evidence rows."""
+
+            if s01["status"] != "built":
+                missing = {"status": "unavailable", "reason": f"s01_evidence_unavailable: {s01['reason']}"}
+                return missing, missing
+            rows = s01["rows"].loc[s01["rows"]["known_at"].isin(times)]
+            dependence = value_dependence(rows, VALUE_INPUTS, minimum_support=base_policy.minimum_universe_support)
+            challenged = rows.join(value_challengers(rows))
+            names = ("value_default", "value_grouped", "value_no_pe_transforms")
+            for name in names:  # complete case: only members with every needed sub-score are in the cross-section
+                challenged[f"{name}_eligible"] = challenged[name].notna()
+            per_name = {
+                name: replay_section(
+                    f"shadow_quality_value_{name}_{window_years}y",
+                    replace(base_policy, rankers={name: RankerSpec(_SHADOW_VERSION, {}, name, f"{name}_eligible")}), challenged,
+                ) for name in names
+            }
+            return dependence, {
+                "status": "evaluated", "challengers": per_name,
+                "development": {name: item["development"][name] for name, item in per_name.items() if name in item["development"]},
+                "holdout": {name: item["holdout"][name] for name, item in per_name.items() if name in item["holdout"]},
+                "cross_section": "complete_case", "promotion_applied": False, "rank_authority": False, "execution_allowed": False,
+            }
+
         def s01_section() -> dict[str, object]:
             if s01["status"] != "built":
                 return {key: value for key, value in s01.items() if key in {"status", "reason", "projected_seconds", "sample_decision_times"}}
@@ -904,6 +934,8 @@ def build_rank_validation_report(
                 "quality_v2_policy": quality_v2_policy,
                 "promotion_applied": False, "rank_authority": False, "execution_allowed": False,
             }
+        shadow_section = sections["shadow_quality_value"]
+        shadow_section["value_dependence"], shadow_section["value_challengers"] = value_section()
         for label, policy, run_evidence in runs:
             sections[label] = replay_section(f"{label}_{window_years}y", policy, run_evidence)
         sections["target_strategy_s01"] = s01_section()
