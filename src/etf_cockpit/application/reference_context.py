@@ -165,10 +165,13 @@ def _benchmark_reference_snapshot_inputs(
             return {**unavailable, "registry": registry}
         anchor = anchors[0]
         ticker = vwce.ticker.split(".", maxsplit=1)[0].upper()
-        listing_ids = sorted({
-            item.listing_id for item in anchor.listing_observations
+        venue = str(vwce.exchange or "").strip().casefold()
+        matches = [
+            item for item in anchor.listing_observations
             if item.ticker == ticker and item.currency == base_currency
-        })
+        ]
+        exact = [item for item in matches if venue and item.venue.strip().casefold() == venue]
+        listing_ids = sorted({item.listing_id for item in exact or matches})
         if not listing_ids or start_date >= end_date:
             return {**unavailable, "registry": registry}
         resolutions = {
@@ -209,6 +212,7 @@ def _benchmark_reference_snapshot_inputs(
             "reference_ids": _CANONICAL_REFERENCE_IDS,
             "anchor": anchor,
             "listing_id": listing_id,
+            "listing_basis": "configured_venue" if exact else "same_share_class_other_venue",
         }
     except (BenchmarkReferenceError, OSError, TypeError, ValueError, AttributeError):
         return unavailable

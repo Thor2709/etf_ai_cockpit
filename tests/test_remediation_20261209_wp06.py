@@ -87,3 +87,203 @@ def test_b08_6_missing_valid_to_is_an_open_end(missing) -> None:
     replay = _with_valid_to(missing)
     assert replay.status == "complete"
     assert "DELISTED" in set(replay.rows["instrument_id"])
+
+
+# ---------------------------------------------------------------- T-B16
+
+def _vwce_inputs_and_root(tmp_path, history=None):
+    from tests.test_vwce_proxy_splice import _Provider, _proxy_history, _rank_inputs, _script
+
+    root = tmp_path / "with_proxy"
+    _script().import_vwce_proxy(root, provider=_Provider(_proxy_history() if history is None else history),
+                                known_at=pd.Timestamp("2026-11-23 12:00", tz="UTC").to_pydatetime())
+    return root, _rank_inputs(tmp_path)
+
+
+def test_b16_1_strict_run_does_not_use_the_reconstructed_proxy(tmp_path) -> None:
+    root, inputs = _vwce_inputs_and_root(tmp_path)
+    report = service.build_rank_validation_report(root=root, years=(1,), benchmark_id="VWCE", **inputs)
+    assert report["benchmark_proxy"] == {
+        "status": "unavailable", "reason": "proxy_requires_reconstructed_pit", "proxy_source_id": "VWRL.AS",
+    }
+    assert "benchmark_proxy" not in report["windows"][0]
+
+
+def test_b16_2_reconstructed_run_labels_the_proxy_basis(tmp_path) -> None:
+    root, inputs = _vwce_inputs_and_root(tmp_path)
+    report = service.build_rank_validation_report(
+        root=root, years=(1,), benchmark_id="VWCE", reconstructed_pit=True, **inputs)
+    assert report["benchmark_proxy"]["pit_basis"] == "reconstructed"
+    assert report["windows"][0]["benchmark_proxy"]["pit_basis"] == "reconstructed"
+
+
+def _registry_with_listings(*venues):
+    from etf_cockpit.portfolio.benchmark_reference_contract import VwceListingObservation
+    from tests.test_portfolio_sandbox import _canonical_reference_registry, _vwce_anchor
+
+    listings = tuple(
+        VwceListingObservation(f"listing:{venue.lower()}", "VWCE", venue, "EUR",
+                               "2020-01-01T00:00:00Z", "2024-01-02T00:00:00Z", "a" * 64)
+        for venue in venues
+    )
+    return _canonical_reference_registry(_vwce_anchor(listing_observations=listings))
+
+
+def _snapshot_inputs(monkeypatch, *venues):
+    from etf_cockpit.application import reference_context
+    from etf_cockpit.core.config import load_config
+
+    registry = _registry_with_listings(*venues)
+    monkeypatch.setattr(reference_context, "load_canonical_benchmark_registry", lambda path: registry)
+    return reference_context._benchmark_reference_snapshot_inputs(load_config(), "2026-07-18")
+
+
+def test_b16_3_the_configured_venue_listing_is_chosen(monkeypatch) -> None:
+    inputs = _snapshot_inputs(monkeypatch, "XETRA", "AMS")
+    assert inputs["listing_id"] == "listing:xetra"
+    assert inputs["listing_basis"] == "configured_venue"
+
+
+def test_b16_4_another_venue_is_labelled(monkeypatch) -> None:
+    inputs = _snapshot_inputs(monkeypatch, "AMS")
+    assert inputs["listing_id"] == "listing:ams"
+    assert inputs["listing_basis"] == "same_share_class_other_venue"
+
+
+def test_b16_5_a_clean_import_replaces_the_old_quarantine_file(tmp_path) -> None:
+    import json
+
+    from tests.test_vwce_proxy_splice import _Provider, _proxy, _real_pattern, _script
+
+    known = pd.Timestamp("2026-11-23 12:00", tz="UTC").to_pydatetime()
+    _script().import_vwce_proxy(tmp_path, provider=_Provider(_real_pattern()), known_at=known)
+    reference = tmp_path / "data" / "reference"
+    assert len(pd.read_parquet(reference / "vwce_proxy_vwrl_as_quarantine.parquet")) == 2
+    _script().import_vwce_proxy(tmp_path, provider=_Provider(_proxy()), known_at=known)
+    assert len(pd.read_parquet(reference / "vwce_proxy_vwrl_as_quarantine.parquet")) == 0
+    assert json.loads((reference / "vwce_proxy_vwrl_as.json").read_text(encoding="utf-8"))["quarantined_rows"] == {}
+
+
+# ---------------------------------------------------------------- T-B10
+
+_SESSIONS = 260
+# id -> (daily drift, alternating amplitude): even horizons cancel the alternating part, so momentum follows the drift
+# and volatility follows the amplitude.  Members: momentum A > C > B, volatility B < A < C.
+_MEMBERS = {"A": (0.003, 0.004), "B": (0.001, 0.001), "C": (0.002, 0.008)}
+_OUTSIDERS = {"X": (-0.003, 0.0005), "Y": (-0.002, 0.006), "Z": (-0.001, 0.010)}
+
+
+def _price_rows(instruments) -> pd.DataFrame:
+    days = pd.bdate_range("2023-01-02", periods=_SESSIONS)
+    rows = []
+    for name, (drift, amplitude) in instruments.items():
+        for t, day in enumerate(days):
+            close = 100.0 * np.exp(drift * t + amplitude * (-1) ** t)
+            rows.append({"instrument_id": name, "date": day.date().isoformat(),
+                         "known_at": f"{day.date().isoformat()}T23:59:59Z", "adjusted_close": close})
+    return pd.DataFrame(rows)
+
+
+_TIMES = [f"{day.date().isoformat()}T23:59:59Z" for day in pd.bdate_range("2023-01-02", periods=_SESSIONS)[-2:]]
+
+
+def test_b10_1_member_scores_ignore_non_member_price_rows() -> None:
+    both = _price_rows({**_MEMBERS, **_OUTSIDERS})
+    population = {text: frozenset(_MEMBERS) for text in _TIMES}
+    with_outsiders, _ = rv.price_momentum_risk_evidence(both, _TIMES, population=population)
+    only_members, _ = rv.price_momentum_risk_evidence(_price_rows(_MEMBERS), _TIMES)
+    assert set(with_outsiders["instrument_id"]) == set(_MEMBERS)
+    key = ["known_at", "instrument_id"]
+    pd.testing.assert_frame_equal(
+        with_outsiders.sort_values(key).reset_index(drop=True), only_members.sort_values(key).reset_index(drop=True))
+    last = with_outsiders.loc[with_outsiders["known_at"].eq(_TIMES[-1])].set_index("instrument_id")
+    momentum = {"A": 1.0, "B": 1 / 3, "C": 2 / 3}
+    risk = {"A": 2 / 3, "B": 1.0, "C": 1 / 3}
+    for name in _MEMBERS:
+        assert last.loc[name, "momentum_score"] == pytest.approx(momentum[name], abs=1e-12)
+        assert last.loc[name, "risk_score"] == pytest.approx(risk[name], abs=1e-12)
+    mean = (last["momentum_score"] + last["risk_score"]) / 2
+    assert mean["A"] == pytest.approx(5 / 6, abs=1e-12) and mean["B"] == pytest.approx(2 / 3, abs=1e-12)
+
+
+def test_b10_2_changing_non_member_rows_leaves_member_scores_unchanged() -> None:
+    population = {text: frozenset(_MEMBERS) for text in _TIMES}
+    base, _ = rv.price_momentum_risk_evidence(_price_rows({**_MEMBERS, **_OUTSIDERS}), _TIMES, population=population)
+    rng = np.random.default_rng(7)
+    for _ in range(4):
+        outsiders = {name: (float(rng.uniform(-0.004, 0.004)), float(rng.uniform(0.0002, 0.012))) for name in "XYZ"}
+        changed, _ = rv.price_momentum_risk_evidence(_price_rows({**_MEMBERS, **outsiders}), _TIMES, population=population)
+        pd.testing.assert_frame_equal(
+            base.sort_values(["known_at", "instrument_id"]).reset_index(drop=True),
+            changed.sort_values(["known_at", "instrument_id"]).reset_index(drop=True))
+
+
+def test_b10_3_a_cutoff_without_a_complete_snapshot_has_no_evidence_and_is_insufficient() -> None:
+    from tests.test_decision_rank_validation import _pit_inputs
+
+    inputs = _pit_inputs()
+    shared = rv.ReplayInputs(inputs["memberships"], inputs["prices"], inputs["costs"])
+    cutoff = pd.Timestamp(inputs["decision_times"][0])
+    active = rv.active_members(shared, cutoff, 2)
+    assert set(active["instrument_id"]) == {"DELISTED", "SURVIVOR"}
+    inputs["memberships"].loc[:, "snapshot_complete"] = False
+    incomplete = rv.ReplayInputs(inputs["memberships"], inputs["prices"], inputs["costs"])
+    assert rv.active_members(incomplete, cutoff, 2) == "dated_membership_snapshot_missing_or_incomplete"
+    evidence, _ = rv.price_momentum_risk_evidence(_price_rows(_MEMBERS), _TIMES, population={})
+    assert evidence.empty
+    assert _replay(inputs).status == "insufficient_evidence"
+
+
+def test_b10_report_names_the_score_population(tmp_path) -> None:
+    from tests.test_vwce_proxy_splice import _rank_inputs, _rank_report
+
+    report = _rank_report(tmp_path, "I0", _rank_inputs(tmp_path))
+    assert report["score_population"] == {
+        "momentum_score": "point_in_time_members", "risk_score": "point_in_time_members",
+        "quality_v2": "point_in_time_members", "quality_score": "stock_universe_cohorts",
+        "value_score": "stock_universe_cohorts", "v3_score": "stock_universe_cohorts",
+    }
+
+
+# ---------------------------------------------------------------- T-B11
+
+def _gbp_bars(source: str) -> pd.DataFrame:
+    days = pd.bdate_range("2022-01-03", periods=40)
+    return pd.DataFrame({
+        "date": days, "close": 50.0, "currency": "GBp", "source": source, "dividends": 0.0, "stock_splits": 0.0,
+        "actions_evidenced": True,
+    })
+
+
+def _market_from_file(tmp_path, source: str):
+    from etf_cockpit.analysis.stock_universe import market_inputs
+    from etf_cockpit.data.stock_fundamentals import load_stock_config
+
+    path = tmp_path / f"bars_{source}.parquet"
+    _gbp_bars(source).to_parquet(path)
+    frame = service._read_table(path, service._PRICE_COLUMNS)
+    decision = pd.Timestamp("2022-03-01", tz="UTC").to_pydatetime()
+    return frame, market_inputs(frame, None, "GBP", decision, pd.DataFrame(), load_stock_config())
+
+
+def test_b11_1_a_yahoo_minor_unit_label_is_ambiguous_after_the_rank_reader(tmp_path) -> None:
+    frame, market = _market_from_file(tmp_path, "yfinance")
+    assert "source" in frame.columns
+    assert str(market.unavailable_reason).startswith("currency_unit_ambiguous")
+
+
+def test_b11_2_another_source_is_converted_as_pence(tmp_path) -> None:
+    _, market = _market_from_file(tmp_path, "stooq")
+    assert market.unavailable_reason is None
+    assert market.price == 50.0 and market.price_currency == "GBp"
+
+
+def test_b11_3_the_source_enters_the_shadow_cache_key(tmp_path) -> None:
+    from tests.test_shadow_rows_kernel import _cached, _shadow_prices, _store_root
+
+    root = _store_root(tmp_path)
+    for source in ("yfinance", "stooq"):
+        path = tmp_path / f"prices_{source}.parquet"
+        _shadow_prices().assign(source=source).to_parquet(path)
+        service._shadow_rows(root, service._read_table(path, service._PRICE_COLUMNS))
+    assert len(_cached(root)) == 2

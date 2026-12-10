@@ -419,11 +419,15 @@ def build_rank_validation_report(
     shadow_rows = _shadow_rows(resolved_root, prices, reconstructed=reconstructed_pit, cache=shadow_cache)
     shadow_components = [name for name in _SHADOW_COMPONENTS if shadow_rows[name].notna().any()]
     spliced = None
-    if benchmark_id == _VWCE_ID:
+    if benchmark_id == _VWCE_ID and reconstructed_pit:  # the proxy rows carry reconstructed stamps only
         spliced, proxy_reason = _vwce_comparator_prices(resolved_root, prices)
         report["benchmark_proxy"] = {
             "status": "unavailable" if spliced is None else "used", "reason": proxy_reason,
-            "proxy_source_id": VWCE_PROXY_SYMBOL,
+            "proxy_source_id": VWCE_PROXY_SYMBOL, "pit_basis": "reconstructed",
+        }
+    elif benchmark_id == _VWCE_ID:
+        report["benchmark_proxy"] = {
+            "status": "unavailable", "reason": "proxy_requires_reconstructed_pit", "proxy_source_id": VWCE_PROXY_SYMBOL,
         }
     prices = prices[[name for name in prices.columns if name in _WINDOW_COLUMNS]]
     fx_path = resolved_root / _FX_RELATIVE
@@ -471,7 +475,9 @@ def build_rank_validation_report(
             )
             parts = [frame for frame in (proxied, benchmark.loc[benchmark["decision_date"].ge(splice)]) if not frame.empty]
             benchmark = pd.concat(parts, ignore_index=True) if parts else proxied
-            window["benchmark_proxy"] = {"proxy_source_id": VWCE_PROXY_SYMBOL, "proxy_decision_dates": len(proxied)}
+            window["benchmark_proxy"] = {
+                "proxy_source_id": VWCE_PROXY_SYMBOL, "proxy_decision_dates": len(proxied), "pit_basis": "reconstructed",
+            }
         sections: dict[str, object] = {}
 
         def replay_section(label: str, policy, run_evidence: pd.DataFrame) -> dict[str, object]:
