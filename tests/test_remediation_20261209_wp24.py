@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 
@@ -195,3 +195,97 @@ def test_k14_6_fx_conversion_takes_the_latest_instant_and_tolerates_a_missing_on
     assert converted.status == "available"
     assert converted.valid_at == "2026-03-01T23:30:00-05:00"
     assert converted.known_at == "2026-03-01T23:30:00-05:00"
+
+
+# --- T-K15: delisting liquidation (AUD-025) -----------------------------------------------------------------------
+
+PRICE_DAY_EUR_PER_USD = 0.92  # up to the last bar before the delisting
+DISCOVERY_EUR_PER_USD = 0.90  # from the delisting day on, i.e. at the discovery (the closure is known on 2026-11-02)
+
+
+def _write_two_rate_fx(root: Path) -> None:
+    path = root / "data" / "clean" / "fx.parquet"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rows = []
+    for day in pd.bdate_range("2026-10-01", "2026-11-30"):
+        eur_per_usd = PRICE_DAY_EUR_PER_USD if day.date() <= date(2026, 10, 16) else DISCOVERY_EUR_PER_USD
+        rows.append({"as_of_date": day.date().isoformat(), "base_currency": "EUR", "quote_currency": "USD", "rate": 1 / eur_per_usd,
+                     "source": "ECB", "ingested_at": f"{day.date().isoformat()}T08:00:00Z"})
+    pd.DataFrame(rows).to_parquet(path)
+
+
+def _late_delisting_replay(monkeypatch, tmp_path: Path, readiness_pass):
+    """AAA (USD) closes on 2026-10-19; the closure is known only on 2026-11-02. Returns (result, book, track, cutoff)."""
+
+    from etf_cockpit.data.replay_membership import ListingHistory, MEMBERSHIP_POLICY
+    from etf_cockpit.portfolio import paper_bots_execution as execution
+    from etf_cockpit.portfolio.paper_bots_replay import run_historical_replay
+    from tests.test_paper_bots import _rows
+    from tests.test_paper_bots_execution import _allow, _book, _exec_config, _history_with_columns
+    from tests.test_replay_pit_membership import _interval
+
+    keys = ("VWCE", "AAA", "BBB", "BAD")
+    listing = ListingHistory((
+        *(_interval(key) for key in keys),
+        _interval("AAA", end="2026-10-19", known="2026-11-02T00:00:00+00:00", revision=2),
+    ))
+    monkeypatch.setattr(ListingHistory, "from_root", classmethod(lambda cls, root, **_: listing))
+    known = datetime(2026, 10, 14, 12, tzinfo=timezone.utc)
+    history = pd.DataFrame(_history_with_columns(_rows(known)))
+    history["as_of_date"], history["membership_policy"] = known.date().isoformat(), MEMBERSHIP_POLICY
+    cutoff = datetime(2026, 11, 16, tzinfo=timezone.utc)
+    _write_two_rate_fx(tmp_path)
+    book = _book(currencies={"AAA": "USD"}, known_at=cutoff)
+    track = execution.replay_track(tmp_path, _exec_config())
+    _allow(tmp_path, track)
+    result = run_historical_replay(cutoff, root=tmp_path, history=history, price_book=book, now=cutoff, history_source="backfill")
+    return result, book, track, cutoff
+
+
+def _liquidation_sales(result):
+    return [row for row in result.records
+            if row["instrument_id"] == "AAA" and row["side"] == "sell" and row["status"] == "filled"]
+
+
+def test_k15_1_the_liquidation_uses_the_fx_rate_of_the_price_day(monkeypatch, tmp_path: Path, readiness_pass) -> None:
+    result, book, track, _ = _late_delisting_replay(monkeypatch, tmp_path, readiness_pass)
+    assert result.status in {"available", "partial"}, (result.reason, result.warnings)
+    sales = _liquidation_sales(result)
+    assert sales, (result.records, result.warnings)
+    for sale in sales:
+        assert sale["price_basis"] == "last_pre_delisting_close" and sale["price_as_of_date"] == "2026-10-16"
+        assert sale["liquidation_at"].startswith("2026-11-02")  # booked at the discovery, as before
+        assert float(sale["fx_rate"]) == pytest.approx(PRICE_DAY_EUR_PER_USD, abs=1e-9)  # 0.90 before the change
+        assert Decimal(sale["traded_notional_eur"]) == Decimal(sale["quantity"]) * Decimal(sale["fill_price"]) * Decimal(sale["fx_rate"])
+
+
+def test_k15_2_the_report_counts_the_liquidations_and_their_value(monkeypatch, tmp_path: Path, readiness_pass) -> None:
+    from etf_cockpit.portfolio import paper_bots_execution as execution
+    from etf_cockpit.portfolio.paper_bots_report import build_track_report
+    from tests.test_paper_bots_execution import _exec_config
+
+    result, book, track, cutoff = _late_delisting_replay(monkeypatch, tmp_path, readiness_pass)
+    sales = _liquidation_sales(result)
+    assert sales
+    report = build_track_report(tmp_path, track, _exec_config(), cutoff, price_book=book)
+    assert report["delisting_liquidations"] == len({(row["bot_id"], row["instrument_id"], row["delisting_date"]) for row in sales})
+    assert report["delisting_liquidation_value_eur"] == pytest.approx(sum(float(row["traded_notional_eur"]) for row in sales))
+    assert report["delisting_liquidation_value_eur"] > 0
+    assert report["execution_allowed"] is False
+
+
+def test_k15_3_a_forward_holding_without_a_bar_is_never_sold(monkeypatch, tmp_path: Path, readiness_pass) -> None:
+    from etf_cockpit.portfolio import paper_bots_report as reports
+    from tests.test_paper_bots_execution import SESSIONS, _book, _execute, _ready, _records
+
+    last_bar = date(2026, 10, 15)
+    gone = {("AAA", day) for day in SESSIONS if day > last_bar}
+    book = _ready(monkeypatch, tmp_path, missing=gone)
+    _execute(tmp_path, book, as_of=datetime(2026, 11, 20, 12, tzinfo=timezone.utc))
+    # After more sessions than max_stale_mark_sessions (5) the daily value is unavailable ...
+    assert reports._mark(book, "AAA", date(2026, 10, 15), None, 5) is not None
+    assert reports._mark(book, "AAA", date(2026, 10, 29), None, 5) is None
+    # ... and nothing is sold: no sale record and no delisting basis exists on the forward track.
+    records = _records(tmp_path)
+    assert not [row for row in records if row["instrument_id"] == "AAA" and row["side"] == "sell" and row["status"] == "filled"]
+    assert not [row for row in records if row.get("price_basis") == "last_pre_delisting_close"]
