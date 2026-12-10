@@ -385,7 +385,10 @@ def _series_fields(strategy: pd.DataFrame, benchmark: pd.DataFrame) -> dict[str,
                   == pd.to_numeric(right["external_flow"], errors="coerce").fillna(0.0).values).all())
     )
     wealth = [_number(value) for value in left["total_value"]]
-    bench = [_number(value) for value in right["total_value"]] if len(right) == len(left) else []
+    bench = (
+        [] if right["date"].duplicated().any()
+        else [_number(value) for value in right.set_index("date")["total_value"].reindex(left["date"])]
+    )
     relative = (
         [None if b is None or w is None or b <= 0 else w / b - 1.0 for w, b in zip(wealth, bench, strict=True)]
         if aligned else []
@@ -489,9 +492,14 @@ def _monthly_returns(snapshots: pd.DataFrame) -> pd.Series:
     frame["date"] = pd.to_datetime(frame["date"])
     returns = pd.to_numeric(frame["period_return"], errors="coerce")
     monthly = (1.0 + returns).groupby(frame["date"].dt.to_period("M")).prod(min_count=1) - 1.0
-    # A month with any missing daily return is not a complete observation.
-    complete = returns.notna().groupby(frame["date"].dt.to_period("M")).all()
-    return monthly[complete]
+    # A month with any missing daily return, or without a row for an exchange session between its first and last
+    # row, is not a complete observation.
+    month = frame["date"].dt.to_period("M")
+    complete = returns.notna().groupby(month).all()
+    sessions = frame.groupby(month)["date"].apply(
+        lambda days: expected_session_dates(days.min(), days.max(), "XETR").difference(pd.DatetimeIndex(days).normalize()).empty
+    )
+    return monthly[complete & sessions]
 
 
 def _uncertainty(strategy: pd.DataFrame | None, benchmark: pd.DataFrame | None, config: Mapping[str, Any]) -> dict[str, Any]:
