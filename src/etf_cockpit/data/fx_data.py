@@ -736,15 +736,18 @@ class EurRateBook:
         position = bisect.bisect_right(self._dates, session)
         if position == 0:
             return None, f"no {currency}/EUR FX quote dated on or before {session.isoformat()}"
-        quote_day = self._dates[position - 1]
-        if quote_day != session:
-            age = _business_days_between(quote_day, session)
-            if price_staleness_status(age) != "ok":
-                return None, f"latest FX quote {quote_day.isoformat()} is {age} business days older than {session.isoformat()}"
-        rate, reason = self._cross_rate(quote_day, currency)
-        if rate is None:
-            return None, f"{reason} on {quote_day.isoformat()}"
-        return rate, None
+        for index in range(position - 1, -1, -1):
+            quote_day = self._dates[index]
+            if quote_day != session:
+                age = _business_days_between(quote_day, session)
+                if price_staleness_status(age) != "ok":
+                    return None, f"latest {currency} FX quote {quote_day.isoformat()} is {age} business days older than {session.isoformat()}"
+            dated = self._by_date[quote_day]
+            if index > 0 and not (dated["base_currency"].eq(currency) | dated["quote_currency"].eq(currency)).any():
+                continue  # this day has no quote of the currency: read the day before
+            rate, reason = self._cross_rate(quote_day, currency)
+            return (rate, None) if rate is not None else (None, f"{reason} on {quote_day.isoformat()}")
+        return None, f"no {currency}/EUR FX quote dated on or before {session.isoformat()}"  # not reached: index 0 returns above
 
     def _cross_rate(self, quote_day: date, currency: str) -> tuple[float | None, str | None]:
         snapshot, reason, rates = self._quote_day(quote_day)
