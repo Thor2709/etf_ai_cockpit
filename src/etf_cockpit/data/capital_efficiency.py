@@ -73,6 +73,7 @@ class CostOfCapitalLedger:
     basis: str = "scenario"
     conflicts: tuple[str, ...] = field(default_factory=tuple)
     wacc_build: Mapping[str, object] | None = None
+    adjusted_beta: float | None = None
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -83,6 +84,7 @@ class CostOfCapitalLedger:
             "risk_free_source": self.risk_free_source,
             "equity_risk_premium_source": self.equity_risk_premium_source,
             "cost_of_equity": self.cost_of_equity,
+            "adjusted_beta": self.adjusted_beta,
             "wacc": self.wacc,
             "basis": self.basis,
             "conflicts": list(self.conflicts),
@@ -90,6 +92,13 @@ class CostOfCapitalLedger:
             "immutable": True,
             "execution_allowed": False,
         }
+
+
+def capm_cost_of_equity(risk_free: float, premium: float, beta: float) -> tuple[float, float]:
+    """CAPM cost of equity on the Blume-adjusted beta: (cost of equity, adjusted beta)."""
+
+    adjusted_beta = _BLUME_WEIGHT * beta + (1.0 - _BLUME_WEIGHT)
+    return risk_free + adjusted_beta * premium, adjusted_beta
 
 
 def compute_wacc(inputs: Mapping[str, object]) -> dict[str, object]:
@@ -123,8 +132,7 @@ def compute_wacc(inputs: Mapping[str, object]) -> dict[str, object]:
         if None in (risk_free, premium, beta, market_cap) or market_cap <= 0:  # type: ignore[operator]
             return result("unavailable", "Risk-free rate, premium, beta and a positive market cap are required.")
         assert risk_free is not None and premium is not None and beta is not None
-        adjusted_beta = _BLUME_WEIGHT * beta + (1.0 - _BLUME_WEIGHT)
-        cost_of_equity = risk_free + adjusted_beta * premium
+        cost_of_equity, adjusted_beta = capm_cost_of_equity(risk_free, premium, beta)
         return result(
             "available", "", wacc=cost_of_equity, cost_of_equity=cost_of_equity, adjusted_beta=adjusted_beta, cost_of_debt=None,
             cost_of_debt_status="not_required", weight_equity=1.0, weight_debt=0.0, tax_rate=None,
@@ -143,8 +151,7 @@ def compute_wacc(inputs: Mapping[str, object]) -> dict[str, object]:
         if interest is None or average_debt is None or interest < 0 or average_debt <= 0:
             return result("unavailable", "Interest expense and a positive average debt (or a cost_of_debt override) are required.")
         cost_of_debt, cost_of_debt_status = interest / average_debt, "proxy"
-    adjusted_beta = _BLUME_WEIGHT * beta + (1.0 - _BLUME_WEIGHT)
-    cost_of_equity = risk_free + adjusted_beta * premium
+    cost_of_equity, adjusted_beta = capm_cost_of_equity(risk_free, premium, beta)
     weight_equity = market_cap / (market_cap + debt)
     return result(
         "available", "", wacc=weight_equity * cost_of_equity + (1.0 - weight_equity) * cost_of_debt * (1.0 - tax),
@@ -169,6 +176,7 @@ def build_cost_of_capital_ledger(assumptions: Mapping[str, object] | None) -> Co
     present = {name: value for name, value in wacc_values.items() if value is not None}
     conflicts: list[str] = []
     wacc = None
+    adjusted_beta = None
     if present:
         if len({round(value, 12) for value in present.values()}) > 1:
             conflicts.append("wacc aliases disagree: " + ", ".join(f"{name}={value}" for name, value in sorted(present.items())))
@@ -192,9 +200,10 @@ def build_cost_of_capital_ledger(assumptions: Mapping[str, object] | None) -> Co
             else:
                 risk_free, premium, beta = (_float(inputs[name]) for name in capm)
                 cost_of_equity = built_equity
+                adjusted_beta = _float(wacc_build.get("adjusted_beta"))
                 wacc = _float(wacc_build["wacc"])
     if cost_of_equity is None and None not in (risk_free, premium, beta):
-        cost_of_equity = risk_free + beta * premium
+        cost_of_equity, adjusted_beta = capm_cost_of_equity(risk_free, premium, beta)  # type: ignore[arg-type]
     observed = (
         None not in (risk_free, premium, beta)
         and all(sources.values())
@@ -212,6 +221,7 @@ def build_cost_of_capital_ledger(assumptions: Mapping[str, object] | None) -> Co
         basis="observed" if observed else "scenario",
         conflicts=tuple(conflicts),
         wacc_build=wacc_build,
+        adjusted_beta=adjusted_beta,
     )
 
 

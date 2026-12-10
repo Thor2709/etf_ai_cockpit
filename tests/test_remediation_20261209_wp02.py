@@ -6,6 +6,7 @@ import pytest
 
 from etf_cockpit.data.capital_efficiency import (
     build_cost_of_capital_ledger,
+    capm_cost_of_equity,
     compute_wacc,
     cost_of_capital_sensitivity_grid,
 )
@@ -98,3 +99,35 @@ def test_a10_3_gordon_value_over_the_grid_waccs() -> None:
     assert waccs == [0.08, 0.09, 0.10]
     values = [100.0 / (w - 0.03) for w in waccs]  # next-year cash flow of 100, growth 3 %
     assert values == pytest.approx([2000.0, 1666.67, 1428.57], abs=0.005)
+
+
+# --- T-A16c: one cost-of-equity function (Blume-adjusted CAPM) -------------------------------------------------------
+
+_RATES = {"risk_free_rate": 0.03, "equity_risk_premium": 0.05, "beta": 1.3}
+
+
+def test_a16_22_capm_cost_of_equity_uses_the_blume_beta() -> None:
+    cost_of_equity, adjusted_beta = capm_cost_of_equity(0.03, 0.05, 1.3)
+    assert cost_of_equity == pytest.approx(0.09005, abs=1e-12) and adjusted_beta == pytest.approx(1.201, abs=1e-12)
+
+
+def test_a16_23_ledger_without_wacc_inputs_uses_the_adjusted_beta() -> None:
+    ledger = build_cost_of_capital_ledger(_RATES)
+    assert ledger.cost_of_equity == pytest.approx(0.09005, abs=1e-12)  # before: 0.095 (raw beta)
+    assert ledger.adjusted_beta == pytest.approx(1.201, abs=1e-12)
+    assert ledger.to_dict()["adjusted_beta"] == ledger.adjusted_beta
+
+
+def test_a16_24_ledger_with_zero_debt_wacc_inputs_gives_the_same_rate() -> None:
+    wacc_inputs = {"rate_currency": "EUR", "valuation_currency": "EUR", "market_cap": 1e9, "debt": 0.0}
+    built = build_cost_of_capital_ledger({**_RATES, "wacc_inputs": wacc_inputs})
+    plain = build_cost_of_capital_ledger(_RATES)
+    assert built.wacc == pytest.approx(0.09005, abs=1e-12) and built.cost_of_equity == built.wacc
+    assert built.cost_of_equity == plain.cost_of_equity
+    assert built.adjusted_beta == pytest.approx(1.201, abs=1e-12)
+
+
+def test_a16_25_explicit_cost_of_equity_is_unchanged_and_has_no_adjusted_beta() -> None:
+    ledger = build_cost_of_capital_ledger({**_RATES, "cost_of_equity": 0.11})
+    assert ledger.cost_of_equity == 0.11 and ledger.adjusted_beta is None
+    assert ledger.to_dict()["adjusted_beta"] is None
