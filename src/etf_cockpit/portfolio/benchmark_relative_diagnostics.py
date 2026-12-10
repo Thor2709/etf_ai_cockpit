@@ -147,7 +147,8 @@ class BenchmarkRelativeReport:
     reconciliation_gap: float
     reconciliation_tolerance: float
     dimensions: tuple[DimensionDiagnostic, ...]
-    coverage: float
+    coverage: float  # equal-weight mean of the lowest evidence coverage in each dimension; not capital-weighted and not return coverage
+    return_coverage: float
     confidence: Literal["high", "limited", "unavailable"]
     uncertainty: tuple[str, ...]
     limitations: tuple[str, ...]
@@ -212,7 +213,10 @@ def build_benchmark_relative_report(
     reconciliation_gap = relative_return - component_sum - (residual or 0.0)
 
     diagnostics: list[DimensionDiagnostic] = []
-    limitations: list[str] = ["attribution_is_supplied_evidence_not_causal_truth"]
+    limitations: list[str] = [
+        "attribution_is_supplied_evidence_not_causal_truth",
+        "confidence_is_completeness_and_reconciliation_not_estimation_reliability",
+    ]
     uncertainties: set[str] = set()
     for dimension in DIMENSIONS:
         rows = sorted(
@@ -260,11 +264,15 @@ def build_benchmark_relative_report(
     if not reconciled:
         limitations.append("contributions_do_not_reconcile")
     missing = any(item.status == "unavailable" for item in diagnostics)
+    return_coverage = min(portfolio.coverage, benchmark.coverage)
+    if return_coverage < 1.0:
+        limitations.append("return_coverage_partial")
     partial = (
         missing
         or any(item.status == "partial" for item in diagnostics)
         or not reconciled
         or residual is None
+        or return_coverage < 1.0
     )
     if residual is None:
         limitations.append("explicit_residual_unavailable")
@@ -316,6 +324,7 @@ def build_benchmark_relative_report(
         reconciliation_tolerance=tolerance,
         dimensions=tuple(diagnostics),
         coverage=coverage,
+        return_coverage=return_coverage,
         confidence=confidence,
         uncertainty=tuple(sorted(uncertainties)),
         limitations=tuple(sorted(set(limitations))),
@@ -358,6 +367,12 @@ def verify_benchmark_relative_report(report: BenchmarkRelativeReport) -> bool:
         _number(getattr(report, name), name)
     if report.residual is not None:
         _number(report.residual, "residual")
+    _proportion(report.return_coverage, "return_coverage")
+    partial_return = report.return_coverage < 1.0
+    if partial_return and (report.status == "available" or report.confidence == "high"):
+        raise BenchmarkDiagnosticsError("partial return coverage cannot be available or high confidence")
+    if partial_return != ("return_coverage_partial" in report.limitations):
+        raise BenchmarkDiagnosticsError("return coverage and its limitation disagree")
     if report.relative_return != report.portfolio_return - report.benchmark_return:
         raise BenchmarkDiagnosticsError("relative return identity failed")
     expected_gap = (
