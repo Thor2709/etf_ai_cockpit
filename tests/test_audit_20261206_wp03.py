@@ -94,7 +94,8 @@ def test_sup12_ambiguous_earnings_releases_fall_back_to_the_periodic_filing() ->
     quarter = {"end": "2025-06-30", "filed": "2025-08-05", "accn": "q", "known": datetime(2025, 8, 5, 14, tzinfo=UTC)}
     tables = [{"accessionNumber": ["a1", "a2"], "form": ["8-K", "8-K"], "items": ["2.02", "2.02,9.01"]}]
     both_name_the_quarter = {"a1": ("2025-06-30",), "a2": ("2025-06-30",)}  # REAUDIT-004: period evidence per release
-    assert _receipt(quarter, tables, acceptances, both_name_the_quarter)[2] == "periodic filing"
+    both = _receipt(quarter, tables, acceptances, both_name_the_quarter)  # T-B01: the earliest proving release wins, the count is reported
+    assert (both[2], both[3], both[4]) == ("8-K item 2.02", "a1", 2)
     single = [{"accessionNumber": ["a2"], "form": ["8-K"], "items": ["2.02"]}]
     assert _receipt(quarter, single, acceptances, both_name_the_quarter)[3] == "a2"
 
