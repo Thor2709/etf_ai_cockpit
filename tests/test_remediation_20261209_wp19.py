@@ -42,7 +42,9 @@ def test_j11_3_failed_stage_keeps_its_traceback(monkeypatch, tmp_path: Path) -> 
 
 J11_4_ROWS = 2_000_000
 J11_4_SESSIONS = 5_000  # the live table: about 5,100 rows per instrument
-J11_4_PEAK_LIMIT_MIB = 0  # T-J11b: the limit that the PR records (tracemalloc peak of the stage, 2,000,000 rows)
+# T-J11b (X-18): the limit that the PR records, a tracemalloc peak of the stage on 2,000,000 rows. Measured 2026-12-10:
+# 3,724 MiB before the change, 2,431 MiB after it; the limit is the "after" value plus 15 %.
+J11_4_PEAK_LIMIT_MIB = 2800
 
 
 def _live_shaped_prices(ids: list[str]) -> pd.DataFrame:
