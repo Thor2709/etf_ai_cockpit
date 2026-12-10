@@ -446,7 +446,6 @@ def test_a16_21_an_old_store_without_the_column_reads_it_as_not_reported(tmp_pat
     assert periods and all("net_income_common" not in period.values for period in periods)
     assert _evidence(periods, _market(100.0)).metrics["pe"].value == pytest.approx(1000.0 / 60.0, rel=1e-12)  # rule (b)
 
-
 # ----- J-08: temporary equity as a stored balance field -----------------------------------------------------------------
 
 def test_j08_3_sec_parse_stores_temporary_equity_when_reported() -> None:
@@ -662,3 +661,42 @@ def test_c03_8_shrinkage_weight_is_n_over_n_plus_four() -> None:
         assert roe.shrink_weight == pytest.approx(weight, abs=1e-6)
         assert roe.shrunk_value == pytest.approx(weight * 0.20 + (1 - weight) * 0.10, abs=1e-6)
 
+
+# ----- J-07: ordinary-share scope of P/TBV, ROTE and ROE ----------------------------------------------------------------------
+
+def _ordinary(**overrides) -> list[sm.Period]:
+    values = {"net_income_parent": 180.0, "equity_parent": 1000.0, "preferred_equity": 200.0, "preferred_dividends": 20.0, "goodwill": 100.0,
+              "intangibles_ex_goodwill": 50.0, "minority_interest": 0.0}
+    values.update(overrides)
+    return [_period(2024, **values), _period(2025, **values)]
+
+
+def test_j07_1_price_to_tangible_book_is_on_the_ordinary_claim() -> None:
+    ptbv = _metrics(_ordinary(), price=130.0)["ptbv"]  # market cap 1,300
+    assert ptbv.value == pytest.approx(1300.0 / 650.0, rel=1e-12)
+    assert "preferred stock" in ptbv.formula
+    assert "preferred stock" in FORMULA_REGISTRY["ptbv"].denominator
+
+
+def test_j07_2_an_unknown_preferred_claim_makes_price_to_tangible_book_unavailable() -> None:
+    metrics = _metrics(_ordinary(preferred_equity=None), price=130.0)
+    assert metrics["ptbv"].value is None and str(metrics["ptbv"].reason).startswith("missing_preferred_equity")
+    assert metrics["rote"].available
+
+
+def test_j07_3_return_on_tangible_equity_is_available_with_a_non_controlling_interest() -> None:
+    rote = _metrics(_ordinary(minority_interest=50.0), price=130.0)["rote"]
+    assert rote.value == pytest.approx(180.0 / 850.0, rel=1e-9)
+    assert "parent basis, preferred stock included" in FORMULA_REGISTRY["rote"].note
+
+
+def test_j07_4_without_a_non_controlling_interest_rote_and_roe_are_as_before() -> None:
+    metrics = _metrics(_ordinary(), price=130.0)
+    assert metrics["rote"].value == pytest.approx(180.0 / 850.0, rel=1e-9)
+    assert metrics["roe"].value == pytest.approx(0.18, rel=1e-12)
+
+
+def test_j07_5_return_on_equity_uses_the_closing_equity() -> None:
+    periods = [_period(2024, net_income_parent=20.0, equity_parent=100.0, minority_interest=0.0),
+               _period(2025, net_income_parent=20.0, equity_parent=200.0, minority_interest=0.0)]
+    assert _metrics(periods)["roe"].value == pytest.approx(0.10, rel=1e-12)

@@ -1215,17 +1215,23 @@ class _Builder:
     def _tangible_metrics(self, mcap: float | None, mcap_reason: str | None) -> None:
         names = ("equity_parent", "goodwill", "intangibles_ex_goodwill")
         latest = sm.latest_balance(self.known, names)
-        formula = "market cap / (parent equity - goodwill - other intangibles)"
+        formula = "market cap / (parent equity - preferred stock - goodwill - other intangibles)"
         if mcap is None:
             self.metrics["ptbv"] = _missing("ptbv", str(mcap_reason), formula)
         elif latest is None or latest.currency != self.reporting_currency:
             self.metrics["ptbv"] = _missing("ptbv", "needs parent equity, goodwill and other intangibles of the latest balance sheet in the reporting currency", formula)
-        elif (guard := self._balance_guard([latest], "tangible equity", self._tangible(latest), latest)) is not None:
-            self.metrics["ptbv"] = _missing("ptbv", guard, formula)
+        elif (preferred := _preferred(latest)) is None:
+            self.metrics["ptbv"] = _missing(
+                "ptbv", f"missing_preferred_equity: no valid preferred stock value on the {latest.period_end.isoformat()} balance, so ordinary equity is unknown", formula)
         else:
-            base = sm.multiple("ptbv", "P/TBV", mcap, self._tangible(latest), formula=formula, denominator_name="tangible equity")
-            self.metrics["ptbv"] = _from("ptbv", base, basis="latest balance", as_of=latest.period_end.isoformat(), currency=latest.currency, source=latest.source)
-        window = self.window("net_income_parent")
+            tangible = self._tangible(latest)
+            ordinary = None if tangible is None else tangible - preferred
+            if (guard := self._balance_guard([latest], "tangible equity", ordinary, latest)) is not None:
+                self.metrics["ptbv"] = _missing("ptbv", guard, formula)
+            else:
+                base = sm.multiple("ptbv", "P/TBV", mcap, ordinary, formula=formula, denominator_name="tangible equity")
+                self.metrics["ptbv"] = _from("ptbv", base, basis="latest balance", as_of=latest.period_end.isoformat(), currency=latest.currency, source=latest.source)
+        window = self.window("net_income_parent", parent=True)
         close = None if window is None else sm.balance_near(self.known, window.end, names, tolerance_days=45)
         opening = None if window is None else sm.opening_balance(self.known, window.end, names)
         formula = "net income to parent / average tangible equity"
