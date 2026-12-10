@@ -1001,3 +1001,16 @@ def test_g01_7_every_report_that_the_builder_makes_passes_the_verifier() -> None
     assert "contributions_do_not_reconcile" in reports[3].limitations
     for report in reports:
         assert verify_benchmark_relative_report(report) is True
+
+
+# T-F05a
+def _equilibrium_with_delta(delta: float) -> pd.Series:
+    return equilibrium_returns(pd.DataFrame([[4.0]], index=["A"], columns=["A"]), pd.Series([1.0], index=["A"]), risk_aversion=delta)
+
+
+def test_f05_1_non_finite_equilibrium_returns_are_rejected() -> None:
+    with pytest.raises(ValueError, match="equilibrium returns are non-finite"):
+        _equilibrium_with_delta(1e308)
+    assert float(_equilibrium_with_delta(4e307).iloc[0]) == pytest.approx(1.6e308, rel=1e-12)
+    with pytest.raises(ValueError, match="equilibrium returns are non-finite"):
+        _equilibrium_with_delta(5e307)
