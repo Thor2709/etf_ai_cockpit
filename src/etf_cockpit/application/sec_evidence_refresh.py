@@ -4,7 +4,7 @@ For each US stock the refresh reads companyfacts and submissions from SEC EDGAR 
 SEC-receipt earnings features and the Form 4 filings of the last 120 days (from their acceptance
 time) in the bitemporal store. An 8-K with item 2.02 adds only the printed release time to the
 earnings rows. For the target positions, the latest 10-K risk-factor and MD&A sections go to the
-document chunk store (cache-first). A parsed 8-K and a stored Form 4 are never fetched again; a failed
+document chunk store (cache-first). A parsed 8-K (one with period evidence) and a stored Form 4 are never fetched again; a failed
 8-K filed in the last 120 days is retried on the next run and its release time then becomes a new
 earnings-row revision; an older 8-K is never fetched, so its earnings rows keep the release time unavailable. Without
 edgartools no filing document is downloaded. Every provider or target error becomes a reason in the
@@ -178,7 +178,7 @@ def _known_filings(ledger: BitemporalStore, iid: str) -> tuple[set[str], dict[st
     """The stored Form 4 accessions and parsed 8-Ks of one target."""
 
     return ({item.stable_id for item in ledger.observations(INSIDER_DATASET, entity_id=iid)},
-            {item.stable_id: item.value for item in ledger.observations(EIGHT_K_DATASET, entity_id=iid)})
+            {item.stable_id: item.value for item in sorted(ledger.observations(EIGHT_K_DATASET, entity_id=iid), key=lambda o: o.revision)})
 
 
 def _fetch_target(
@@ -206,7 +206,8 @@ def _fetch_target(
         since = (now - timedelta(days=_EIGHT_K_DAYS)).date().isoformat()
         for row in filings:
             accession = row["accession"]
-            if row["form"] != "8-K" or "2.02" not in row["items"].split(",") or accession in known[1] or row["filingDate"] < since:
+            stored = known[1].get(accession)  # a row stored before REAUDIT-004 has no period evidence: parsed again
+            if row["form"] != "8-K" or "2.02" not in row["items"].split(",") or (stored and "period_ends" in stored) or row["filingDate"] < since:
                 continue
             if not (acceptances.get(accession) or {}).get("accepted"):
                 continue
@@ -247,7 +248,7 @@ def _record_target(
         try:
             if isinstance(item, Exception):
                 raise item
-            parsed[accession] = _record_8k(ledger, iid, accession, item, run_id)
+            parsed[accession] = _record_8k(ledger, iid, accession, item, run_id, revision=2 if accession in parsed else 1, revised_at=now)
         except Exception as exc:  # retried on the next run: only a parsed 8-K is stored
             reasons.append(f"8-K {accession}: {_why(exc)}")
     eight_ks = [_eight_k(value) for value in parsed.values()]
@@ -269,15 +270,19 @@ def _record_target(
     return reasons
 
 
-def _record_8k(ledger: BitemporalStore, instrument_id: str, accession: str, filing: EightKFiling, run_id: str) -> dict[str, Any]:
-    """Store one parsed 8-K under its submissions accession (tables are not kept), available from its SEC receipt."""
+def _record_8k(ledger: BitemporalStore, instrument_id: str, accession: str, filing: EightKFiling, run_id: str,
+               revision: int = 1, revised_at: datetime | None = None) -> dict[str, Any]:
+    """Store one parsed 8-K under its submissions accession (tables are not kept), available from its SEC receipt.
+
+    Revision 2 is the second parse of a row stored without period evidence; the filing itself stays available from its receipt.
+    """
 
     value = json.loads(json.dumps(dataclasses.asdict(dataclasses.replace(filing, tables=())), default=lambda item: item.isoformat()))
     ledger.record_observation(
         dataset_id=EIGHT_K_DATASET, entity_id=instrument_id, stable_id=accession, value=value,
-        source_id="sec_8k", source_checksum=filing.source_sha256, revision=1, valid_from=filing.sec_receipt_time,
+        source_id="sec_8k", source_checksum=filing.source_sha256, revision=revision, valid_from=filing.sec_receipt_time,
         published_at=filing.sec_receipt_time, observed_at=filing.sec_receipt_time, available_at=filing.sec_receipt_time,
-        run_id=run_id, availability_confidence="exact",
+        run_id=run_id, availability_confidence="exact", revised_at=revised_at if revision > 1 else None,
     )
     return value
 

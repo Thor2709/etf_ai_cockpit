@@ -71,25 +71,28 @@ def _quarters(companyfacts: dict, acceptances: dict) -> list[dict]:
     return [quarters[end] for end in sorted(quarters)]
 
 
-def _receipt(quarter: dict, tables: list[dict], acceptances: dict, period_ends: Mapping[str, Sequence[str]]) -> tuple[datetime, datetime, str, str | None]:
-    """(sec_receipt_time, availability gate, source, 8-K accession) of the first filing that carries the quarter.
+def _receipt(quarter: dict, tables: list[dict], acceptances: dict, period_ends: Mapping[str, Sequence[str]]) -> tuple[datetime, datetime, str, str | None, int]:
+    """(sec_receipt_time, availability gate, source, 8-K accession, proving releases) of the first filing that carries the quarter.
 
-    An Item 2.02 8-K counts only when its parsed release names the quarter's end date (``period_ends`` by
-    accession): timing alone does not prove which fiscal period a release reports.
+    An Item 2.02 8-K proves the quarter only when the quarter's end is the latest period end its parsed release
+    names (``period_ends`` by accession): a release of the next quarter names this one as a comparison period.
+    Among proving releases the earliest acceptance wins; their number is reported.
     """
     candidates = {}
     for table in tables:
         for accn, form, items in zip(table.get("accessionNumber", []), table.get("form", []), table.get("items", [])):
             entry = acceptances.get(accn)
+            named = period_ends.get(accn, ())
             if (form == "8-K" and "2.02" in str(items).split(",") and entry and entry["accepted"]
-                    and quarter["end"] < entry["filed"] <= quarter["filed"] and quarter["end"] in period_ends.get(accn, ())):
+                    and quarter["end"] < entry["filed"] <= quarter["filed"] and named and max(named) == quarter["end"]):
                 candidates[accn] = (datetime.fromisoformat(entry["accepted"]), accn, entry["filed"])
-    if len(candidates) == 1:  # several releases naming the quarter (e.g. an amendment) do not prove which carried it first
-        accepted, accn, filed = next(iter(candidates.values()))
-        return accepted, datetime.fromisoformat(fact_known_at({"filed": filed, "accn": accn}, acceptances)), "8-K item 2.02", accn
+    if candidates:
+        accepted, accn, filed = min(candidates.values())  # earliest acceptance, then accession
+        gate = datetime.fromisoformat(fact_known_at({"filed": filed, "accn": accn}, acceptances))
+        return accepted, gate, "8-K item 2.02", accn, len(candidates)
     entry = acceptances.get(quarter["accn"])
     accepted = datetime.fromisoformat(entry["accepted"]) if entry and entry["accepted"] else quarter["known"]
-    return accepted, quarter["known"], "periodic filing", None
+    return accepted, quarter["known"], "periodic filing", None, 0
 
 
 def _sue(quarters: list[dict], index: int, receipt: datetime) -> dict:
@@ -164,7 +167,7 @@ def compute_earnings_events(
     periods = {k.accession: k.period_ends for k in eight_ks if k.is_earnings_release}
     events = []
     for index, quarter in enumerate(quarters):
-        receipt, gate, source, accn = _receipt(quarter, tables, acceptances, periods)
+        receipt, gate, source, accn, candidates = _receipt(quarter, tables, acceptances, periods)
         sue = _sue(quarters, index, receipt)
         exact = source == "8-K item 2.02" or bool((acceptances.get(quarter["accn"]) or {}).get("accepted"))
         announced = next((k.public_announcement_time for k in eight_ks
@@ -174,6 +177,7 @@ def compute_earnings_events(
         events.append({
             "quarter_end": quarter["end"], "sec_receipt_time": receipt.isoformat(), "receipt_source": source,
             "exact_acceptance": exact, "public_announcement_time": announced,
+            "receipt_candidates": candidates, "receipt_ambiguity": "multiple_item_2_02_releases" if candidates > 1 else None,
             "features": {"sue_revenue": sue, "filing_reaction_3s": _reaction(instrument_id, receipt, exact, prices, benchmark_prices)},
         })
     return {"status": "available" if events else "unavailable", "reason": None if events else "no_quarterly_revenue", "events": events}
