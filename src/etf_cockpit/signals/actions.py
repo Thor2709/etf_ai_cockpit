@@ -39,8 +39,11 @@ def _number(value: object, low: float = -math.inf, high: float = math.inf) -> fl
 
 
 def _scalars(confidence: object, current_weight: object, drift: object, hard_band: object, trend_200: object) -> tuple[float, ...] | None:
-    values = (_number(confidence, 0.0, 1.0), _number(current_weight), _number(drift), _number(hard_band, 0.0), _number(trend_200))
-    return None if any(value is None for value in values) else values
+    # Long-only, no leverage: the weight is in [0, 1] and so is the implied target weight (weight - drift).
+    values = (_number(confidence, 0.0, 1.0), _number(current_weight, 0.0, 1.0), _number(drift, -1.0, 1.0), _number(hard_band, 0.0), _number(trend_200))
+    if any(value is None for value in values) or not -1e-9 <= values[1] - values[2] <= 1.0 + 1e-9:
+        return None
+    return values
 
 
 def preliminary_action(
