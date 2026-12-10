@@ -178,7 +178,9 @@ def test_comparison_reports_references_costs_and_weight_stability() -> None:
     assert table.loc["core_sleeve", "max_weight"] == pytest.approx(0.8)
     available = table[table["status"] == "success"]
     assert (available["cost_bps"] == 25.0).all()
-    assert np.allclose(available["validation_return_net_ann"], available["validation_return_ann"] - available["turnover"] * 25.0 / 10_000.0)
+    # T-D17 (CONSOL-038): the cost is charged once, at the trade, on the buy-and-hold log return per year.
+    cost_per_year = 252.0 / available["validation_observations"].astype(float) * np.log(1.0 - available["turnover"].astype(float) * 25.0 / 10_000.0)
+    assert np.allclose(available["validation_return_net_ann"].astype(float), available["validation_return_ann"].astype(float) + cost_per_year)
     stable = table.loc["minimum_variance"]
     assert stable["weight_stability_status"] == "available" and 0.0 <= stable["weight_stability_mean_shift"] <= 1.0
     missing = PortfolioOptimiser(data).compare(("equal_weight",), core_id="VWCE").set_index("method")
