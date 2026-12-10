@@ -189,6 +189,17 @@ def select_facts(companyfacts: dict, as_of: str, *, specs: dict, submissions: di
             if len(candidates) != 1:
                 raise ValueError("ambiguous 9M leg for Q4")
             nine = candidates[0]
+            # The 9M leg belongs to the reporting cycle of the annual report: the latest version filed with or before it.
+            versions = [row for row in grouped[(nine["tag"], nine["end"], "Q3", nine["start"])]
+                        if (row["filed"], row["known_at"]) <= (annual["filed"], annual["known_at"])]
+            if not versions:
+                continue
+            latest = max((row["filed"], row["known_at"]) for row in versions)
+            winners = [row for row in versions if (row["filed"], row["known_at"]) == latest]
+            if len({(row["val"], row["unit"], row["start"]) for row in winners}) != 1:
+                reject("conflicting_values_same_filing", f"conflicting values/units/durations: {nine['tag']}/{nine['end']}/Q3")
+                continue
+            nine = min(winners, key=lambda row: row["accn"])
             days = (date.fromisoformat(annual["end"]) - date.fromisoformat(nine["end"])).days
             if nine["unit"] != annual["unit"] or not 70 <= days <= 110:
                 raise ValueError("Q4 unit/duration mismatch")

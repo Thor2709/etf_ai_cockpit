@@ -261,3 +261,204 @@ def test_b03_quarters_do_not_depend_on_the_row_order() -> None:
         shuffled = rows[:]
         rng.shuffle(shuffled)
         assert _quarters_of(shuffled) == expected
+
+
+# ----- T-B02: corrected and withdrawn earnings features are appended at their knowledge time ---------------
+
+_RECEIPT = "2025-07-24T20:05:00+00:00"
+_ANNOUNCED = "2025-07-24T19:55:00+00:00"
+_REVISED = datetime(2026, 12, 10, 8, tzinfo=UTC)
+
+
+def _feature_name() -> str:
+    from etf_cockpit.data.earnings_surprise import FEATURES
+
+    return FEATURES[0]
+
+
+def _event(value, *, exact=True, announced=_ANNOUNCED):
+    result = ({"status": "unavailable", "reason": "seasonal_pair_missing"} if value is None
+              else {"status": "available", "value": value, "available_at": "2025-07-25T00:00:00+00:00", "inputs": {"n": 6}})
+    return {"quarter_end": "2025-06-30", "sec_receipt_time": _RECEIPT, "exact_acceptance": exact,
+            "public_announcement_time": announced, "features": {_feature_name(): result}}
+
+
+def _record(store, value, *, revised_at=_REVISED, run_id="r", **kw):
+    from etf_cockpit.data.earnings_surprise import record_earnings_events
+
+    record_earnings_events(store, "ZZA", [_event(value, **kw)], run_id=run_id, revised_at=revised_at)
+
+
+def _stored(store):
+    from etf_cockpit.data.earnings_surprise import DATASET_ID
+
+    return sorted(store.observations(DATASET_ID, entity_id="ZZA"), key=lambda o: o.revision)
+
+
+def _frame(store, tmp_path):
+    from etf_cockpit.data.earnings_surprise import earnings_information_features
+    from etf_cockpit.features.feature_store import LocalFeatureStore
+
+    return earnings_information_features(store, LocalFeatureStore(tmp_path), "ZZA")
+
+
+def _known_at(frame, stamp):
+    """The feature value of the latest frame row available at ``stamp``."""
+    rows = frame[frame["available_at"].map(datetime.fromisoformat) <= datetime.fromisoformat(stamp)]
+    return rows[_feature_name()].iloc[-1] if len(rows) else None
+
+
+def test_b02_1_a_changed_value_is_appended_as_a_revision_at_the_revision_time(tmp_path: Path) -> None:
+    from etf_cockpit.data.bitemporal import BitemporalStore
+
+    with BitemporalStore(tmp_path / "ledger") as store:
+        _record(store, 1.8, revised_at=None)
+        _record(store, 0.7)
+        rows = _stored(store)
+        frame = _frame(store, tmp_path)
+    assert [r.revision for r in rows] == [1, 2] and rows[1].value["value"] == 0.7
+    assert datetime.fromisoformat(rows[1].available_at) == _REVISED
+    assert _known_at(frame, "2026-12-09T00:00:00+00:00") == 1.8 and _known_at(frame, "2026-12-11T00:00:00+00:00") == 0.7
+
+
+def test_b02_2_a_changed_value_without_a_revision_time_appends_nothing(tmp_path: Path) -> None:
+    from etf_cockpit.data.bitemporal import BitemporalStore
+
+    with BitemporalStore(tmp_path / "ledger") as store:
+        _record(store, 1.8, revised_at=None)
+        _record(store, 0.7, revised_at=None)
+        assert [r.revision for r in _stored(store)] == [1]
+
+
+def test_b02_3_a_feature_that_is_no_longer_available_is_withdrawn_at_the_revision_time(tmp_path: Path) -> None:
+    from etf_cockpit.data.bitemporal import BitemporalStore
+
+    with BitemporalStore(tmp_path / "ledger") as store:
+        _record(store, 1.8, revised_at=None)
+        _record(store, None)
+        _record(store, None, run_id="again")  # idempotent: the withdrawn row is not withdrawn twice
+        rows = _stored(store)
+        frame = _frame(store, tmp_path)
+    assert [(r.revision, r.status) for r in rows] == [(1, "active"), (2, "retracted")]
+    assert datetime.fromisoformat(rows[1].available_at) == _REVISED
+    assert _known_at(frame, "2026-12-09T00:00:00+00:00") == 1.8
+    assert pd.isna(_known_at(frame, "2026-12-11T00:00:00+00:00"))
+
+
+def test_b02_4_an_identical_recomputation_appends_nothing(tmp_path: Path) -> None:
+    from etf_cockpit.data.bitemporal import BitemporalStore
+
+    with BitemporalStore(tmp_path / "ledger") as store:
+        _record(store, 1.8, revised_at=None)
+        _record(store, 1.8)
+        _record(store, 1.8, run_id="second")
+        assert [r.revision for r in _stored(store)] == [1]
+
+
+def test_b02_5_an_equal_value_with_better_availability_evidence_is_a_revision(tmp_path: Path) -> None:
+    from etf_cockpit.data.bitemporal import BitemporalStore
+
+    with BitemporalStore(tmp_path / "ledger") as store:
+        _record(store, 1.8, exact=False, revised_at=None)
+        _record(store, 1.8, exact=True)
+        rows = _stored(store)
+    assert [(r.revision, r.availability_confidence) for r in rows] == [(1, "inferred"), (2, "exact")]
+
+
+def test_b02_6_a_withdrawn_feature_that_returns_is_a_new_revision_not_before_the_revision_time(tmp_path: Path) -> None:
+    from etf_cockpit.data.bitemporal import BitemporalStore
+
+    later = datetime(2026, 12, 17, 8, tzinfo=UTC)
+    with BitemporalStore(tmp_path / "ledger") as store:
+        _record(store, 1.8, revised_at=None)
+        _record(store, None)
+        _record(store, 1.8, revised_at=later, run_id="back")
+        rows = _stored(store)
+        frame = _frame(store, tmp_path)
+    assert [(r.revision, r.status) for r in rows] == [(1, "active"), (2, "retracted"), (3, "active")]
+    assert datetime.fromisoformat(rows[2].available_at) >= later
+    assert pd.isna(_known_at(frame, "2026-12-11T00:00:00+00:00")) and _known_at(frame, "2026-12-18T00:00:00+00:00") == 1.8
+
+
+def test_b05_3_the_feature_frame_carries_the_availability_confidence(tmp_path: Path) -> None:
+    from etf_cockpit.data.bitemporal import BitemporalStore
+
+    with BitemporalStore(tmp_path / "inferred") as store:
+        _record(store, 1.8, exact=False, revised_at=None)
+        frame = _frame(store, tmp_path)
+    assert list(frame["availability_confidence"]) == ["inferred"]
+    with BitemporalStore(tmp_path / "exact") as store:
+        _record(store, 1.8, revised_at=None)
+        assert list(_frame(store, tmp_path)["availability_confidence"]) == ["exact"]
+
+
+# ----- T-C07: revenue surprise with seasonal drift ---------------------------------------------------------
+
+def _seasonal_quarters(differences, *, late=()):
+    """Quarters whose year-over-year differences are ``differences`` for positions 4 onwards."""
+    from datetime import date, timedelta
+
+    ends = [date(2020 + (3 + 3 * p) // 12, (3 + 3 * p) % 12 + 1, 1) - timedelta(days=1) for p in range(4 + len(differences))]
+    values = [1000.0] * 4
+    for difference in differences:
+        values.append(values[-4] + difference)
+    return [{"end": end.isoformat(), "val": value, "known": datetime(2030, 1, 1, tzinfo=UTC) if p in late else datetime(2024, 1, 1, tzinfo=UTC)}
+            for p, (end, value) in enumerate(zip(ends, values))]
+
+
+_HISTORY = (98, 99, 100, 100, 101, 102)
+
+
+def _drift_sue(history, current, **kw):
+    from etf_cockpit.data.earnings_surprise import _sue
+
+    quarters = _seasonal_quarters([*history, current], **kw)
+    return _sue(quarters, len(quarters) - 1, datetime(2025, 1, 1, tzinfo=UTC))
+
+
+def test_c07_1_expected_seasonal_growth_is_not_a_surprise() -> None:
+    assert _drift_sue(_HISTORY, 100)["value"] == pytest.approx(0.0, abs=1e-12)
+    assert _drift_sue(_HISTORY, 103)["value"] == pytest.approx(3 / 2 ** 0.5, rel=1e-12)
+
+
+def test_c07_2_the_unavailable_reasons_are_unchanged() -> None:
+    assert _drift_sue((100,) * 6, 103)["reason"] == "zero_seasonal_dispersion"
+    assert _drift_sue(_HISTORY[:5], 103)["reason"] == "fewer_than_6_seasonal_differences"
+
+
+def test_c07_4_a_history_quarter_known_at_or_after_the_receipt_is_not_in_the_history() -> None:
+    history = (*_HISTORY, 5)  # the quarter of the last difference (position 10) is known after the receipt
+    result = _drift_sue(history, 103, late={10})
+    assert result["status"] == "available" and result["inputs"]["n_differences"] == 6
+    assert result["value"] == pytest.approx(3 / 2 ** 0.5, rel=1e-12)
+
+
+def test_c07_3_the_refresh_records_the_v2_feature_and_the_reader_ignores_the_old_one(tmp_path: Path) -> None:
+    from etf_cockpit.application import sec_evidence_refresh as ser
+    from etf_cockpit.data.bitemporal import BitemporalStore
+    from etf_cockpit.data.earnings_surprise import DATASET_ID, FEATURES
+    from tests.test_sec_evidence_refresh import NOW, _REVENUE, _sec_documents, _setup
+
+    assert FEATURES == ("sue_revenue_v2", "filing_reaction_3s")
+    receipt = "2026-08-05T14:00:00+00:00"
+    with BitemporalStore(tmp_path) as ledger:  # a row of the old definition, as stored before this task
+        ledger.record_observation(
+            dataset_id=DATASET_ID, entity_id="ZZA", stable_id="2026-06-30:sue_revenue", source_id="sec_receipt",
+            source_checksum="ab" * 32, revision=1, valid_from=receipt, published_at=receipt, observed_at=receipt,
+            available_at=receipt, run_id="old", availability_confidence="exact",
+            value={"feature": "sue_revenue", "value": 999.0, "event_key": "2026-06-30", "event_definition": "sec_receipt",
+                   "sec_receipt_time": receipt, "public_announcement_time": "unavailable", "pit_grade": "observed", "inputs": {}})
+    config, _fake, provider = _setup(tmp_path, _sec_documents())
+    ser.refresh_sec_evidence(config, root=tmp_path, provider=provider, now=NOW)
+    with BitemporalStore(tmp_path) as ledger:
+        features = {(o.value["event_key"], o.value["feature"]) for o in ledger.observations(DATASET_ID, entity_id="ZZA")}
+    assert ("2026-06-30", "sue_revenue") in features and ("2026-06-30", "sue_revenue_v2") in features
+
+    def drift(i):
+        import statistics
+
+        history = [_REVENUE[j] - _REVENUE[j - 4] for j in range(max(4, i - 8), i)]
+        return (_REVENUE[i] - _REVENUE[i - 4] - statistics.fmean(history)) / statistics.stdev(history)
+
+    value, _detail, reason = ser.sue_revenue_feature(tmp_path, "ZZA", NOW)
+    assert reason is None and value == pytest.approx(drift(13)) and value != 999.0

@@ -42,9 +42,31 @@ def _days(start: str, end: str) -> int:
     return (date.fromisoformat(end) - date.fromisoformat(start)).days + 1
 
 
-def _quarters(companyfacts: dict, acceptances: dict) -> list[dict]:
-    """Earliest-filed discrete quarters (Q4 = FY - 9M), oldest first; filing order is filed date, acceptance time, accession, tag rank."""
-    earliest: dict[tuple[str, str], dict] = {}
+_UNKNOWN_LAST = datetime.max.replace(tzinfo=timezone.utc)
+
+
+def _order(row: dict) -> tuple:
+    """Filing order: filed date, acceptance time (unknown last), accession, tag rank."""
+    return (row["filed"], row["accepted"] or _UNKNOWN_LAST, row["accn"], row["rank"])
+
+
+def _first_version(rows: list[dict]) -> dict | None:
+    """The originally reported version of one period; None when filings of the first day cannot be ordered."""
+    day = min(row["filed"] for row in rows)
+    same_day = [row for row in rows if row["filed"] == day]
+    if len({row["val"] for row in same_day}) > 1 and any(row["accepted"] is None for row in same_day):
+        return None
+    return min([row for row in same_day if row["accepted"] is not None] or same_day, key=_order)
+
+
+def _quarters(companyfacts: dict, acceptances: dict) -> tuple[list[dict], list[str]]:
+    """Originally reported discrete quarters (Q4 = FY - 9M of one reporting cycle), oldest first, and the ambiguous quarter ends.
+
+    A period is its (start, end). Two discrete quarters with one end: the one that continues the fiscal calendar
+    (a stored period ends on the day before its start); otherwise the quarter is omitted as ambiguous. A filing
+    without acceptance time proves no precedence on its day.
+    """
+    versions: dict[tuple[str, str], list[dict]] = {}
     gaap = companyfacts.get("facts", {}).get("us-gaap", {})
     for rank, tag in enumerate(_REVENUE_TAGS):
         for row in gaap.get(tag, {}).get("units", {}).get("USD", []):
@@ -53,22 +75,45 @@ def _quarters(companyfacts: dict, acceptances: dict) -> list[dict]:
                     or not row.get("filed") or isinstance(value, bool) or not isinstance(value, (int, float))
                     or not math.isfinite(value)):
                 continue
-            known = datetime.fromisoformat(fact_known_at(row, acceptances))
-            key = (row["start"], row["end"])
             stamp = (acceptances.get(row["accn"]) or {}).get("accepted")
-            order = (row["filed"], datetime.fromisoformat(stamp) if stamp else datetime.min.replace(tzinfo=timezone.utc), row["accn"], rank)
-            if key not in earliest or order < earliest[key]["order"]:
-                earliest[key] = {"val": value, "known": known, "accn": row["accn"], "filed": row["filed"], "order": order}
-    quarters = {end: {"end": end, **row} for (start, end), row in earliest.items() if 70 <= _days(start, end) <= 110}
-    for (start, end), annual in earliest.items():
-        if end in quarters or not 330 <= _days(start, end) <= 380:
+            versions.setdefault((row["start"], row["end"]), []).append({
+                "val": value, "known": datetime.fromisoformat(fact_known_at(row, acceptances)), "accn": row["accn"],
+                "filed": row["filed"], "accepted": datetime.fromisoformat(stamp) if stamp else None, "rank": rank})
+    earliest, ambiguous = {}, set()
+    for key, rows in versions.items():
+        first = _first_version(rows)
+        if first is None:
+            ambiguous.add(key[1])
+        else:
+            earliest[key] = first
+    ends = {end for _start, end in versions}
+    by_end: dict[str, list[tuple[str, dict]]] = {}
+    for (start, end), row in earliest.items():
+        if 70 <= _days(start, end) <= 110:
+            by_end.setdefault(end, []).append((start, row))
+    quarters: dict[str, dict] = {}
+    for end, options in by_end.items():
+        if len(options) > 1:
+            options = [(s, row) for s, row in options if (date.fromisoformat(s) - timedelta(days=1)).isoformat() in ends]
+        if len(options) != 1 or end in ambiguous:
+            ambiguous.add(end)
             continue
-        nine = [row for (s, e), row in earliest.items()
-                if s == start and e < end and 240 <= _days(s, e) <= 290 and 70 <= (date.fromisoformat(end) - date.fromisoformat(e)).days <= 110]
-        if len(nine) == 1:
-            quarters[end] = {"end": end, "val": annual["val"] - nine[0]["val"], "known": max(annual["known"], nine[0]["known"]),
-                             "accn": annual["accn"], "filed": max(annual["filed"], nine[0]["filed"])}
-    return [quarters[end] for end in sorted(quarters)]
+        row = options[0][1]
+        quarters[end] = {"end": end, "val": row["val"], "known": row["known"], "accn": row["accn"], "filed": row["filed"]}
+    for (start, end), annual in earliest.items():
+        if end in quarters or end in ambiguous or not 330 <= _days(start, end) <= 380:
+            continue
+        nine_keys = [(s, e) for (s, e) in versions if s == start and e < end and 240 <= _days(s, e) <= 290
+                     and 70 <= (date.fromisoformat(end) - date.fromisoformat(e)).days <= 110]
+        if len(nine_keys) != 1:
+            continue
+        comparable = [row for row in versions[nine_keys[0]] if _order(row)[:3] <= _order(annual)[:3]]  # the cycle of the annual report
+        if not comparable:
+            continue
+        nine = max(comparable, key=_order)
+        quarters[end] = {"end": end, "val": annual["val"] - nine["val"], "known": max(annual["known"], nine["known"]),
+                         "accn": annual["accn"], "filed": max(annual["filed"], nine["filed"])}
+    return [quarters[end] for end in sorted(quarters)], sorted(ambiguous)
 
 
 def _receipt(quarter: dict, tables: list[dict], acceptances: dict, period_ends: Mapping[str, Sequence[str]]) -> tuple[datetime, datetime, str, str | None, int]:
@@ -163,7 +208,7 @@ def compute_earnings_events(
         return {"status": "unavailable", "reason": "non_us_issuer", "events": []}
     acceptances = acceptance_index(submissions, list(historical_pages))
     tables = [submissions.get("filings", {}).get("recent", {}), *historical_pages]
-    quarters = _quarters(companyfacts, acceptances)
+    quarters, ambiguous = _quarters(companyfacts, acceptances)
     periods = {k.accession: k.period_ends for k in eight_ks if k.is_earnings_release}
     events = []
     for index, quarter in enumerate(quarters):
@@ -180,7 +225,8 @@ def compute_earnings_events(
             "receipt_candidates": candidates, "receipt_ambiguity": "multiple_item_2_02_releases" if candidates > 1 else None,
             "features": {"sue_revenue": sue, "filing_reaction_3s": _reaction(instrument_id, receipt, exact, prices, benchmark_prices)},
         })
-    return {"status": "available" if events else "unavailable", "reason": None if events else "no_quarterly_revenue", "events": events}
+    return {"status": "available" if events else "unavailable", "reason": None if events else "no_quarterly_revenue",
+            "events": events, "ambiguous_quarters": ambiguous}
 
 
 def record_earnings_events(
