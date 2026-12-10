@@ -503,9 +503,13 @@ def test_d13_2_a_one_asset_portfolio_keeps_its_regime_and_forecast_values() -> N
     from etf_cockpit.models.volatility_models import gjr_garch_variance_forecast
 
     forecast = gjr_garch_variance_forecast(series, robust_risk.VOLATILITY_FORECAST_HORIZON)
-    expected = float(np.sqrt(forecast.variance * 252.0 / robust_risk.VOLATILITY_FORECAST_HORIZON))
+    finite = bool(np.isfinite(forecast.variance))
+    expected = float(np.sqrt(forecast.variance * 252.0 / robust_risk.VOLATILITY_FORECAST_HORIZON)) if finite else None
     result = robust_risk._volatility_forecast(returns, weights, {})
-    assert result["annualised_volatility"] == pytest.approx(expected, rel=1e-12)
+    assert result["status"] == forecast.status
+    assert (result["annualised_volatility"] is None) == (expected is None)
+    if expected is not None:
+        assert result["annualised_volatility"] == pytest.approx(expected, rel=1e-12)
 
 
 def _return_frame(values) -> pd.DataFrame:
