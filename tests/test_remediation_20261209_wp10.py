@@ -450,7 +450,7 @@ def test_L07_7_sensitivity_names_the_shocked_asset() -> None:
 def test_L07_3_an_unknown_holding_weight_fails_closed() -> None:
     # Batch review B4 (2026-12-11): a NaN holding was read as a zero holding.
     optimiser = _plain(_square_wave_returns([1.0, 2.0]).set_axis(["A", "B"], axis=1))
-    for current in ({"A": math.nan, "B": 0.5}, {"A": 0.5, "C": math.nan}):
+    for current in ({"A": math.nan, "B": 0.5}, {"A": 0.5, "C": math.nan}, {"A": None, "B": 0.5}):
         solution = optimiser.solve("minimum_variance", current_weights=current)
         assert solution.status == "unavailable"
         assert solution.diagnostics["reason_code"] == "current_weights_unknown"
