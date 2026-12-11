@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 import threading
 import time
+from collections.abc import Collection
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
@@ -295,10 +296,12 @@ class YFinanceProvider(DataProvider, PriceProvider):
             return ProviderResult(self.name, "fx", "error", message, data, metadata)
         return ProviderResult(self.name, "fx", "ok", message, data, metadata)
 
-    def fetch_etf_metadata(self, isins: list[str], *, profiles: dict[str, dict[str, object]] | None = None) -> ProviderResult:
+    def fetch_etf_metadata(self, isins: list[str], *, profiles: dict[str, dict[str, object]] | None = None,
+                           ask: Collection[str] = ()) -> ProviderResult:
         """One row per symbol from the batched v7 quote (lever W2); a symbol without a quote record (failed batch or no
         record) reads quoteSummary as before. Fund family and category are not in the quote: they come from ``profiles``
-        (the stored values, per etf_id) or else from one quoteSummary request."""
+        (the stored values, per etf_id) or else from one quoteSummary request, also for the etf_ids in ``ask``. A failed
+        or empty quoteSummary is no answer: the stored values stay, else family and category stay missing."""
         symbol_map = self._symbol_map(isins)
         if not symbol_map:
             return ProviderResult(self.name, "etf_metadata", "unavailable", "No Yahoo Finance symbols were configured.")
@@ -310,7 +313,7 @@ class YFinanceProvider(DataProvider, PriceProvider):
         requests: dict[str, str] = {}  # the symbols that still send a quoteSummary request, under the shared limiter
         for etf_id, yahoo_symbol in symbol_map.items():
             quote = quotes.get(yahoo_symbol)
-            if quote is None or (str(quote.get("quoteType")).upper() in _FUND_TYPES and etf_id not in profiles):
+            if quote is None or (str(quote.get("quoteType")).upper() in _FUND_TYPES and (etf_id not in profiles or etf_id in ask)):
                 requests[etf_id] = yahoo_symbol
                 continue
             try:
@@ -322,7 +325,7 @@ class YFinanceProvider(DataProvider, PriceProvider):
             quote = quotes.get(yahoo_symbol)
             if quote is None:
                 return self._metadata_row(etf_id, yahoo_symbol)
-            return self._quote_metadata_row(etf_id, yahoo_symbol, quote, None)
+            return self._quote_metadata_row(etf_id, yahoo_symbol, quote, None, profiles.get(etf_id))
 
         results.update((etf_id, result) for (etf_id, _symbol), result in self._per_symbol(requests, read))
         rows: list[dict[str, object]] = []
@@ -548,19 +551,24 @@ class YFinanceProvider(DataProvider, PriceProvider):
             "source": self.name,
         }
 
-    def _quote_metadata_row(self, etf_id: str, yahoo_symbol: str, quote: dict, profile: dict[str, object] | None) -> dict[str, object]:
+    def _quote_metadata_row(self, etf_id: str, yahoo_symbol: str, quote: dict, profile: dict[str, object] | None,
+                            stored: dict[str, object] | None = None) -> dict[str, object]:
         """``_metadata_row`` from a v7 quote record. The quote gives fee and yield in percent (``netExpenseRatio`` 0.51,
         ``dividendYield`` 3.85; quoteSummary 0.0051, 0.0385), fund size as ``netAssets`` (quoteSummary ``totalAssets``).
-        ``profile``: stored family and category; None reads them with one quoteSummary request. A row with a negative or
-        non-finite size is rejected (this instrument only); a field the quote lacks stays missing."""
+        ``profile``: stored family and category; None reads them with one quoteSummary request, and without an answer
+        keeps ``stored`` (the stored profile, if any), else leaves family and category missing (None). A row with a
+        negative or non-finite size is rejected (this instrument only); a field the quote lacks stays missing."""
         info = {key: value.replace("\xa0", " ") if isinstance(value, str) else value for key, value in quote.items() if value is not None}
         fund = str(info.get("quoteType")).upper() in _FUND_TYPES
+        unanswered = False
         if profile is None:
             summary = _quote_summary(self._ticker(yahoo_symbol), yahoo_symbol)
             fund_overview = _safe_dict(summary.get("fundProfile"))
             details = {**_safe_dict(summary.get("summaryDetail")), **_safe_dict(summary.get("defaultKeyStatistics"))}
             profile = {"provider": details.get("fundFamily") or fund_overview.get("family"),
                        "category": details.get("category") or fund_overview.get("categoryName")}
+            if not summary:
+                profile, unanswered = stored or {}, not stored
         total_assets = _safe_float(info.get("netAssets"))
         if info.get("netAssets") is not None and (total_assets is None or not 0 <= total_assets < float("inf")):
             raise ValueError(f"quote netAssets not usable: {info.get('netAssets')!r}")
@@ -577,12 +585,12 @@ class YFinanceProvider(DataProvider, PriceProvider):
             "currency": info.get("currency") or configured.get("currency") or self.default_currency,
             "ter": ter / 100 if ter is not None else configured.get("configured_ter"),
             "ter_source": "provider_own_column" if ter is not None else "configured" if configured.get("configured_ter") is not None else "unavailable",
-            "provider": profile.get("provider") or "Yahoo Finance",
+            "provider": None if unanswered else profile.get("provider") or "Yahoo Finance",
             "factsheet_url": "",
             "quote_type": info.get("quoteType") or "",
             "total_assets": total_assets,
             "yield": dividend_yield / 100 if dividend_yield is not None else None,
-            "category": profile.get("category") or "",
+            "category": None if unanswered else profile.get("category") or "",
             "source": self.name,
         }
 

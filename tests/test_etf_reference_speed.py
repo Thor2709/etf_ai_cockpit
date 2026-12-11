@@ -129,7 +129,7 @@ def _quote_record(symbol: str, kind: str = "ETF", **fields: object) -> dict[str,
     return {**record, **fields}
 
 
-def _install_quotes(monkeypatch, records: dict[str, dict], *, failing_batch: int | None = None) -> list[tuple[str, str]]:
+def _install_quotes(monkeypatch, records: dict[str, dict], *, failing_batch: int | None = None, factory=_Ticker) -> list[tuple[str, str]]:
     log = _install(monkeypatch)
 
     class BatchData:
@@ -142,7 +142,7 @@ def _install_quotes(monkeypatch, records: dict[str, dict], *, failing_batch: int
                 raise OSError("offline")
             return {"quoteResponse": {"result": [records[s] for s in params["symbols"].split(",") if s in records], "error": None}}
 
-    monkeypatch.setitem(sys.modules, "yfinance", SimpleNamespace(Ticker=_Ticker, data=SimpleNamespace(YfData=BatchData)))
+    monkeypatch.setitem(sys.modules, "yfinance", SimpleNamespace(Ticker=factory, data=SimpleNamespace(YfData=BatchData)))
     return log
 
 
@@ -196,3 +196,22 @@ def test_a_bad_quote_row_is_rejected_alone_and_the_rest_commits(monkeypatch) -> 
     assert "E3/E3.DE" in result.message
     validation = validate_reference_dataset(result.data, "etf_metadata", known_etfs=list(SYMBOLS))
     assert validation.ok and len(validation.frame) == len(SYMBOLS) - 1
+
+
+def test_a_failed_quote_summary_is_no_answer_family_and_category_stay_missing_and_the_stored_values_stay(monkeypatch) -> None:
+    summary_request = ("quoteSummary", "quoteType,summaryDetail,defaultKeyStatistics,price,fundProfile")
+    log = _install_quotes(monkeypatch, {"E0.DE": _quote_record("E0.DE")}, factory=lambda symbol: _Ticker(symbol, payload={}))  # quoteSummary fails
+    provider = YFinanceProvider(ProviderSection(symbols_map={"E0": "E0.DE"}))
+
+    row = provider.fetch_etf_metadata([]).data.iloc[0]  # nothing stored: the family and category stay missing, the quote fields are kept
+
+    assert log.count(summary_request) == 1 and pd.isna(row["provider"]) and pd.isna(row["category"])
+    assert (row["name"], row["total_assets"]) == ("Fund E0.DE", 2_425_146_880.0) and row["ter"] == pytest.approx(0.0051)
+
+    stored = {"E0": {"provider": "Stored Issuer", "category": "Stored"}}
+    row = provider.fetch_etf_metadata([], profiles=stored, ask={"E0"}).data.iloc[0]  # the rotation week: asked, no answer, the stored values stay
+
+    assert log.count(summary_request) == 2 and (row["provider"], row["category"]) == ("Stored Issuer", "Stored")
+    row = provider.fetch_etf_metadata([], profiles=stored).data.iloc[0]  # outside it: not asked at all
+
+    assert log.count(summary_request) == 2 and (row["provider"], row["category"]) == ("Stored Issuer", "Stored")

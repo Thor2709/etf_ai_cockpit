@@ -306,3 +306,62 @@ def test_the_issuer_and_public_chain_runs_for_curated_etfs_at_most_once_per_28_d
         if not fetched:  # the stored chain rows are published again with their own retrieval time
             again = frame.loc[frame["provider"].isin(["issuer_document", "public_page"])]
             assert sorted(again["known_at"]) == sorted(chain["known_at"]) and len(again) == len(chain)
+
+
+def test_an_etf_without_a_stored_fund_family_is_asked_again_and_the_rotation_week_asks_for_the_stored_ones():
+    from etf_cockpit.core.values import in_rotation_week
+
+    days = [datetime(2026, 1, 5, tzinfo=timezone.utc) + pd.Timedelta(weeks=week) for week in range(13)]
+    rotation = [day for day in days if in_rotation_week("VWCE", day.date(), 13)]
+    assert len(rotation) == 1
+    outside = days[days.index(rotation[0]) - 1]
+    seen, answer = [], {}
+
+    def fetch(_isins, *, profiles=None, ask=None):
+        seen.append((profiles, ask))
+        row = dict(etf_id="VWCE", as_of_date=date(2026, 1, 3), ter=0.003, total_assets=90_000_000, source="yfinance", **answer)
+        return ProviderResult("yfinance", "etf_metadata", "ok", "offline", pd.DataFrame([row]))
+
+    provider = SimpleNamespace(fetch_etf_metadata=fetch, fetch_etf_holdings=lambda _: ProviderResult("yfinance", "etf_holdings", "unavailable", "offline"))
+
+    def run(now, stored):
+        seen.clear()
+        results, _ = fetch_etf_e1_reference_data(_config(), provider, http_get=lambda *_a, **_k: b"", now=now, registry=pd.DataFrame(), stored=stored, curated=set())
+        return dict(results)["etf_metadata"].data
+
+    answer.update(provider=None, category=None)  # a failed quoteSummary: no family, no category
+    stored = run(outside, None)
+    for _ in range(2):  # asked again on every run until an answer arrives, not only in the rotation week
+        stored = run(outside, stored)
+        assert seen == [(None, None)]
+    answer.update(provider="Stored Issuer", category="Stored")
+    stored = run(outside, stored)
+    assert seen == [(None, None)]
+    stored = run(outside, stored)
+    assert seen == [({"VWCE": {"provider": "Stored Issuer", "category": "Stored"}}, set())]  # reused outside the rotation week
+    run(rotation[0], stored)
+    assert seen == [({"VWCE": {"provider": "Stored Issuer", "category": "Stored"}}, {"VWCE"})]
+
+
+def test_etfs_outside_the_curated_list_without_stored_chain_rows_are_counted_in_the_messages(monkeypatch):
+    _pdf_parser(monkeypatch)
+    calls = []
+
+    def get(url, *, timeout):
+        calls.append(url)
+        return (FIXTURES / "public_profile.html").read_bytes() if "justetf.com" in url else b"%PDF synthetic offline fixture"
+
+    provider = SimpleNamespace(fetch_etf_metadata=lambda _isins, **_kwargs: _provider().fetch_etf_metadata(_isins))
+
+    def run(curated, stored=None):
+        calls.clear()
+        results, messages = fetch_etf_e1_reference_data(_config(), provider, http_get=get, now=NOW, registry=pd.DataFrame(), stored=stored, curated=curated)
+        return dict(results)["etf_metadata"].data, [message for message in messages if "curated list" in message]
+
+    frame, messages = run(set())
+    assert messages == ["1 ETFs outside the curated list have no issuer data: not fetched"] and not calls  # nothing is fetched for them
+    assert not frame["provider"].isin(["issuer_document", "public_page"]).any()
+    for curated in ({"VWCE"}, None):
+        assert run(curated)[1] == [] and calls  # curated ETFs (and all, without a list) are unaffected
+    stored, _ = run({"VWCE"})
+    assert run(set(), stored)[1] == []  # stored chain rows are published again: it has issuer data
