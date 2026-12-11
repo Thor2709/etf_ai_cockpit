@@ -54,7 +54,9 @@ of the part schemas, with numeric promotion (int64 and double give double);
 `available_at` are `timestamp[ns, tz=UTC]` (`price_store_schema`). An older part
 can physically lack a column that a newer part has. Every read casts each part to
 the manifest schema, so a missing column reads as nulls and each column has the
-store's type, whichever parts the read touches.
+store's type, whichever parts the read touches. A stamp column that holds only
+nulls in a part can be stored there as `timestamp[ns]` without a zone; readers
+get the manifest type.
 
 Parts are immutable. A part is never changed in place. A commit writes a new
 file name, or keeps the old entry when the new bytes equal the old bytes.
@@ -160,7 +162,10 @@ and one stamped month are in memory.
      `stamp_price_availability`). In delta mode only the rows of the affected
      instruments are stamped: those in `replace_ids`, those with delta rows in
      the month, and those whose carried last bar changed. The rows of all other
-     instruments keep their stored stamps.
+     instruments keep their stored stamps. This includes a stored duplicate key
+     (instrument, session) of such an instrument: each of its rows keeps its own
+     stamps (before commit 47642b16 the earlier row was restamped to the commit
+     time).
    - Write the part (`write_price_part`: sorted by instrument and date, in row
      groups of `PRICE_ROW_GROUP_ROWS` rows). If the sha256 of the new bytes
      equals the stored entry, keep the old entry and write nothing.
@@ -289,7 +294,15 @@ the paper-bot execution run (`_run`, with the decision targets and the
 instruments of each ledger's fills) and the track report
 (`build_track_report`). Loading one instrument the first time a bar, a last bar
 or its action bars are asked for is the fallback. If the rows of a preload have
-a duplicate session, `book.error` is set and those instruments get no bar.
+a duplicate (instrument, session), `preload` sets `book.error` and indexes none
+of those instruments. The execution run then returns `unavailable` with that
+reason ("Price history has duplicate instrument sessions.") before it writes a
+plan, intent, fill or miss record, and the track report returns that reason, as
+with the whole-store book. The fallback raises `ValueError` ("<id>: Price
+history has duplicate instrument sessions.") at each use of such an instrument,
+as at commit d03fcc08. A duplicate in an instrument that the run does not price
+is not read, so it no longer makes the run unavailable; the whole-store book
+(before this branch) failed the whole run for it.
 `PriceBook.from_root(..., eager=True)` reads all instruments, as
 `first_price_dates` needs.
 
@@ -307,6 +320,12 @@ The nightly readers of session S (`run_daily_paper`) read less than the whole st
   of its latest visible quoted session. Every check of a one-day report reads
   only these rows, so `evaluate_readiness(inputs, S, S, ...)` gives the report of
   the whole history. `load_inputs` stays the reader for other intervals.
+- The paper-bot gate (`paper_bot_readiness_failure(root, S, S)`, called by
+  `run_paper_bots` and `scripts/run_pipeline_cli.py`) also reads
+  `load_session_inputs(root, S)` when its interval is one session and the
+  prices are not reconstructed, and gives the same failure text. The replay
+  gate (an interval, reconstructed prices), the MCP readiness view and
+  `scripts/data_readiness.py` read `load_inputs`.
 - `record_feature_observations` reads the feature columns from the start of the
   declared calculation window (`resolution.declaration.start_date`), because
   `compute_features` clips to that window before any feature or EUR conversion.
@@ -330,8 +349,9 @@ Parts of the previous generation stay on disk, because
 `_remove_unreferenced_parts` keeps the parts of both manifests. The next commit
 that changes a part makes the current manifest the previous one and deletes the
 parts that only the older previous manifest listed. A commit that changes no part
-does neither: the rollback target stays. Rollback therefore reaches one
-generation back. The restored manifest keeps the schema of the previous manifest.
+does neither: the rollback target stays. A rollback after a no-change commit
+therefore reverts the last commit that changed a part (with the single file,
+that rollback changed nothing). Rollback reaches one generation back. The restored manifest keeps the schema of the previous manifest.
 It raises `FileNotFoundError` when there is no previous manifest.
 `DataService.rollback_latest_price_import` then loads the restored store and
 validates it in memory.
@@ -495,8 +515,18 @@ Two behaviours of the refresh follow from the delta commit:
     snapshot build went above 9,000 MB and were stopped.
   - A read of all columns with the 4,260 enabled ids as a row filter in the
     scan: 7.4 GB, against 4.4 GB without it (commit 1d5d73de). The read path of
-    section 6 no longer filters rows in the scan. Its effect on the score run,
-    the snapshot build and `known_prices` is not measured yet.
+    section 6 no longer filters rows in the scan.
+  - Nightly readers after commit 2e22384f plus the fixes of the final review
+    (2026-12-11; tree peak, abort limit in brackets where it was lower than
+    9,000 MB because other jobs held memory): whole read of all columns
+    4,326 MB, 42 s; readiness of one session 1,569 MB, 74 s; paper-bot gate of
+    one session (`paper_bot_readiness_failure`, now `load_session_inputs`)
+    1,655 MB, 68 s, against above 7,376 MB for the same gate with
+    `load_inputs`; feature vintage read 471 MB, 4 s; read of the enabled ids
+    with the configuration 5,227 MB, 42 s; `known_prices` for the challengers
+    5,630 MB, 24 s. The score run went above its limit (6,798 MB, after 48 s),
+    its stage-by-stage replay above 6,551 MB and the snapshot build above
+    7,290 MB: their peaks below 9,000 MB are not measured.
 - A dividend or split writes every month in which the instrument has rows, each
   month whole. The cost on the real store is not measured yet.
 - The legacy files stay on disk until the rollout removes them. They are stale
