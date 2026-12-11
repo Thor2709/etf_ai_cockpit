@@ -765,6 +765,28 @@ def test_the_historical_replay_is_labelled_stored_separately_and_never_mixed_wit
     assert again.appended == 0
 
 
+def test_a_duplicate_session_of_a_replayed_instrument_makes_the_replay_write_nothing_as_the_eager_book(tmp_path: Path) -> None:
+    from etf_cockpit.portfolio.paper_bots_replay import run_historical_replay
+
+    october = datetime(2026, 10, 5, 12, 0, tzinfo=timezone.utc)
+    history = pd.DataFrame(_history_with_columns(_rows(october)))
+    as_of = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
+    results = {}
+    for name in ("lazy", "eager"):
+        root = tmp_path / name
+        stored = _book(known_at=as_of)._frame.drop(columns="_instrument")
+        stored["known_at"] = stored["date"].dt.tz_localize("UTC") + pd.Timedelta(hours=23)
+        _store_with_duplicate(stored, root)
+        _allow(root, execution.replay_track(root, _exec_config()))
+        files = lambda: {path: path.read_bytes() for path in root.rglob("*") if path.is_file() and path.suffix != ".guard"}  # noqa: E731 (a read creates the lock sidecar)
+        before = files()
+        book = execution.PriceBook.from_root(root, reconstructed=True, eager=name == "eager")
+        run = run_historical_replay(as_of, root=root, history=history, price_book=book, now=as_of)
+        results[name] = (run.status, run.reason, files() == before)
+    assert results["eager"] == ("unavailable", "Price history has duplicate instrument sessions.", True)
+    assert results["lazy"] == results["eager"]
+
+
 def test_the_replay_needs_lineage_and_fails_closed_without_history(tmp_path: Path) -> None:
     from etf_cockpit.portfolio.paper_bots_replay import run_historical_replay
 
