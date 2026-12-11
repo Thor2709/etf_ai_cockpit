@@ -21865,6 +21865,30 @@
           "reviewed_date": "2026-12-11",
           "reviewer": "Claude Code root orchestrator with independent Claude review agents",
           "status": "in_progress"
+        },
+        {
+          "evidence_references": [
+            "Owner decision 2026-12-11 for T-B06: option 1 (live and forward runs: run-time knowledge cut-off; replays and backtests: session-date cut-off)",
+            "PR #1279 (T-B06 option 1, merge ec35cf47); release gate run 48758050548 passed on its head 7943da93",
+            "WP07 stage 2 and 3 tasks merged earlier in PRs #1211 (merge e98f6c4a) and #1213 (merge 82959093) with green release gates on their heads",
+            "Start step PR #1277 merged as 4f659733 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 7943da93094045b8ca8a041618e42ab37a71d435: Claude Code (claude-opus-5-5) root review with an independent Claude review agent (TB06-option1-review.md, accept head 7943da93)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "implemented_initially"
+        },
+        {
+          "evidence_references": [
+            "Owner decision 2026-12-11 for T-B06: option 1 (live and forward runs: run-time knowledge cut-off; replays and backtests: session-date cut-off)",
+            "PR #1279 (T-B06 option 1, merge ec35cf47); release gate run 48758050548 passed on its head 7943da93",
+            "WP07 stage 2 and 3 tasks merged earlier in PRs #1211 (merge e98f6c4a) and #1213 (merge 82959093) with green release gates on their heads",
+            "Start step PR #1277 merged as 4f659733 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 7943da93094045b8ca8a041618e42ab37a71d435: Claude Code (claude-opus-5-5) root review with an independent Claude review agent (TB06-option1-review.md, accept head 7943da93)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "integrated"
         }
       ],
       "canonical_definition": {
@@ -21994,11 +22018,11 @@
         }
       },
       "phase": "phase-07-backtest-paper-execution",
-      "programme_status": "in_progress",
+      "programme_status": "integrated",
       "status_transition": {
-        "from": "planned",
-        "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
-        "to": "in_progress"
+        "from": "implemented_initially",
+        "review_reference": "Exact head 7943da93094045b8ca8a041618e42ab37a71d435: Claude Code (claude-opus-5-5) root review with an independent Claude review agent (TB06-option1-review.md, accept head 7943da93)",
+        "to": "integrated"
       },
       "transition_history": [
         {
@@ -22018,9 +22042,39 @@
           "reviewer": "Claude Code root orchestrator with independent Claude review agents",
           "to": "in_progress",
           "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff"
+        },
+        {
+          "allow_downgrade": false,
+          "evidence_references": [
+            "Owner decision 2026-12-11 for T-B06: option 1 (live and forward runs: run-time knowledge cut-off; replays and backtests: session-date cut-off)",
+            "PR #1279 (T-B06 option 1, merge ec35cf47); release gate run 48758050548 passed on its head 7943da93",
+            "WP07 stage 2 and 3 tasks merged earlier in PRs #1211 (merge e98f6c4a) and #1213 (merge 82959093) with green release gates on their heads",
+            "Start step PR #1277 merged as 4f659733 (planned -> in_progress)"
+          ],
+          "from": "in_progress",
+          "review_reference": "Exact head 7943da93094045b8ca8a041618e42ab37a71d435: Claude Code (claude-opus-5-5) root review with an independent Claude review agent (TB06-option1-review.md, accept head 7943da93)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "to": "implemented_initially",
+          "verified_commit": "ec35cf47917f9523e3ecbcd7457769b36f379ef4"
+        },
+        {
+          "allow_downgrade": false,
+          "evidence_references": [
+            "Owner decision 2026-12-11 for T-B06: option 1 (live and forward runs: run-time knowledge cut-off; replays and backtests: session-date cut-off)",
+            "PR #1279 (T-B06 option 1, merge ec35cf47); release gate run 48758050548 passed on its head 7943da93",
+            "WP07 stage 2 and 3 tasks merged earlier in PRs #1211 (merge e98f6c4a) and #1213 (merge 82959093) with green release gates on their heads",
+            "Start step PR #1277 merged as 4f659733 (planned -> in_progress)"
+          ],
+          "from": "implemented_initially",
+          "review_reference": "Exact head 7943da93094045b8ca8a041618e42ab37a71d435: Claude Code (claude-opus-5-5) root review with an independent Claude review agent (TB06-option1-review.md, accept head 7943da93)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "to": "integrated",
+          "verified_commit": "ec35cf47917f9523e3ecbcd7457769b36f379ef4"
         }
       ],
-      "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff",
+      "verified_commit": "ec35cf47917f9523e3ecbcd7457769b36f379ef4",
       "verified_date": "2026-12-11"
     },
     "ISSUE-0223": {
