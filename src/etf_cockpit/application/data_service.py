@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import re
 import threading
 from collections.abc import Callable, Sequence
@@ -11,6 +12,7 @@ from io import BytesIO
 from pathlib import Path
 import numpy as np
 import pandas as pd
+import yaml
 
 from etf_cockpit.core.atomic_io import atomic_write_bytes
 from etf_cockpit.core.config import AppConfig
@@ -84,6 +86,7 @@ from etf_cockpit.data.validation import (
 )
 from etf_cockpit.data.provenance import metadata_from_frame
 from etf_cockpit.data.yfinance_provider import YFinanceProvider, _single_or_mixed
+from etf_cockpit.features.feature_pipeline import eur_basis_prices
 from etf_cockpit.portfolio.risk import target_policy_issues
 from etf_cockpit.application.derived_cache import (
     _cache_matches_universe,
@@ -110,6 +113,9 @@ STALE_BLOCK_BUSINESS_DAYS = validate_prices.__kwdefaults__["block_stale_business
 INCREMENTAL_OVERLAP_DAYS = 14
 FX_OVERLAP_DAYS = 14
 MAX_HISTORY_YEARS = 99  # ``years=None``: the span of yfinance's own ``period="max"``
+# Weekly tier (change 7 of 2026-12-08): median traded value of the last 60 stored sessions, at least 20 valued.
+THIN_SESSIONS, THIN_MIN_SESSIONS, THIN_WINDOW_DAYS = 60, 20, 100
+THIN_OVERDUE_SESSIONS = 6  # one week plus one session: a missed or failed due day heals on the next run
 
 
 def _normalised_price_dates(frame: pd.DataFrame) -> pd.Series:
@@ -199,6 +205,61 @@ def _mixed_currency_ids(index: pd.DataFrame) -> set[str]:
     labels = index.dropna(subset=["currency"])
     counts = labels.assign(label=labels["currency"].astype(str).str.strip()).groupby("etf_id")["label"].nunique()
     return set(counts.index[counts > 1])
+
+
+def _thin_slot(instrument_id: str) -> int:
+    """The weekday (0 = Monday) of a thin instrument's weekly history call: a stable hash of its id."""
+
+    return int.from_bytes(hashlib.sha256(instrument_id.encode("utf-8")).digest()[:8], "big") % 5
+
+
+def _thin_due(instrument_id: str, newest: date, end_date: date) -> bool:
+    """A thin instrument gets its history call on its weekday, or on any day its newest stored bar is overdue."""
+
+    return end_date.weekday() == _thin_slot(instrument_id) or _business_days_between(newest, end_date) >= THIN_OVERDUE_SESSIONS
+
+
+def _thin_ids(store: Path, ids: Sequence[str], configured_currency: dict[str, str | None], end_date: date,
+              threshold: float) -> set[str]:
+    """Ids whose median daily traded value (close x volume in EUR at the same-session rate: the canonical FX path of
+    the liquidity gate) over their last 60 stored sessions is below ``threshold``. Unknown is never thin: fewer than
+    20 valued sessions, no session with volume, or no EUR rate."""
+
+    if not ids:
+        return set()
+    window = load_prices(store, columns=["etf_id", "date", "close", "adjusted_close", "volume", "currency"],
+                         etf_ids=ids, start=end_date - timedelta(days=THIN_WINDOW_DAYS), end=end_date)
+    if window.empty:
+        return set()
+    window = window.sort_values(["etf_id", "date"], kind="stable").groupby("etf_id", sort=False).tail(THIN_SESSIONS)
+    eur = eur_basis_prices(window, _read_clean_fx_store(), configured_currency=configured_currency,
+                           known_by=datetime.now(timezone.utc)).frame
+    value = (pd.to_numeric(eur["close"], errors="coerce") * pd.to_numeric(eur["volume"], errors="coerce")).dropna()
+    stats = value.groupby(eur.loc[value.index, "etf_id"].astype(str)).agg(["count", "max", "median"])
+    return set(stats.index[stats["count"].ge(THIN_MIN_SESSIONS) & stats["max"].gt(0) & stats["median"].lt(threshold)])
+
+
+def _weekly_tier(store: Path, index: pd.DataFrame, config: AppConfig, end_date: date) -> tuple[set[str], set[str]]:
+    """The thin instruments of the store ``index``, and those of them not due on ``end_date`` (``_thin_due``).
+
+    Never thin: the curated universe (``configs/universe.yaml``), the readiness calendar instrument, what a paper bot
+    holds or targets and what a paper account holds, a history with two currency labels (a full refetch), and every
+    instrument ``_thin_ids`` cannot value."""
+
+    from etf_cockpit.portfolio import paper_bots_execution, paper_trading
+    from etf_cockpit.portfolio.paper_bots_readiness import CALENDAR_INSTRUMENT_ID
+
+    universe = ROOT / "configs" / "universe.yaml"
+    rows = ((yaml.safe_load(universe.read_text(encoding="utf-8")) or {}).get("etfs") or []) if universe.is_file() else []
+    excluded = {str(row.get("id")) for row in rows if isinstance(row, dict)} | {CALENDAR_INSTRUMENT_ID}
+    excluded |= _mixed_currency_ids(index) | set(paper_bots_execution.pending_fill_instruments(ROOT, datetime.now(timezone.utc)))
+    for ledger in (ROOT / "data" / "operations" / "paper" / "accounts").glob("*/ledger.jsonl"):
+        positions = paper_trading.PaperLedger(ROOT, account_id=ledger.parent.name).snapshot().positions
+        excluded.update(item.instrument_id for item in positions if item.quantity > 0)
+    configured = {item.id: item.currency for item in config.universe.etfs}
+    thin = _thin_ids(store, sorted(set(index["etf_id"]) - excluded), configured, end_date, float(config.data.thin_threshold_eur))
+    newest = _index_sessions(index, "last_as_of")
+    return thin, {key for key in thin if not _thin_due(key, newest[key], end_date)}
 
 
 def _stored_rows(store: Path, etf_ids: Sequence[str], start: date) -> pd.DataFrame:
@@ -792,6 +853,17 @@ class DataService:
         if staged is None:
             if incremental and not index.empty and not pd.isna(latest := index["last"].max()):
                 incremental_window_start = max(start_date, latest.date() - timedelta(days=INCREMENTAL_OVERLAP_DAYS))
+            settings = getattr(self.config, "data", None)
+            if incremental_window_start is not None and getattr(settings, "thin_weekly_refresh", False) and hasattr(provider, "skip_history"):
+                try:
+                    thin, provider.skip_history = _weekly_tier(store, index, self.config, end_date)
+                except Exception as exc:  # no tier this run: every instrument gets its history call
+                    messages.append(f"Weekly tier skipped: {type(exc).__name__}.")
+                else:
+                    if expected_ids is not None:  # not due today is not "not returned"
+                        expected_ids = tuple(key for key in expected_ids if key not in provider.skip_history)
+                    messages.append(f"Weekly tier: {len(thin)} thin instruments, {len(provider.skip_history)} not due today "
+                                    "(no history call, stored rows kept).")
             result = provider.fetch_prices([], incremental_window_start or start_date, end_date)
             fetched_at = datetime.now(timezone.utc).isoformat()
         # Merge-with-stored and commit are one critical section: two concurrent partial refreshes

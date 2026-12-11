@@ -372,6 +372,9 @@ class SettlementConfig(BaseModel):
 
 class DataSettings(BaseModel):
     allow_synthetic_sample_data: bool = False
+    # Weekly price-history tier for thin instruments (incremental refresh): off until the owner switches it on.
+    thin_weekly_refresh: bool = False
+    thin_threshold_eur: float = 100_000.0
 
 
 class AppConfig(BaseModel):

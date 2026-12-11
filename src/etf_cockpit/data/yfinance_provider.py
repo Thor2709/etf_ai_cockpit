@@ -91,6 +91,8 @@ class YFinanceProvider(DataProvider, PriceProvider):
         # Instrument ids that always get their history call, whatever the quote says (live symbols the quote
         # does not know, renamed symbols). Set by the caller; empty by default.
         self.always_fetch: set[str] = set()
+        # Instrument ids that get no history call (thin instruments not due today); never a failure. Set by the caller.
+        self.skip_history: set[str] = set()
 
     @classmethod
     def from_config(cls, config: AppConfig) -> "YFinanceProvider":
@@ -181,8 +183,9 @@ class YFinanceProvider(DataProvider, PriceProvider):
             unavailable_retry_passes=2,
             retry_cooldown_seconds=self.retry_cooldown_seconds,
         )
+        wanted = dict.fromkeys(symbol for etf_id, symbol in symbol_map.items() if etf_id not in self.skip_history)
         retrieval = retriever.retrieve(
-            [symbol for symbol in dict.fromkeys(symbol_map.values()) if symbol not in unknown],
+            [symbol for symbol in wanted if symbol not in unknown],
             start=start_date,
             end=end_date,
             downloader=download,
@@ -190,6 +193,8 @@ class YFinanceProvider(DataProvider, PriceProvider):
         values: dict[str, pd.DataFrame] = {}
         errors: list[str] = []
         for etf_id, yahoo_symbol in symbol_map.items():
+            if etf_id in self.skip_history:
+                continue
             if yahoo_symbol in unknown:
                 errors.append(f"{etf_id}/{yahoo_symbol}: unknown to Yahoo quote")
                 continue
