@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import threading
+import time
 from datetime import date, datetime, timezone
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -13,6 +16,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
+from etf_cockpit.core.file_guard import persistent_file_guard
 from etf_cockpit.data import duckdb_store, import_pipeline
 from etf_cockpit.data.providers import ProviderResult
 
@@ -222,6 +226,106 @@ def test_a_crash_before_the_manifest_write_leaves_the_old_store(monkeypatch, tmp
     assert {path.name for path in directory.glob("*.parquet")} == kept
 
 
+def test_a_part_write_that_fails_while_other_parts_are_written_leaves_the_old_store(monkeypatch, tmp_path):
+    base = _bars(_IDS, _DAYS)
+    _commit(monkeypatch, tmp_path, base, _T0)
+    before, manifest = _load(tmp_path), _manifest(tmp_path)
+    write, calls = duckdb_store.atomic_write_bytes, []
+
+    def crash_third(path, payload, validator):
+        calls.append(path)
+        if len(calls) == 3:
+            raise OSError("disk full")
+        return write(path, payload, validator)
+
+    monkeypatch.setattr(duckdb_store, "atomic_write_bytes", crash_third)
+    with pytest.raises(OSError, match="disk full"):
+        _commit(monkeypatch, tmp_path, _bars(_IDS, _DAYS, scale=0.98), _T1, replace_ids=_IDS)
+
+    assert _manifest(tmp_path) == manifest
+    pd.testing.assert_frame_equal(_load(tmp_path), before)
+    monkeypatch.undo()
+    _commit(monkeypatch, tmp_path, _bars(_IDS, _DAYS, scale=0.98), _T1, replace_ids=_IDS)
+    directory = tmp_path / "validated" / "prices_daily"
+    kept = {entry["file"] for name in ("manifest.json", "manifest.previous.json")
+            for entry in json.loads((directory / name).read_text(encoding="utf-8"))["months"].values()}
+    assert {path.name for path in directory.glob("*.parquet")} == kept
+    assert not list(directory.glob("*.tmp"))
+
+
+def test_a_failed_part_write_returns_after_the_parts_in_flight_end_and_holds_the_lock_until_then(monkeypatch, tmp_path):
+    base = _bars(_IDS, _DAYS)
+    _commit(monkeypatch, tmp_path, base, _T0)
+    manifest = _manifest(tmp_path)
+    first, second = sorted(manifest["months"])[:2]
+    guard = duckdb_store.price_manifest_path(_paths(tmp_path)["compatibility_path"]).parent / duckdb_store.PRICE_WRITER_GUARD
+    write, seen = duckdb_store.atomic_write_bytes, {}
+
+    def failing_or_slow(path, payload, validator):
+        if path.name.startswith(first):
+            raise OSError("disk full")
+        if path.name.startswith(second):  # still writing when the failure reaches the commit
+            time.sleep(1.0)
+            seen["manifest kept"] = _manifest(tmp_path) == manifest
+            try:
+                with persistent_file_guard(guard, timeout_seconds=0.1):
+                    seen["lock"] = "free"
+            except TimeoutError:
+                seen["lock"] = "held"
+            written = write(path, payload, validator)
+            seen["ended"] = time.monotonic()
+            return written
+        return write(path, payload, validator)
+
+    monkeypatch.setattr(duckdb_store, "atomic_write_bytes", failing_or_slow)
+    with pytest.raises(OSError, match="disk full"):
+        _commit(monkeypatch, tmp_path, _bars(_IDS, _DAYS, scale=0.98), _T1, replace_ids=_IDS)
+    returned = time.monotonic()
+
+    assert seen.get("manifest kept") is True and seen.get("lock") == "held"
+    assert seen.get("ended", float("inf")) <= returned
+    assert _manifest(tmp_path) == manifest
+
+
+def test_session_returns_keep_the_series_of_the_grouped_computation():
+    frame = pd.DataFrame({"etf_id": ["B", "A", "A", "B", "A"], "adjusted_close": [2.0, 1.0, 1.5, 2.2, None],
+                          "date": pd.to_datetime(["2026-01-06", "2026-01-07", "2026-01-05", "2026-01-05", "2026-01-08"])},
+                         index=[10, 11, 12, 13, 14])
+    keys = import_pipeline._keys(frame)
+    before = pd.DataFrame({"id": ["A"], "date": [pd.Timestamp("2025-12-31")], "adjusted_close": [0.5]})
+
+    gross, previous = import_pipeline._session_gross(frame, keys, before)
+
+    ordered = pd.concat([  # the computation before commit 873c5e48, with groupby
+        pd.DataFrame({"id": ["A"], "session": before["date"].to_numpy(), "adjusted": [0.5]}, index=pd.RangeIndex(-1, 0)),
+        pd.DataFrame({"id": keys.get_level_values(0).to_numpy(), "session": keys.get_level_values(1).to_numpy(),
+                      "adjusted": frame["adjusted_close"].to_numpy()}, index=frame.index)])
+    groups = ordered.sort_values(["id", "session"], kind="stable").groupby("id", sort=False)
+    expected_gross = (ordered["adjusted"] / groups["adjusted"].shift(1).sort_index()).loc[frame.index]
+    expected_previous = (groups.cumcount() > 0).sort_index().loc[frame.index]
+    pd.testing.assert_series_equal(gross, expected_gross)
+    pd.testing.assert_series_equal(previous, expected_previous)
+
+
+def test_a_part_has_the_bytes_of_the_pandas_parquet_writer(tmp_path):
+    frame = _bars([f"I{number:03d}" for number in range(100)], _DAYS)  # more than one row group of 10,000 rows
+    frame["known_at"] = pd.Timestamp("2026-03-03 22:00", tz="UTC")
+    frame.loc[frame.index[::7], "known_at"] = pd.NaT
+    frame["note"] = None  # a column of nulls only
+    frame.loc[frame.index[::5], "currency"] = None
+    frame = frame.sample(frac=1.0, random_state=1)
+    frame.attrs["source"] = "test"
+    assert len(frame) > duckdb_store.PRICE_ROW_GROUP_ROWS
+    expected = BytesIO()
+    frame.sort_values(["etf_id", "date"], kind="stable").reset_index(drop=True).to_parquet(
+        expected, index=False, row_group_size=duckdb_store.PRICE_ROW_GROUP_ROWS)
+
+    entry = duckdb_store.write_price_part(tmp_path, "2026-01", 1, frame)
+
+    assert (tmp_path / entry["file"]).read_bytes() == expected.getvalue()
+    assert entry["sha256"] == hashlib.sha256(expected.getvalue()).hexdigest()
+
+
 def test_an_existing_month_store_counts_as_the_store_for_sample_initialisation(monkeypatch, tmp_path):
     legacy = tmp_path / "validated" / "prices_daily.parquet"
     legacy.parent.mkdir(parents=True)
@@ -252,6 +356,33 @@ def test_the_index_equals_the_facts_of_the_whole_frame(monkeypatch, tmp_path):
     expected = full.assign(session=sessions, known=sessions.where(sessions <= pd.Timestamp(as_of))).groupby(
         ["etf_id", "currency"], dropna=False).agg(first=("session", "min"), last=("session", "max"),
                                                   rows=("session", "size"), last_as_of=("known", "max")).reset_index()
+    pd.testing.assert_frame_equal(index, expected, check_dtype=False)
+
+
+@pytest.mark.parametrize("as_of", [None, date(2023, 6, 15)])
+def test_the_index_holds_the_facts_of_at_most_65_batches_at_once(monkeypatch, tmp_path, as_of):
+    frame = _bars(_IDS[:3], pd.date_range("2020-01-01", periods=70, freq="BMS"))  # 70 month parts, one batch each
+    frame.loc[frame["etf_id"].eq("I01") & frame["date"].lt("2021-06-01"), "currency"] = "USD"
+    frame.loc[frame["etf_id"].eq("I02") & frame["date"].eq("2022-03-01"), "currency"] = None
+    _commit(monkeypatch, tmp_path, frame, _T0)
+    full = _load(tmp_path)
+    sessions = pd.to_datetime(full["date"])
+    facts = {"first": ("session", "min"), "last": ("session", "max"), "rows": ("session", "size"),
+             **({"last_as_of": ("known", "max")} if as_of else {})}
+    expected = full.assign(session=sessions, known=sessions.where(sessions <= pd.Timestamp(as_of or date.max))).groupby(
+        ["etf_id", "currency"], dropna=False).agg(**facts).reset_index()
+    concat, sizes = pd.concat, []
+
+    def counted(objs, *args, **kwargs):
+        objs = list(objs)
+        sizes.append(len(objs))
+        return concat(objs, *args, **kwargs)
+
+    monkeypatch.setattr(duckdb_store.pd, "concat", counted)
+    index = duckdb_store.price_store_index(_paths(tmp_path)["compatibility_path"], as_of=as_of)
+
+    assert len(json.loads((tmp_path / "validated" / "prices_daily" / "manifest.json").read_bytes())["months"]) == 70
+    assert sizes and max(sizes) <= 65  # 64 batches plus the facts combined so far
     pd.testing.assert_frame_equal(index, expected, check_dtype=False)
 
 
