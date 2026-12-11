@@ -125,4 +125,7 @@ def test_new20_pbo_splits_purge_and_embargo() -> None:
     assert {"purge", "embargo"} <= set(inspect.signature(_pbo_probability).parameters)
     scores = {"a": np.arange(8, dtype=float), "b": np.arange(8, dtype=float)[::-1].copy()}
     assert _pbo_probability(scores, purge=0, embargo=0)[0] is not None
-    assert _pbo_probability(scores, purge=8, embargo=8) == (None, "purge_embargo_leaves_no_training_dates")
+    # T-L02 (AUD-028.b): the function returns a third value, the split basis; the value and the reason are unchanged.
+    probability, reason, basis = _pbo_probability(scores, purge=8, embargo=8)
+    assert (probability, reason) == (None, "purge_embargo_leaves_no_training_dates")
+    assert basis["splits_used"] == 0 and basis["splits_total"] == 70

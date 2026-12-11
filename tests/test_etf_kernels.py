@@ -16,7 +16,8 @@ from etf_cockpit.features.returns import daily_log_returns, horizon_log_returns
 def _max_drawdown_oracle(prices: pd.Series, window: int) -> pd.Series:
     """The replaced numpy sliding-window form."""
 
-    values = prices.astype(float).to_numpy()
+    # T-K06a (AUD-016.b): a price <= 0 is undefined, as in drawdown(); the wrapper masks it to NaN.
+    values = prices.astype(float).where(lambda price: price > 0).to_numpy()
     out = np.full(len(values), np.nan)
     if len(values) >= window:
         windows = np.lib.stride_tricks.sliding_window_view(values, window)

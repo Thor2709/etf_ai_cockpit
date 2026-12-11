@@ -11,13 +11,12 @@ import pytest
 
 from etf_cockpit.application.validation import evaluate_registered_trials
 from etf_cockpit.data.local_storage import TransactionalStore
-from etf_cockpit.features.training_centre import LocalTrainingRegistry, TrainingRegistryError
+from etf_cockpit.features.training_centre import _ENTITY_RUN, LocalTrainingRegistry, TrainingRegistryError
 from etf_cockpit.validation.optimisation import OptimisationLedger, TrialRecord
 from etf_cockpit.validation.protocol import (
     ValidationSpec,
     _deflated_sharpe,
     _false_discovery_rate,
-    _paired_block_bootstrap,
     _pbo_probability,
     build_walk_forward_splits,
     evaluate_trials,
@@ -218,19 +217,6 @@ def test_minimum_split_rejects_fewer_than_two_post_purge_training_rows() -> None
         build_walk_forward_splits(17, spec, strict_label_purge=True)
 
 
-def test_paired_bootstrap_block_covers_the_label_horizon() -> None:
-    rng = np.random.default_rng(3)
-    noise = np.convolve(rng.normal(size=120), np.ones(8) / 8, mode="same")
-    short = _paired_block_bootstrap(noise, _spec(block_size=2, horizon=1, bootstrap_repetitions=400), paired_with="baseline")
-    long_horizon = _paired_block_bootstrap(noise, _spec(block_size=2, horizon=8, bootstrap_repetitions=400), paired_with="baseline")
-    capped = _paired_block_bootstrap(noise[:6], _spec(block_size=2, horizon=8), paired_with="baseline")
-
-    assert short["block_size"] == 2
-    assert long_horizon["block_size"] == 8  # effective block = max(block_size, horizon)
-    assert capped["status"] == "unavailable"  # two horizon blocks do not fit: no inference (REAUDIT-008)
-    assert (long_horizon["upper_95"] - long_horizon["lower_5"]) >= (short["upper_95"] - short["lower_5"])
-
-
 def test_periods_per_year_keeps_pre_change_spec_fingerprints() -> None:
     legacy_payload = {
         "n_splits": 5, "test_size": 20, "horizon": 1, "embargo": 0, "final_test_size": 20,
@@ -296,11 +282,14 @@ def test_prior_validation_trials_join_the_multiple_testing_family(tmp_path) -> N
 def test_holdout_use_audit_is_append_only_and_detects_reuse(tmp_path) -> None:
     registry = _run(tmp_path, "validation-run-1")
     _run(tmp_path, "validation-run-2")
+    window = ["2026-01-05", "2026-01-06"]  # T-L04c (AUD-030.g): a holdout use carries its window
     first = registry.record_validation_holdout_use(
-        "holdout-928", run_id="validation-run-1", candidate_id="candidate", comparator_ids=("baseline",)
+        "holdout-928", run_id="validation-run-1", candidate_id="candidate", comparator_ids=("baseline",),
+        holdout_dates=window,
     )
     second = registry.record_validation_holdout_use(
-        "holdout-928", run_id="validation-run-2", candidate_id="candidate", comparator_ids=("baseline",)
+        "holdout-928", run_id="validation-run-2", candidate_id="candidate", comparator_ids=("baseline",),
+        holdout_dates=window,
     )
 
     assert first["reused"] is False
@@ -340,7 +329,7 @@ def test_issue928_2_published_method_numeric_references() -> None:
     assert _deflated_sharpe(values[:8], 3, 12, trial_sharpes) is None
     # CSCV: six complementary 2-of-4 splits; OOS relative winner ranks
     # (1/4, 3/8, 5/8, 5/8, 3/8, 1/4) have four non-positive logits.
-    probability, reason = _pbo_probability({
+    probability, reason, _basis = _pbo_probability({  # T-L02 (AUD-028.b): a third value, the split basis
         "a": np.array([3., 2., 1., 0.]), "b": np.array([0., 1., 2., 3.]), "c": np.ones(4),
     })
     assert probability == pytest.approx(2 / 3)
@@ -486,7 +475,12 @@ def test_issue928_pass2_holdout_dates_survive_cross_experiment_dataset_revisions
     # Unknown historic declarations cannot certify a new dataset/window either.
     historic_root = tmp_path / "legacy-audit"
     historic = _run(historic_root, "declaration")
-    historic.record_validation_holdout_use("legacy", run_id="declaration", candidate_id="candidate", comparator_ids=("baseline",))
+    # T-L04c (AUD-030.g): the API no longer writes a use without its window; the legacy row (no dates) is written
+    # directly, as old code wrote it. The assertions below are unchanged.
+    with TransactionalStore(historic_root) as store, store.transaction() as connection:
+        historic._append_holdout_use(
+            store, connection, store.get(_ENTITY_RUN, "declaration").payload, "legacy", "candidate", ("baseline",),
+        )
     other = historic.create_experiment("another-experiment")
     historic.create_run(str(other["experiment_id"]), run_id="new-data", dataset_hash="e" * 64,
                         feature_hash="b" * 64, code_hash="c" * 64, environment_hash="d" * 64)

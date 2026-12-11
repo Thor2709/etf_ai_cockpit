@@ -296,7 +296,7 @@ fn nancorr<'py>(py: Python<'py>, matrix: PyReadonlyArray2<'py, f64>, min_periods
                                 return f64::NAN;
                             }
                             let divisor = (ssqdmx * ssqdmy).sqrt();
-                            if divisor != 0.0 { covxy / divisor } else { f64::NAN }
+                            if divisor != 0.0 { (covxy / divisor).clamp(-1.0, 1.0) } else { f64::NAN }  // T-K06a (AUD-016.a): rounding can leave 1.0000000000000002
                         })
                         .collect()
                 })

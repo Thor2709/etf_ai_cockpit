@@ -27,80 +27,14 @@ from etf_cockpit.application.runtime import DurableJobScheduler
 from etf_cockpit.core.paths import ROOT
 from etf_cockpit.core.values import finite_float_or_none
 from etf_cockpit.application.validation import build_validation_preview, load_optimisation_evidence, load_training_evidence, record_validation_preview
-from etf_cockpit.application.benchmark_reference import context_from_snapshot
 from etf_cockpit.application.validation import SyntheticScenarioGenerator, SyntheticScenarioSpec
 
 
-@lab_page("training_centre")
 def _step_key(value: object) -> tuple[int, float, str]:
     """Numbers in numeric order first, then everything else as text."""
 
     number = finite_float_or_none(value)
     return (0, number, "") if number is not None else (1, 0.0, str(value))
-
-
-def _legacy_training_centre_page(page: ft.Page, state: object) -> ft.Control:
-    """Render durable local training evidence without granting model authority."""
-
-    try:
-        snapshot = load_training_evidence(ROOT)
-        optimisation = load_optimisation_evidence(ROOT)
-        workflows = DurableJobScheduler(ROOT).list_workflows(limit=100)
-        runs = snapshot["training.run"]
-        models = snapshot["training.model"]
-        metrics = snapshot["training.metric"]
-        message = "Lightweight local registry; no MLflow service, external upload or model execution is required."
-    except Exception as exc:
-        snapshot = {key: () for key in ("training.run", "training.model", "training.metric")}
-        optimisation = {"trials": (), "summaries": ()}
-        workflows = ()
-        runs = models = metrics = ()
-        message = f"Training evidence is unavailable: {type(exc).__name__}: {exc}"
-
-    def refresh(_event: ft.ControlEvent) -> None:
-        page.go("/training-centre")
-
-    return ft.Column(
-        [
-            section_header(
-                "Training Centre",
-                "Experiments, runs, lineage, metrics and model-card evidence are local and replayable.",
-            ),
-            ft.Row(
-                [
-                    ft.TextButton("Refresh", key="training-centre.refresh", on_click=refresh),
-                    ft.Text("execution_allowed=false · promotion requires recorded human approval", color=theme.MUTED, selectable=True),
-                ],
-                wrap=True,
-            ),
-            panel(ft.Column([section_header("Registry status", "The compatible lightweight adapter uses the existing transactional store."), ft.Text(message, color=theme.MUTED, selectable=True), ft.Text(f"Runs: {len(runs)} · models: {len(models)} · metrics: {len(metrics)} · training workflows: {len([item for item in workflows if item.workflow_type == 'model_training'])}", color=theme.TEXT, selectable=True)])),
-            _synthetic_panel(page),
-            render_optimisation_history(optimisation["trials"], optimisation["summaries"]),
-            _validation_panel(
-                page,
-                getattr(getattr(state, "snapshot", None), "prices", None),
-                snapshot.get("validation.report", ()),
-                snapshot.get("validation.trial", ()),
-                snapshot.get("validation.researcher_decision", ()),
-                snapshot.get("validation.promotion_result", ()),
-                reference_context=(
-                    context_from_snapshot(
-                        state.snapshot,
-                        purpose="validation",
-                        analysis_id=f"training-validation:{getattr(state.snapshot, 'universe_revision', 'unknown')}",
-                    )
-                    if getattr(state, "snapshot", None) is not None
-                    else None
-                ),
-            ),
-            _runs_panel(runs),
-        ft.Row([_metrics_panel(metrics), _models_panel(models)], spacing=16, vertical_alignment=ft.CrossAxisAlignment.START),
-            _reports_panel(runs),
-        ],
-        spacing=16,
-        expand=True,
-        scroll=ft.ScrollMode.AUTO,
-    )
 
 
 def _validation_panel(
@@ -341,6 +275,7 @@ def _reports_panel(runs: tuple[dict[str, object], ...]) -> ft.Container:
     return panel(ft.Column([section_header("Final reports and replay", "Completion reports retain the lineage needed for offline replay."), ft.Text("\n".join(lines) or "No completion reports are available.", color=theme.MUTED, selectable=True)]))
 
 
+@lab_page("training_centre")
 def training_centre_page(page: ft.Page, state: object) -> PageView:
     """Present existing run and validation evidence without starting model work."""
     try:

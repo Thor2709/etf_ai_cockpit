@@ -11,7 +11,7 @@ import pytest
 
 from etf_cockpit.application.validation import evaluate_registered_trials
 from etf_cockpit.features.training_centre import LocalTrainingRegistry
-from etf_cockpit.validation.protocol import ValidationSpec, _paired_block_bootstrap
+from etf_cockpit.validation.protocol import ValidationSpec
 
 
 def _spec(**changes: object) -> ValidationSpec:
@@ -32,19 +32,8 @@ def _registered(root, scores, spec):
                                       date_labels=[date(2025, 1, 1) + timedelta(days=i) for i in range(n)])
 
 
-# ----- REAUDIT-008: blocks must cover the label horizon -------------------------------------------
-
-@pytest.mark.parametrize("n", [100, 251])
-def test_008_bootstrap_is_unavailable_when_two_horizon_blocks_do_not_fit(n: int) -> None:
-    result = _paired_block_bootstrap(np.random.default_rng(1).normal(size=n), _spec(horizon=126), paired_with="b")
-    assert result["status"] == "unavailable"
-    assert "lower_5" not in result and "p_value" not in result
-
-
-def test_008_bootstrap_keeps_the_horizon_block_at_the_boundary() -> None:
-    result = _paired_block_bootstrap(np.random.default_rng(1).normal(size=252), _spec(horizon=126), paired_with="b")
-    assert result["status"] == "available" and result["block_size"] == 126
-
+# ----- REAUDIT-008: a short window cannot be stable for promotion ---------------------------------
+# T-E01b (REAUDIT-008): the bootstrap tests of this section went with `_paired_block_bootstrap`; E01-3 and E01-6 replace them.
 
 def test_008_short_window_cannot_be_stable_for_promotion() -> None:
     from etf_cockpit.validation.protocol import evaluate_trials
@@ -53,32 +42,6 @@ def test_008_short_window_cannot_be_stable_for_promotion() -> None:
     report = evaluate_trials(scores, spec=_spec(horizon=40, n_splits=2, test_size=10, final_test_size=10))
     assert report.uncertainty["status"] == "unavailable"
     assert "promotion_evidence_insufficient_or_unstable" in report.warnings
-
-
-# ----- REAUDIT-013: the bootstrap null is centred ------------------------------------------------
-
-def test_013_block_bootstrap_mean_equals_the_sample_mean_in_expectation() -> None:
-    # Moving (non-circular) blocks of [10, 0, 0, 10] have expected mean 10/3, not 5.
-    values = np.array([10.0, 0.0, 0.0, 10.0])
-    result = _paired_block_bootstrap(values, _spec(horizon=2, block_size=2, bootstrap_repetitions=20_000), paired_with="b")
-    from etf_cockpit.validation.protocol import _bootstrap_indices
-
-    rows = _bootstrap_indices(4, 2, 17, 20_000)
-    assert values[rows].mean() == pytest.approx(5.0, abs=0.05)
-    counts = np.bincount(rows.ravel(), minlength=4) / rows.size
-    assert counts == pytest.approx(np.full(4, 0.25), abs=0.01)  # every date equally likely: edges included
-    assert result["mean"] == 5.0
-
-
-def test_013_null_rejection_is_near_nominal_for_a_zero_mean_process() -> None:
-    # Calibration check, not a discriminating test. Small samples (n=40, block 4) still over-reject (~9%).
-    rng = np.random.default_rng(5)
-    rejections = [
-        _paired_block_bootstrap(rng.normal(size=200), _spec(block_size=4, seed=seed, bootstrap_repetitions=199),
-                                paired_with="b")["p_value"] <= 0.05
-        for seed in range(400)
-    ]
-    assert 0.025 <= np.mean(rejections) <= 0.08  # nominal 5%; binomial noise on 400 runs
 
 
 # ----- REAUDIT-011: DSR uses non-overlapping labels only -------------------------------------------
