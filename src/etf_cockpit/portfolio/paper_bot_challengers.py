@@ -13,6 +13,7 @@ from datetime import date, datetime, timezone
 from importlib.util import find_spec
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 from etf_cockpit.core.config import load_config
@@ -83,9 +84,24 @@ def _known_prices(root: Path, cutoff: datetime, columns: Sequence[str] | None = 
     )
     if "known_at" not in frame.columns or not {"etf_id", "date"}.issubset(frame.columns):
         return frame.iloc[0:0]
-    known = frame["known_at"].map(bots._parse_timestamp)
-    keep = known.map(lambda value: value is not None and value <= cut) & frame["date"].map(lambda value: pd.notna(value) and value <= cut.date())
-    return frame.loc[keep].copy()
+    keep = _admitted(frame, cut)
+    return frame if keep.all() else frame.loc[keep].copy()  # all admitted (the nightly case): no second frame
+
+
+def _admitted(frame: pd.DataFrame, cut: datetime) -> pd.Series:
+    """Rows whose ``known_at`` parses (``_parse_timestamp``) to at or before ``cut`` and whose date is on or before its day.
+    Each distinct value is tested once (``pd.factorize``, nulls included): equal values give the same answer."""
+
+    def per_value(column: pd.Series, test) -> pd.Series:
+        codes, values = pd.factorize(column, use_na_sentinel=False)
+        return pd.Series(np.fromiter(map(test, values), dtype=bool, count=len(values))[codes], index=column.index)
+
+    def known(value) -> bool:
+        parsed = bots._parse_timestamp(value)
+        return parsed is not None and parsed <= cut
+
+    day = cut.date()
+    return per_value(frame["known_at"], known) & per_value(frame["date"], lambda value: pd.notna(value) and value <= day)
 
 
 def _eur_adjusted_prices(root: Path, cutoff: datetime) -> pd.DataFrame:

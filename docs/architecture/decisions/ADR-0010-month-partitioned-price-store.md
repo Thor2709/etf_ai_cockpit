@@ -95,8 +95,8 @@ The design record is [price-store.md](../price-store.md).
   when a commit happens during its run (the paper price book reads its known
   instruments in one call and loads on first use only as the fallback);
   `load_prices` returns
-  Python date objects, which take about 5 times the memory of the old
-  dictionary-encoded read for each row; some readers still load the whole store
+  Python date objects, one shared object per distinct session (commit 1d5d73de,
+  2026-12-11); some readers still load the whole store
   (see [price-store.md](../price-store.md), section 14). The rollout steps,
   including the one full validation scan, are in section 15.
 

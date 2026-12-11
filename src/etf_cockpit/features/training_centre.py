@@ -470,7 +470,7 @@ class LocalTrainingRegistry:
         The window is required: a use without its dates blocks every later holdout (``holdout_window_history_unverifiable``).
         """
         try:
-            dates = [date.fromisoformat(str(value)).isoformat() for value in holdout_dates]
+            dates = sorted({date.fromisoformat(str(value)).isoformat() for value in holdout_dates})  # the form _holdout_use_state verifies
         except ValueError as exc:
             raise TrainingRegistryError(f"holdout_dates must be ISO dates: {exc}") from exc
         if not dates:

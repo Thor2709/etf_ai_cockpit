@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pandas as pd
+import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
@@ -515,6 +516,22 @@ def test_a_month_rewritten_without_stamps_reads_together_with_a_stamped_month(mo
     assert after.loc[after["date"].lt(date(2026, 11, 1)), "known_at"].isna().all()
 
 
+def test_a_legacy_file_with_text_stamps_migrates_and_commits_with_the_stamps_of_the_whole_store_commit(monkeypatch, tmp_path):
+    october = _bars(["X", "Y"], pd.bdate_range("2026-10-01", "2026-10-30"))
+    october["known_at"] = (october["date"] + pd.Timedelta(hours=23)).dt.strftime("%Y-%m-%dT%H:%M:%SZ")  # an older writer's text
+    october.loc[0, "known_at"] = "not a time"
+    paths = _paths(tmp_path)
+    paths["clean_path"].parent.mkdir(parents=True)
+    october.to_parquet(paths["clean_path"], index=False)
+    expected = import_pipeline.stamp_price_availability(october, october, retrieved_at=_T0)["known_at"]  # the old rule
+
+    _commit(monkeypatch, tmp_path, _bars(["X"], pd.bdate_range("2026-11-02", "2026-11-30")), _T0, replace_ids=())
+
+    rows = _load(tmp_path, end=date(2026, 10, 31)).sort_values(["etf_id", "date"], kind="stable").reset_index(drop=True)
+    assert str(rows["known_at"].dtype) == "datetime64[ns, UTC]"
+    pd.testing.assert_series_equal(rows["known_at"], pd.to_datetime(expected, utc=True).reset_index(drop=True), check_names=False)
+
+
 def test_a_date_bounded_read_has_the_dtypes_of_the_full_read(monkeypatch, tmp_path):
     january = _bars(_IDS[:2], pd.bdate_range("2026-01-02", "2026-01-30"))
     _commit(monkeypatch, tmp_path, january.assign(volume=january["volume"].astype("int64")), _T0)
@@ -571,23 +588,17 @@ def test_a_single_instrument_read_skips_the_row_groups_of_other_instruments(monk
     groups = pq.ParquetFile(part).metadata.num_row_groups
     assert groups > 1
     full = _load(tmp_path)
-    real, filters = ds.dataset, []
+    real, read = ds.FileSystemDataset, []
 
-    class Spy:
-        def __init__(self, dataset):
-            self.dataset = dataset
+    def scanned(fragments, *args, **kwargs):  # the row groups the read scans
+        read.extend(group.id for piece in fragments for group in piece.row_groups)
+        return real(fragments, *args, **kwargs)
 
-        def to_table(self, **kwargs):
-            filters.append(kwargs.get("filter"))
-            return self.dataset.to_table(**kwargs)
-
-    monkeypatch.setattr(ds, "dataset", lambda *args, **kwargs: Spy(real(*args, **kwargs)))
+    monkeypatch.setattr(ds, "FileSystemDataset", scanned)
     one = _load(tmp_path, etf_ids=[ids[700]])
-    monkeypatch.setattr(ds, "dataset", real)
+    monkeypatch.setattr(ds, "FileSystemDataset", real)
 
     pd.testing.assert_frame_equal(one, full[full["etf_id"].eq(ids[700])].reset_index(drop=True))
-    fragment = next(ds.dataset(part, format="parquet").get_fragments())
-    read = [group.id for piece in fragment.split_by_row_group(filters[0]) for group in piece.row_groups]
     assert 0 < len(read) < groups
 
 
@@ -734,6 +745,8 @@ def _mixed_store(root: Path) -> Path:
 @pytest.mark.parametrize("filters", [
     {}, {"columns": ["close", "date", "pit_basis", "etf_id"]}, {"columns": ["etf_id", "date", "source", "currency"]},
     {"etf_ids": ["A", "C"]}, {"start": date(2025, 11, 28), "end": date(2025, 12, 31)}, {"start": date(2026, 1, 1)},
+    {"etf_ids": ["C", "B"], "start": date(2026, 1, 1)}, {"etf_ids": ["A"], "end": date(2025, 12, 1), "columns": ["date", "close"]},
+    {"etf_ids": ["Z"]}, {"etf_ids": ["A", "B", "C"], "start": date(2025, 11, 28), "end": date(2026, 1, 5)},
 ])
 def test_the_lean_read_returns_the_frame_of_the_earlier_read_with_one_date_object_per_session(tmp_path, filters):
     path = _mixed_store(tmp_path)
@@ -756,3 +769,40 @@ def test_the_lean_read_keeps_the_synthetic_gate_of_the_default_path(monkeypatch,
 
     pd.testing.assert_frame_equal(frame, _reference_load(path, columns, gate=config), check_exact=True)
     assert len(frame) == (11 if allow_synthetic else 9)
+
+
+class _RecordedScan:
+    """A dataset whose ``to_table`` calls are recorded as (source, filter); everything else is the dataset itself."""
+
+    def __init__(self, inner, source: str, seen: list) -> None:
+        self._inner, self._source, self._seen = inner, source, seen
+
+    def __getattr__(self, name: str):
+        return getattr(self._inner, name)
+
+    def to_table(self, *args, **kwargs):
+        self._seen.append((self._source, kwargs.get("filter")))
+        return self._inner.to_table(*args, **kwargs)
+
+
+@pytest.mark.parametrize("filters", [{"etf_ids": ["A", "C"]}, {"start": date(2025, 12, 1)}, {"etf_ids": ["B"], "end": date(2025, 12, 31)}])
+def test_a_filtered_read_scans_the_parts_without_a_row_filter(monkeypatch, tmp_path, filters):
+    """A row filter in the parquet scan left the scanned buffers where the sorted table could not reuse them: an
+    all-column read of the 4,260 enabled ids took 7.4 GB, the unfiltered read 4.4 GB (21.7 M rows, 2026-12-11). The
+    scan reads the row groups that the statistics keep; the rows are selected on the key columns."""
+
+    path = _mixed_store(tmp_path)
+    expected = _reference_load(path, **filters)
+    seen: list = []
+    real_dataset, real_files = duckdb_store.ds.dataset, duckdb_store.ds.FileSystemDataset
+
+    def dataset(source, *args, **kwargs):
+        return _RecordedScan(real_dataset(source, *args, **kwargs), "table" if isinstance(source, pa.Table) else "parts", seen)
+
+    monkeypatch.setattr(duckdb_store.ds, "dataset", dataset)
+    monkeypatch.setattr(duckdb_store.ds, "FileSystemDataset", lambda *args, **kwargs: _RecordedScan(real_files(*args, **kwargs), "parts", seen))
+
+    frame = duckdb_store.load_prices(path, **filters)
+
+    pd.testing.assert_frame_equal(frame, expected, check_exact=True)
+    assert [row_filter is None for source, row_filter in seen if source == "parts"] == [True]  # one scan, no row filter

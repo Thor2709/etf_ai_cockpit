@@ -33,6 +33,7 @@ from etf_cockpit.data.duckdb_store import (
     load_holdings,
     load_prices,
     migrate_price_store,
+    price_manifest_path,  # noqa: F401 - the store API for presentation (app.state), which must not import data
     price_store_digest,
     price_store_index,
 )

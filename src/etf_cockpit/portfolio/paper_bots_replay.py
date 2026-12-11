@@ -95,6 +95,10 @@ def run_historical_replay(
         book = price_book if price_book is not None else execution.PriceBook.from_root(
             project_root, reconstructed=True, eager=survivorship_mode != STRICT_MODE,  # only that mode needs first_price_dates
         )
+        if isinstance(frame, pd.DataFrame) and "instrument_id" in frame.columns:  # every replayed instrument, one read
+            book.preload(frame["instrument_id"].dropna().astype(str))
+        if book.error is not None:  # unusable rows: as the whole-store book, before any replay state is written
+            return execution.ExecutionRunResult("unavailable", "replay", bots._time_text(cutoff), reason=book.error, label=track.label)
         if survivorship_mode != STRICT_MODE:
             membership = membership.with_price_history(book.first_price_dates(), survivorship_mode)
         failure = replay_preflight(frame, membership, book, cutoff)
