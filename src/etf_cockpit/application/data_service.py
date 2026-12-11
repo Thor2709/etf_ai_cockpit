@@ -683,7 +683,7 @@ class DataService:
             publish_guard=publish_guard,
         )
         initialise_store(self.config, force_sample=force_sample, publish_guard=publish_guard)
-        prices = load_prices(config=self.config)
+        prices = load_prices(config=self.config, columns=["etf_id"])  # T-J11b (X-18): only emptiness is read
         self.last_operation_succeeded = not prices.empty
         self.last_operation_status = "available" if self.last_operation_succeeded else "unavailable"
         self.last_operation_reason = str(prices.attrs.get("reason", "")) if prices.empty else ""
