@@ -528,9 +528,11 @@ Two behaviours of the refresh follow from the delta commit:
     1,655 MB, 68 s, against above 7,376 MB for the same gate with
     `load_inputs`; feature vintage read 471 MB, 4 s; read of the enabled ids
     with the configuration 5,227 MB, 42 s; `known_prices` for the challengers
-    5,630 MB, 24 s. The score run went above its limit (6,798 MB, after 48 s),
-    its stage-by-stage replay above 6,551 MB and the snapshot build above
-    7,290 MB: their peaks below 9,000 MB are not measured.
+    5,630 MB, 24 s. The score run reads the store twice (one generation): a few
+    columns of every enabled id, then every column of the ids its sessions can
+    keep; forward run of 2026-12-08: 6,244 MB, 268 s (before: above its limit of
+    6,798 MB, after 48 s). Its stage-by-stage replay went above 6,551 MB and the
+    snapshot build above 7,290 MB: their peaks below 9,000 MB are not measured.
 - A dividend or split writes every month in which the instrument has rows, each
   month whole. The cost on the real store is not measured yet.
 - The legacy files stay on disk until the rollout removes them. They are stale

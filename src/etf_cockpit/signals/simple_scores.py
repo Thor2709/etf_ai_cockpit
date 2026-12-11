@@ -1764,7 +1764,7 @@ def build_universe_simple_scores(
         )
         if stock_decision_time is not None:
             known &= dates <= pd.to_datetime(stock_decision_time, utc=True)
-        prices = with_as_traded_factors(prices).loc[known].copy()
+        prices = with_as_traded_factors(prices).take(known.to_numpy().nonzero()[0])  # .loc[known].copy() without its second copy
     latest_prices = _latest_price_lookup(prices)
     price_quality = _price_quality_lookup(prices)
     liquidity = _price_liquidity_lookup(
@@ -4966,9 +4966,9 @@ def _candidate_revision_why(row: pd.Series) -> str:
 def _latest_price_lookup(prices: pd.DataFrame) -> dict[str, dict[str, object]]:
     if prices.empty or not {"etf_id", "date"}.issubset(prices.columns):
         return {}
-    frame = prices.copy()
+    price_column = "adjusted_close" if "adjusted_close" in prices else "close"
+    frame = prices[[name for name in ("etf_id", "date", price_column) if name in prices.columns]].copy()  # the columns read below
     frame["date"] = pd.to_datetime(frame["date"], errors="coerce")
-    price_column = "adjusted_close" if "adjusted_close" in frame else "close"
     rows = (
         frame.dropna(subset=["date"])
         .sort_values(["etf_id", "date"])
@@ -4987,7 +4987,7 @@ def _latest_price_lookup(prices: pd.DataFrame) -> dict[str, dict[str, object]]:
 def _price_quality_lookup(prices: pd.DataFrame) -> dict[str, dict[str, object]]:
     if prices.empty or not {"etf_id", "date"}.issubset(prices.columns):
         return {}
-    frame = prices.copy()
+    frame = prices[[name for name in ("etf_id", "date", "adjusted_close", "is_adjusted") if name in prices.columns]].copy()  # the columns read below
     frame["date"] = pd.to_datetime(frame["date"], errors="coerce")
     if "adjusted_close" not in frame:
         frame["adjusted_close"] = pd.NA
@@ -5034,7 +5034,7 @@ def _price_liquidity_lookup(
 
     if prices.empty or not {"etf_id", "date", "close", "volume"}.issubset(prices.columns):
         return {}
-    frame = prices.copy()
+    frame = prices[[name for name in ("etf_id", "date", "close", "high", "low", "volume", "currency") if name in prices.columns]].copy()  # the columns read below
     frame["date"] = pd.to_datetime(frame["date"], errors="coerce")
     for column in ("close", "high", "low", "volume"):
         if column not in frame:

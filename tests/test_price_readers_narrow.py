@@ -73,6 +73,98 @@ def test_backfill_reads_the_month_store_for_the_enabled_ids_only_and_scores_as_t
     pd.testing.assert_frame_equal(left, right)  # same run ids, input hashes and scores
 
 
+def _hard_case_store(tmp_path: Path, config) -> tuple[Path, str]:
+    """A month store with the hard cases, its rows as written (migrated, no commit stamping); returns it and the enabled
+    id that the listing history leaves out. Instruments: VWCE, two ETFs (one with a revised bar and a conflicting
+    duplicate key), two stocks (one switches currency), the unlisted id (late ``known_at``), an id outside the universe;
+    every other enabled id has no rows."""
+
+    unlisted = [item for item in _eur_stocks(config) if item not in set(_prices(config)["etf_id"])][0]
+    frame = pd.concat([_prices(config), _series(unlisted, CALENDAR, 7), _series("NOT_IN_THE_UNIVERSE", CALENDAR, 8)],
+                      ignore_index=True)
+    days = pd.to_datetime(frame["date"])
+    frame["known_at"] = (days + pd.Timedelta(days=1, hours=6)).dt.tz_localize("UTC")
+    frame["available_at"] = (days + pd.Timedelta(hours=22)).dt.tz_localize("UTC")
+    frame["provider"], frame["actions_evidenced"] = "yfinance", True
+    etf, _other_etf, stock = sorted(set(frame["etf_id"]) - {"VWCE", unlisted, "NOT_IN_THE_UNIVERSE"})[:3]
+    revised = frame.index[frame["etf_id"].eq(etf)][-30]
+    frame.loc[revised, ["close", "adjusted_close"]] *= 1.01
+    frame.loc[revised, "known_at"] += pd.Timedelta(days=40)  # a later revision of one bar
+    duplicate = frame.loc[[frame.index[frame["etf_id"].eq(etf)][-50]]].assign(close=1.0, adjusted_close=1.0)
+    frame.loc[frame.index[frame["etf_id"].eq(stock)][-20:], "currency"] = "USD"  # mixed currencies
+    frame.loc[frame["etf_id"].eq(unlisted), "known_at"] = pd.Timestamp("2042-01-01", tz="UTC")  # after the forward run: late, never scored
+    frame = pd.concat([frame, duplicate], ignore_index=True)  # a conflicting duplicate key: validation blocks it
+    legacy = tmp_path / "legacy.parquet"
+    duckdb_store.write_prices(frame, legacy)
+    path = tmp_path / "validated" / "prices_daily.parquet"
+    assert duckdb_store.migrate_price_store(legacy, path)
+    return path, unlisted
+
+
+def _eur_stocks(config) -> list[str]:
+    return [item.id for item in config.universe.etfs if item.id in config.universe.enabled_ids and item.currency == "EUR"
+            and item.instrument_type == "stock"]
+
+
+@pytest.mark.parametrize("forward", [False, True])
+def test_backfill_reads_every_column_only_for_the_ids_a_session_can_keep_and_scores_as_the_whole_read(
+    monkeypatch, tmp_path, forward
+) -> None:
+    from datetime import datetime, timezone
+
+    from etf_cockpit.data.replay_membership import ListingHistory
+    from tests._pit_listing import listed_since
+
+    config = load_config()
+    path, unlisted = _hard_case_store(tmp_path / "store", config)
+    monkeypatch.setattr(duckdb_store, "PRICE_PARQUET", path)
+    history = listed_since([item.id for item in config.universe.etfs if item.id != unlisted])
+    monkeypatch.setattr(ListingHistory, "from_root", classmethod(lambda cls, _root, **_: history))
+    start, end = (AS_OF, AS_OF) if forward else (date(2022, 3, 1), AS_OF)
+    run = {"every": 1 if forward else 20, "fx_rates": pd.DataFrame(), "config": config,
+           "completed_at": datetime(2041, 1, 1, tzinfo=timezone.utc) if forward else None}
+    hist = score_backfill._historical_config(config, history)
+    # The old read: every column of every enabled id, as the run read the store before.
+    whole = score_backfill.backfill_score_history(
+        tmp_path / "whole", start, end, prices=duckdb_store.load_prices(config=hist, etf_ids=hist.universe.enabled_ids), **run)
+    seen: list[dict] = []
+    _spy(monkeypatch, score_backfill, seen)
+    narrow = score_backfill.backfill_score_history(tmp_path / "narrow", start, end, **run)
+
+    assert whole.status == narrow.status == "available"
+    wide = [item for item in seen if item.get("columns") is None]
+    assert len(wide) == 1 and unlisted not in wide[0]["etf_ids"] and "VWCE" in wide[0]["etf_ids"]
+    for load in (backfill_store.load_backfill_score_history, backfill_store.load_backfill_eligibility):
+        pd.testing.assert_frame_equal(load(tmp_path / "narrow", backfill_store.STORE_PROVENANCES),
+                                      load(tmp_path / "whole", backfill_store.STORE_PROVENANCES))
+    assert backfill_store.load_backfill_manifest(tmp_path / "narrow") == backfill_store.load_backfill_manifest(tmp_path / "whole")
+    log = backfill_store.load_backfill_eligibility(tmp_path / "narrow", backfill_store.STORE_PROVENANCES)
+    assert log.loc[log["instrument_id"].eq(unlisted), "reasons"].str.startswith("excluded").all()
+
+
+def test_the_backfill_store_loaders_hand_back_the_arrow_buffers_of_their_read(monkeypatch, tmp_path) -> None:
+    # The 2.0 M row eligibility log held 1.2 GB of freed Arrow buffers in the default pool after its read (measured
+    # 2026-12-11; frame 0.16 GB): the score run kept them to its end.
+    import pyarrow as pa
+
+    log = pd.DataFrame({"as_of_date": ["2022-06-30"] * 3, "instrument_id": ["A", "B", "C"], "eligible": [True, False, True],
+                        "provenance": backfill_store.BACKFILL_PROVENANCE})
+    backfill_store.write_backfill_store(tmp_path, log.rename(columns={"eligible": "rank"}), log, {})
+    released: list[str] = []
+
+    class Pool:
+        def release_unused(self) -> None:
+            released.append("released")
+
+    monkeypatch.setattr(pa, "default_memory_pool", Pool)
+    history = backfill_store.load_backfill_score_history(tmp_path)
+    eligibility = backfill_store.load_backfill_eligibility(tmp_path)
+
+    assert released == ["released", "released"]
+    pd.testing.assert_frame_equal(eligibility, log)
+    assert list(history["instrument_id"]) == ["A", "B", "C"]
+
+
 def test_the_snapshot_asks_for_the_enabled_ids_only(monkeypatch) -> None:
     config = load_config()
     asked: list[object] = []
