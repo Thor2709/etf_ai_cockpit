@@ -36,6 +36,7 @@ from etf_cockpit.analysis.stock_metrics import (
 from etf_cockpit.core.atomic_io import atomic_write_bytes, parquet_payload, validate_parquet_file
 from etf_cockpit.core.paths import ROOT
 from etf_cockpit.data import stock_sources as src
+from etf_cockpit.data.duckdb_store import load_prices, price_manifest_path
 from etf_cockpit.data.fundamentals import CONSTITUENT_METRIC_KEYS, CONSTITUENT_METRICS_PATH, write_constituent_metrics
 from etf_cockpit.data.esef_provider import fetch_stock_fundamentals as fetch_esef_fundamentals
 from etf_cockpit.data.fx_data import load_fx_rates
@@ -945,8 +946,13 @@ def produce_constituent_metrics(
             except Exception as exc:
                 return f"{path.name} is unreadable ({type(exc).__name__})"
     frame, snapshots, fx = read_periods(root), read_snapshots(root), read_fx(root)
-    prices = with_as_traded_factors(pd.read_parquet(price_path)) if price_path.is_file() else pd.DataFrame()
     wanted = sorted({str(item) for item in instrument_ids})
+    prices = pd.DataFrame()
+    if wanted and (price_path.is_file() or price_manifest_path(price_path).is_file()):  # no target reads no prices
+        try:  # only the target instruments, each with its whole history (as-traded factors, month-end series, trailing dividends)
+            prices = with_as_traded_factors(load_prices(price_path, etf_ids=wanted))
+        except Exception as exc:
+            return f"{price_path.name} is unreadable ({type(exc).__name__})"
     by_instrument = prices.groupby(prices["etf_id"].astype(str).to_numpy(), sort=False).indices if "etf_id" in prices else {}
     frame_rows, snapshot_rows = group_rows(frame), group_rows(snapshots)
     rows: list[dict[str, Any]] = []

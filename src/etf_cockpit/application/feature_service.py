@@ -106,7 +106,7 @@ class FeatureService:
         publish: bool = True,
     ) -> pd.DataFrame:
         settings_identity = current_settings_identity()
-        source = prices if prices is not None else load_prices(config=self.config)
+        source = prices if prices is not None else load_prices(config=self.config, columns=_FEATURE_PRICE_COLUMNS)
         # T-J11b (X-18): only the columns that the features, the EUR basis, the FX gate and the cache binding read.
         frame = source[[name for name in _FEATURE_PRICE_COLUMNS if name in source.columns]].copy()
         if "volume" not in frame.columns:

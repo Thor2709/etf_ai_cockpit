@@ -274,7 +274,9 @@ def backfill_score_history(
     config = config or load_config()
     membership = ListingHistory.from_root(root, reconstructed=True)  # replay track: licensed history at its effective dates (OD-1 = b)
     config = _historical_config(config, membership)
-    frame = load_prices(config=config) if prices is None else prices.copy()
+    # Only the enabled ids, whole history: the next lines keep exactly these ids, and the split factors and the inputs hash read each one's full series.
+    # (`or None`: load_prices cannot filter on an empty id list.)
+    frame = load_prices(config=config, etf_ids=config.universe.enabled_ids or None) if prices is None else prices.copy()
     if frame.empty or not {"etf_id", "date", "adjusted_close"}.issubset(frame.columns):
         return BackfillResult("unavailable", None, reason="No stored price history to score.")
     frame["date"] = _as_dates(frame["date"])

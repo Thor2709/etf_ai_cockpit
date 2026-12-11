@@ -157,7 +157,7 @@ def _build_snapshot(
             raise
         data_service.update_prices(force_sample=force_sample)
     current_ids = set(config.universe.enabled_ids)
-    prices = data_service.load_prices()
+    prices = data_service.load_prices(sorted(current_ids) or None)  # an empty id list is no filter value: nothing enabled reads as before
     if not prices.empty and "etf_id" in prices:
         # Two steps: the unfiltered table is released before the copy is made, so at most two tables exist (T-J11b, X-18).
         prices = prices[prices["etf_id"].astype(str).isin(current_ids)]

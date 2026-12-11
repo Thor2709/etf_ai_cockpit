@@ -65,6 +65,7 @@ from etf_cockpit.analysis.stock_labels import sector_label
 from etf_cockpit.analysis.stock_universe import StockRecord, build_universe_evidence
 from etf_cockpit.core.code_digest import code_digest
 from etf_cockpit.core.paths import CONFIG_DIR
+from etf_cockpit.data.duckdb_store import load_prices, price_manifest_path, read_price_manifest
 from etf_cockpit.data.ecb_cash import CASH_RATES_FILE, forward_cash_returns
 from etf_cockpit.data.local_storage import TransactionalStore
 from etf_cockpit.data.fx_data import EurRateBook, load_fx_rates, major_currency
@@ -129,6 +130,25 @@ def _read_table(path: Path | None, columns: frozenset[str] | None = None) -> pd.
         return pd.read_csv(path, usecols=None if columns is None else columns.__contains__)
     names = None if columns is None else [name for name in pyarrow.parquet.read_schema(path).names if name in columns]
     return pd.read_parquet(path, columns=names)
+
+
+def _read_prices(path: Path) -> pd.DataFrame:
+    """The stored price table: the month store of the parquet ``path`` when there is one, else the file as ``_read_table``.
+
+    The month store is read through ``load_prices`` (same columns, file order); ``date`` stays the datetime column the file gave.
+    """
+
+    manifest = read_price_manifest(path) if path.suffix.lower() == ".parquet" else None
+    if manifest is None:
+        return _read_table(path, _PRICE_COLUMNS)
+    first = next(iter(json.loads(manifest)["months"].values()), None)
+    if first is None:
+        return pd.DataFrame()
+    names = pyarrow.parquet.read_schema(price_manifest_path(path).parent / first["file"]).names
+    prices = load_prices(path, columns=[name for name in names if name in _PRICE_COLUMNS])
+    if "date" in prices:
+        prices["date"] = pd.to_datetime(prices["date"])
+    return prices
 
 
 def _load_membership(
@@ -908,7 +928,7 @@ def build_rank_validation_report(
     if not selected_years or any(value <= 0 for value in selected_years):
         raise ValueError("years must contain positive integers")
     prices_file = Path(prices_path) if prices_path is not None else resolved_root / _PRICE_RELATIVE
-    prices = _read_table(prices_file, _PRICE_COLUMNS)
+    prices = _read_prices(prices_file)
     if "instrument_id" not in prices and "etf_id" in prices:  # the stored price file names its id column etf_id
         prices = prices.rename(columns={"etf_id": "instrument_id"})
     costs = _read_table(Path(costs_path) if costs_path is not None else None)
