@@ -33,7 +33,14 @@ from etf_cockpit.core.config import load_config
 from etf_cockpit.data.duckdb_store import SYNTHETIC_PRICE_SOURCES, load_prices
 from etf_cockpit.data.fx_data import EurRateBook, load_fx_rates, major_currency
 from etf_cockpit.data.import_pipeline import RECONSTRUCTED_PIT, _aware_utc, reconstructed_price_availability
-from etf_cockpit.data.replay_membership import ETF_UNIVERSE_CAVEAT, OBSERVED_TRADING_STATUS, ListingHistory, _timestamp
+from etf_cockpit.data.replay_membership import (
+    ETF_UNIVERSE_CAVEAT,
+    OBSERVED_TRADING_COLUMNS,
+    OBSERVED_TRADING_STATUS,
+    ListingHistory,
+    _timestamp,
+    stored_price_columns,
+)
 from etf_cockpit.data.score_history_backfill import (
     STORE_PROVENANCES,
     load_backfill_eligibility,
@@ -47,7 +54,10 @@ CALENDAR_INSTRUMENT_ID = "VWCE"
 _CONFIG_NAME = "data_readiness_v1.yaml"
 # The data root (ETF_COCKPIT_ROOT) may be a checkout without this file: fall back to the configs next to this code.
 CONFIG_PATH = CONFIG_DIR / _CONFIG_NAME if (CONFIG_DIR / _CONFIG_NAME).is_file() else CODE_CONFIG_DIR / _CONFIG_NAME
-PRICES_RELATIVE_PATH = Path("data") / "clean" / "prices.parquet"
+# The month store of the validated path is the only one a commit writes; the single files are stale or gone.
+PRICES_RELATIVE_PATH = Path("data") / "validated" / "prices" / "prices_daily.parquet"
+# Every price column the checks read (``_Context``, ``_price_rows``, ``with_observed_trading``); the others stay unread.
+_PRICE_COLUMNS = (*OBSERVED_TRADING_COLUMNS, "known_at", "pit_basis", "adjusted_close", "currency")
 FX_RELATIVE_PATH = Path("data") / "clean" / "fx.parquet"
 INDEX_COVERAGE_RELATIVE_PATH = Path("data/derived/universe_membership/index_coverage.parquet")
 # Index scopes currently declared in universe_membership_v1.yaml; venue listing scopes are not index cohorts.
@@ -165,17 +175,39 @@ def load_inputs(root: Path, *, reconstructed_prices: bool = False) -> ReadinessI
     eligibility = attempt("eligibility", lambda: load_backfill_eligibility(root, STORE_PROVENANCES))
     inputs.eligibility = eligibility if eligibility is not None else pd.DataFrame()
     inputs.manifest = attempt("manifest", lambda: load_backfill_manifest(root)) or {}
-    prices = attempt("prices", lambda: load_prices(root / PRICES_RELATIVE_PATH))
+    def prices_input():
+        path = root / PRICES_RELATIVE_PATH
+        names = stored_price_columns(path)  # FileNotFoundError(path) when nothing is stored: nothing is created
+        return load_prices(path, columns=[name for name in _PRICE_COLUMNS if name in names])
+
+    prices = attempt("prices", prices_input)
     inputs.prices = prices if prices is not None else pd.DataFrame()
     fx_path = root / FX_RELATIVE_PATH
     fx = attempt("fx", lambda: load_fx_rates(fx_path) if fx_path.is_file() else pd.DataFrame())
     inputs.fx = fx if fx is not None else pd.DataFrame()
     def membership_input():
-        return ListingHistory.from_root(root).with_observed_trading(inputs.prices, load_config(root / "configs"))
+        # Not ``from_root``: its price read would be replaced by the frame already loaded.
+        return ListingHistory._listing_records(root).with_observed_trading(inputs.prices, load_config(root / "configs"))
 
     inputs.membership = attempt("membership", membership_input)
     coverage_path = root / INDEX_COVERAGE_RELATIVE_PATH
     inputs.index_coverage = attempt("index_coverage", lambda: pd.read_parquet(coverage_path))
+    return inputs
+
+
+def load_benchmark_inputs(root: Path) -> ReadinessInputs:
+    """Only the benchmark's ``etf_id`` and ``date`` rows, which is all the decision-session lookup reads.
+
+    An unreadable store leaves ``prices`` empty with its reason, as ``load_inputs`` does.
+    """
+
+    inputs = ReadinessInputs()
+    try:
+        inputs.prices = load_prices(
+            Path(root) / PRICES_RELATIVE_PATH, columns=["etf_id", "date"], etf_ids=[CALENDAR_INSTRUMENT_ID]
+        )
+    except Exception as exc:
+        inputs.unavailable["prices"] = f"{type(exc).__name__}: {str(exc)[:160]}"
     return inputs
 
 
@@ -787,6 +819,7 @@ __all__ = [
     "ReadinessReport",
     "ReadinessThresholds",
     "evaluate_readiness",
+    "load_benchmark_inputs",
     "load_inputs",
     "load_thresholds",
     "paper_bot_readiness_failure",

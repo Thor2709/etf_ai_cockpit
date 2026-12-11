@@ -205,9 +205,10 @@ def _build_as_of(config: Any) -> date:
     """
 
     ids = set(config.universe.enabled_ids)
-    prices = load_prices(config=config)
-    if not prices.empty and "etf_id" in prices:
-        prices = prices[prices["etf_id"].astype(str).isin(ids)]
+    if not ids:  # no stored row and no candidate counts
+        return date.today()
+    # Enabled ids and the columns of the schema check below; the date is the only value read.
+    prices = load_prices(config=config, columns=sorted(REQUIRED_PRICE_COLUMNS), etf_ids=ids)
     candidates = load_candidate_price_snapshot()
     if not candidates.empty and {"etf_id", "date"}.issubset(candidates.columns):
         existing = set(prices.get("etf_id", pd.Series(dtype=str)).astype(str))
@@ -247,7 +248,7 @@ def _decision_session(root: Path, clock: Callable[[], datetime]) -> tuple[date, 
     require_storage_root(root)  # the store read below is import-scoped, as the replaced build checked
     report_date = _build_as_of(_new_session(root).snapshot.config)
     now = clock()
-    day = _latest_completed_session(data_readiness.load_inputs(root), report_date, now)
+    day = _latest_completed_session(data_readiness.load_benchmark_inputs(root), report_date, now)
     return day, _is_new_session(load_backfill_score_history(root, STORE_PROVENANCES), day)
 
 
