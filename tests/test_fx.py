@@ -8,7 +8,7 @@ import math
 import pandas as pd
 import pytest
 
-from etf_cockpit.data.fx_data import build_fx_rate_snapshot, fx_cross_rate, validate_fx_rates
+from etf_cockpit.data.fx_data import _fx_rate_consistency_errors, build_fx_rate_snapshot, fx_cross_rate, validate_fx_rates
 from etf_cockpit.application.portfolio_views import project_portfolio_currency as facade_project_portfolio_currency
 from etf_cockpit.portfolio.currency import project_portfolio_currency
 from etf_cockpit.portfolio.costs import CostEstimate, PortfolioCostEstimate
@@ -231,3 +231,49 @@ def _analysis(source_as_of: str) -> PortfolioAnalysis:
         overlap=None,  # type: ignore[arg-type]
         holdings=(holding,),
     )
+
+
+@pytest.mark.parametrize("dates", ["date objects", "datetime64"])
+def test_the_consistency_errors_keep_their_text_order_and_tolerances(dates) -> None:
+    """Pinned with the check before it read plain lists (ac7a6b1b): the same strings in the same order."""
+
+    rows = [
+        (date(2026, 1, 8), "EUR", "USD", 1.1),  # out of date order
+        (date(2026, 1, 2), "EUR", "USD", 1.1),
+        (date(2026, 1, 2), "USD", "EUR", 1 / 1.1 * (1 + 0.9e-6)),  # reciprocal just inside
+        (date(2026, 1, 5), "EUR", "USD", 1.1),
+        (date(2026, 1, 5), "USD", "EUR", 1 / 1.1 * (1 + 1.1e-6)),  # reciprocal just outside
+        (date(2026, 1, 6), "EUR", "USD", 1.1),
+        (date(2026, 1, 6), "USD", "GBP", 0.8),
+        (date(2026, 1, 6), "EUR", "GBP", 0.88 * (1 + 0.9e-6)),  # triangle just inside
+        (date(2026, 1, 7), "EUR", "USD", 1.1),
+        (date(2026, 1, 7), "USD", "GBP", 0.8),
+        (date(2026, 1, 7), "EUR", "GBP", 0.88 * (1 + 1.1e-6)),  # triangle just outside
+        (date(2026, 1, 8), "EUR", "USD", 1.2),  # duplicate date and pair: the later row counts
+        (date(2026, 1, 8), "USD", "EUR", 1 / 1.2),
+        (date(2026, 1, 9), "EUR", "USD", float("nan")),
+        (date(2026, 1, 9), "USD", "EUR", 0.9),
+        (date(2026, 1, 12), "EUR", "EUR", 1 + 0.9e-6),  # same currency: absolute tolerance
+        (date(2026, 1, 12), "GBP", "GBP", 1 + 1.1e-6),
+        (None, "EUR", "USD", 5.0),  # no date: in no day
+        (date(2026, 1, 13), "CHF", "JPY", 170.0),  # one pair on its day
+    ]
+    frame = pd.DataFrame(rows, columns=["as_of_date", "base_currency", "quote_currency", "rate"])
+    if dates == "datetime64":
+        frame["as_of_date"] = pd.to_datetime(frame["as_of_date"])
+    day = {day: f"2026-01-{day:02d}" + (" 00:00:00" if dates == "datetime64" else "") for day in (5, 7, 9, 12)}
+
+    assert _fx_rate_consistency_errors(frame) == [
+        f"FX reciprocal quotes EUR/USD and USD/EUR are inconsistent on {day[5]}.",
+        f"FX reciprocal quotes USD/EUR and EUR/USD are inconsistent on {day[5]}.",
+        f"FX triangular/cycle quotes are inconsistent for EUR/USD on {day[5]}.",
+        f"FX triangular/cycle quotes are inconsistent for USD/EUR on {day[5]}.",
+        f"FX triangular/cycle quotes are inconsistent for GBP/USD on {day[7]}.",
+        f"FX triangular/cycle quotes are inconsistent for USD/GBP on {day[7]}.",
+        f"FX reciprocal quotes EUR/USD and USD/EUR are inconsistent on {day[9]}.",
+        f"FX reciprocal quotes USD/EUR and EUR/USD are inconsistent on {day[9]}.",
+        f"FX triangular/cycle quotes are inconsistent for EUR/USD on {day[9]}.",
+        f"FX triangular/cycle quotes are inconsistent for USD/EUR on {day[9]}.",
+        f"FX triangular/cycle quotes are inconsistent for USD/EUR on {day[9]}.",
+        f"FX same-currency rate GBP/GBP must equal 1 on {day[12]}.",
+    ]

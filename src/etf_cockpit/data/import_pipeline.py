@@ -5,7 +5,9 @@ import dataclasses
 import hashlib
 import json
 import shutil
+from collections import deque
 from collections.abc import Collection
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -70,6 +72,7 @@ _ACTION_DOWNLOAD_PROVIDERS = frozenset({"yfinance", "universe_fetch"})
 _REVISION_COLUMNS = ("open", "high", "low", "close", "volume", "currency", "is_adjusted",
                      "dividends", "stock_splits", "capital_gains")
 RECONSTRUCTED_PIT = "reconstructed"
+_PART_WRITERS = 4  # month parts serialised, hashed, written and checked at the same time (pyarrow frees the GIL)
 
 
 def stamp_price_availability(
@@ -192,7 +195,8 @@ def _keys(frame: pd.DataFrame) -> pd.MultiIndex:
     column = next((name for name in ("etf_id", "instrument_id") if name in frame), None)
     if column is None:
         raise ValueError("Price rows need an etf_id or instrument_id column for per-bar stamps.")
-    return pd.MultiIndex.from_arrays([frame[column].astype(str), pd.to_datetime(frame["date"]).dt.normalize()])
+    sessions = pd.to_datetime(frame["date"], cache=False).dt.normalize()  # no Timestamp object per row
+    return pd.MultiIndex.from_arrays([frame[column].astype(str), sessions])
 
 
 def _utc(frame: pd.DataFrame, column: str) -> pd.Series:
@@ -233,9 +237,10 @@ def _session_gross(
                                 "adjusted": pd.to_numeric(before["adjusted_close"], errors="coerce").to_numpy()},
                                index=pd.RangeIndex(-len(before), 0))
         ordered = pd.concat([context, ordered])
-    groups = ordered.sort_values(["id", "session"], kind="stable").groupby("id", sort=False)
-    gross = ordered["adjusted"] / groups["adjusted"].shift(1).sort_index()
-    return gross.loc[frame.index], (groups.cumcount() > 0).sort_index().loc[frame.index]
+    ordered = ordered.sort_values(["id", "session"], kind="stable")
+    previous = ordered["id"].eq(ordered["id"].shift(1))  # the row before is the same instrument's (no groupby)
+    gross = ordered["adjusted"] / ordered["adjusted"].shift(1).where(previous)
+    return gross.sort_index().loc[frame.index], previous.sort_index().loc[frame.index]
 
 
 def commit_price_import(
@@ -282,7 +287,8 @@ def _commit_locked(
     # C1: only a download that asked for actions is action evidence; a local file never is.
     claimed = incoming if result.provider_name in _ACTION_DOWNLOAD_PROVIDERS else incoming.assign(actions_evidenced=False)
     stored = json.loads(current)["months"] if current else {}
-    months = _commit_months(claimed, stored, manifest_path.parent, generation, now, replace_ids)
+    with ThreadPoolExecutor(max_workers=_PART_WRITERS) as pool:  # a failure waits for the parts being written
+        months = _commit_months(claimed, stored, manifest_path.parent, generation, now, replace_ids, pool)
     changed = current is None or months != stored  # no part changed: no new generation, the rollback target stays
     if changed:
         written = [entry for month, entry in months.items() if stored.get(month) != entry]
@@ -346,9 +352,10 @@ def _commit_locked(
 
 def _commit_months(
     incoming: pd.DataFrame, stored: dict[str, dict], directory: Path, generation: int, now: datetime,
-    replace_ids: Collection[str] | None,
+    replace_ids: Collection[str] | None, pool: ThreadPoolExecutor,
 ) -> dict[str, dict]:
-    """The new manifest months; holds the incoming rows plus one month at a time.
+    """The new manifest months; holds the incoming rows plus one month at a time, and the months of up to
+    ``_PART_WRITERS`` parts that ``pool`` writes meanwhile (a part's bytes depend on its month alone).
 
     Months from the first changed one on are visited in order, carrying the last bar per instrument of the old and
     the new store (``stored_before``/``incoming_before``); an untouched month there is read for those bars only, unless
@@ -370,6 +377,7 @@ def _commit_months(
     earlier = sorted(months, reverse=True)
     old_last = new_last = None
     searched: set[str] = set()
+    writing: deque[Future] = deque()
     for month in sorted(month for month in set(stored) | set(by_month) if first is not None and month >= first):
         entry = stored.get(month)
         if month not in touched:  # delta: unchanged month, only its last bars
@@ -413,8 +421,11 @@ def _commit_months(
         stamped = _with_stamps(new, stamps)
         if stamped.empty:
             continue
-        months[month] = write_price_part(directory, month, generation, stamped, unchanged=entry)
-    return months
+        while len(writing) >= _PART_WRITERS:  # bounded memory; a failed write stops the commit here
+            writing.popleft().result()
+        writing.append(pool.submit(write_price_part, directory, month, generation, stamped, unchanged=entry))
+        months[month] = writing[-1]
+    return {month: entry.result() if isinstance(entry, Future) else entry for month, entry in months.items()}
 
 
 def _changed_bars(old: pd.DataFrame | None, new: pd.DataFrame | None) -> set[str]:
@@ -442,7 +453,8 @@ def _last_bars(frame: pd.DataFrame | None, id_column: str) -> pd.DataFrame | Non
     bars = pd.DataFrame({"id": frame[id_column].astype(str).to_numpy(),
                          "date": pd.to_datetime(frame["date"], cache=False).dt.normalize().to_numpy(),
                          "adjusted_close": frame["adjusted_close"].to_numpy()})
-    return bars.sort_values(["id", "date"], kind="stable").groupby("id", sort=False).tail(1)
+    bars = bars.sort_values(["id", "date"], kind="stable")
+    return bars[bars["id"].ne(bars["id"].shift(-1)).to_numpy()]  # each instrument's last row (no groupby)
 
 
 def _later(last: pd.DataFrame | None, newer: pd.DataFrame | None) -> pd.DataFrame | None:

@@ -150,18 +150,24 @@ def write_price_part(
     """Write one month part, unless its bytes equal those of ``unchanged`` (the stored entry, which is returned)."""
 
     part = frame.copy(deep=False)  # only the date column is replaced
-    part["date"] = pd.to_datetime(part["date"])
+    part["date"] = pd.to_datetime(part["date"], cache=False)  # no Timestamp object per row
     if part["date"].dt.tz is not None:  # one session type in every part: the session date, without a zone
         part["date"] = part["date"].dt.tz_localize(None)
     part = part.sort_values([price_id_column(part.columns), "date"], kind="stable").reset_index(drop=True)
+    # The bytes of ``part.to_parquet(index=False, row_group_size=...)``, converted in this thread: pandas lets pyarrow
+    # start a thread pool for each part, which cost more than the conversion (parts are written 4 at a time).
+    table = pa.Table.from_pandas(part, preserve_index=False, nthreads=1)
+    if part.attrs:  # as pandas stores them
+        table = table.replace_schema_metadata({**table.schema.metadata, "PANDAS_ATTRS": json.dumps(part.attrs)})
     buffer = BytesIO()
-    part.to_parquet(buffer, index=False, row_group_size=PRICE_ROW_GROUP_ROWS)
+    pq.write_table(table, buffer, compression="snappy", row_group_size=PRICE_ROW_GROUP_ROWS)
     payload = buffer.getvalue()
     digest = hashlib.sha256(payload).hexdigest()
     if unchanged is not None and unchanged.get("sha256") == digest:
         return dict(unchanged)
     entry = {"file": f"{month}.{generation}.parquet", "rows": len(part), "sha256": digest}
-    atomic_write_bytes(directory / str(entry["file"]), payload, validate_parquet_file)
+    # The check decodes every column of the written file; without the conversion to pandas, which holds the GIL.
+    atomic_write_bytes(directory / str(entry["file"]), payload, pq.read_table)
     return entry
 
 
@@ -437,13 +443,14 @@ def _price_store_index(path: Path, as_of: date | None) -> pd.DataFrame:
     facts = {"first": ("first", "min"), "last": ("last", "max"), "rows": ("rows", "sum"),
              **({"last_as_of": ("last_as_of", "max")} if as_of is not None else {})}
     index = pd.DataFrame(columns=["etf_id", "currency", *facts]).set_index(["etf_id", "currency"])
+    batches = []  # the facts of each batch, combined once at the end (min, max and sum combine in any grouping)
     for file in files:
         with pq.ParquetFile(file) as parquet:
             names = parquet.schema_arrow.names
             id_column = price_id_column(names)
             for batch in parquet.iter_batches(columns=[id_column, "date", *(["currency"] if "currency" in names else [])]):
                 part = batch.to_pandas()
-                sessions = pd.to_datetime(part["date"], errors="coerce")
+                sessions = pd.to_datetime(part["date"], errors="coerce", cache=False)  # no Timestamp per row
                 if sessions.dt.tz is not None:
                     sessions = sessions.dt.tz_localize(None)
                 sessions = sessions.dt.normalize()
@@ -452,9 +459,10 @@ def _price_store_index(path: Path, as_of: date | None) -> pd.DataFrame:
                     "first": sessions, "last": sessions, "rows": 1,
                     **({"last_as_of": sessions.where(sessions <= pd.Timestamp(as_of))} if as_of is not None else {}),
                 })
-                grouped = rows.groupby(["etf_id", "currency"], dropna=False, sort=False).agg(**facts)
-                index = grouped if index.empty else pd.concat([index, grouped]).groupby(
-                    level=["etf_id", "currency"], dropna=False, sort=False).agg(**facts)
+                batches.append(rows.groupby(["etf_id", "currency"], dropna=False, sort=False).agg(**facts))
+    if batches:
+        index = batches[0] if len(batches) == 1 else pd.concat(batches).groupby(
+            level=["etf_id", "currency"], dropna=False, sort=False).agg(**facts)
     return index.sort_index().reset_index()
 
 

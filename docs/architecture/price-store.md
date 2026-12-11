@@ -168,7 +168,14 @@ and one stamped month are in memory.
      time).
    - Write the part (`write_price_part`: sorted by instrument and date, in row
      groups of `PRICE_ROW_GROUP_ROWS` rows). If the sha256 of the new bytes
-     equals the stored entry, keep the old entry and write nothing.
+     equals the stored entry, keep the old entry and write nothing. The bytes
+     are those of `DataFrame.to_parquet`, converted in one thread. A pool of
+     `_PART_WRITERS` (4) threads serialises, hashes, writes and checks the
+     parts while the loop goes on to the next month; at most 4 stamped months
+     wait for a writer. A part's bytes depend on its month alone, so the parts
+     and the manifest do not depend on thread timing. A failed write stops the
+     commit before the manifest group, after the parts in flight end. The check
+     before the rename decodes every column of the written file with pyarrow.
    - A month that has no rows left is dropped from the manifest.
 5. An untouched month after the first touched one (delta mode) is read for its
    instrument, date and `adjusted_close` columns only, to carry the last bar per
@@ -279,7 +286,8 @@ Other readers that do not load rows:
   only the columns a store has before reading them.
 - `price_store_index(path, as_of=None)`: one row per (instrument, currency
   label) with `first` and `last` session and `rows`, and with `as_of` also
-  `last_as_of`. It streams one record batch at a time and never holds a part.
+  `last_as_of`. It streams one record batch at a time and never holds a part;
+  it keeps the facts of each batch and combines them once at the end.
   The price refresh uses it for the history start, the latest session, the
   stored instrument ids, mixed-currency and short-history checks, staleness and
   the FX start dates. `_carry_forward_failed_instruments` uses it for the stored
@@ -532,7 +540,14 @@ Two behaviours of the refresh follow from the delta commit:
     its stage-by-stage replay above 6,551 MB and the snapshot build above
     7,290 MB: their peaks below 9,000 MB are not measured.
 - A dividend or split writes every month in which the instrument has rows, each
-  month whole. The cost on the real store is not measured yet.
+  month whole. Real refresh of 2026-12-11 (197 instruments with a full history
+  again, 780 months rewritten): `commit_price_import` 124 s, store index 15 s.
+  On a synthetic store of 6.3 M rows in 360 months (800 instruments, 30 years),
+  2026-12-11, with the same part bytes and manifests before and after: a delta
+  that replaces the full history of 40 instruments 47-58 s before, 25-30 s
+  after the part writer pool; the store index 5.4-8.5 s before, 3.1-4.7 s
+  after. Time on the machine varied by about 20 % between runs. The real store
+  is not measured with this code.
 - The legacy files stay on disk until the rollout removes them. They are stale
   copies as of the migration.
 - Rollout needs a one-time migration of each data root and an update of the

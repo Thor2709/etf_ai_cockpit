@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import threading
 from datetime import date, datetime, timezone
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -220,6 +222,46 @@ def test_a_crash_before_the_manifest_write_leaves_the_old_store(monkeypatch, tmp
     kept = {entry["file"] for name in ("manifest.json", "manifest.previous.json")
             for entry in json.loads((directory / name).read_text(encoding="utf-8"))["months"].values()}
     assert {path.name for path in directory.glob("*.parquet")} == kept
+
+
+def test_a_part_write_that_fails_while_other_parts_are_written_leaves_the_old_store(monkeypatch, tmp_path):
+    base = _bars(_IDS, _DAYS)
+    _commit(monkeypatch, tmp_path, base, _T0)
+    before, manifest = _load(tmp_path), _manifest(tmp_path)
+    write, calls = duckdb_store.atomic_write_bytes, []
+
+    def crash_third(path, payload, validator):
+        calls.append(path)
+        if len(calls) == 3:
+            raise OSError("disk full")
+        return write(path, payload, validator)
+
+    monkeypatch.setattr(duckdb_store, "atomic_write_bytes", crash_third)
+    with pytest.raises(OSError, match="disk full"):
+        _commit(monkeypatch, tmp_path, _bars(_IDS, _DAYS, scale=0.98), _T1, replace_ids=_IDS)
+
+    assert _manifest(tmp_path) == manifest
+    pd.testing.assert_frame_equal(_load(tmp_path), before)
+    monkeypatch.undo()
+    _commit(monkeypatch, tmp_path, _bars(_IDS, _DAYS, scale=0.98), _T1, replace_ids=_IDS)
+    directory = tmp_path / "validated" / "prices_daily"
+    kept = {entry["file"] for name in ("manifest.json", "manifest.previous.json")
+            for entry in json.loads((directory / name).read_text(encoding="utf-8"))["months"].values()}
+    assert {path.name for path in directory.glob("*.parquet")} == kept
+    assert not list(directory.glob("*.tmp"))
+
+
+def test_a_part_has_the_bytes_of_the_pandas_parquet_writer(tmp_path):
+    frame = _bars(_IDS, _DAYS).sample(frac=1.0, random_state=1)
+    frame.attrs["source"] = "test"
+    expected = BytesIO()
+    frame.sort_values(["etf_id", "date"], kind="stable").reset_index(drop=True).to_parquet(
+        expected, index=False, row_group_size=duckdb_store.PRICE_ROW_GROUP_ROWS)
+
+    entry = duckdb_store.write_price_part(tmp_path, "2026-01", 1, frame)
+
+    assert (tmp_path / entry["file"]).read_bytes() == expected.getvalue()
+    assert entry["sha256"] == hashlib.sha256(expected.getvalue()).hexdigest()
 
 
 def test_an_existing_month_store_counts_as_the_store_for_sample_initialisation(monkeypatch, tmp_path):
