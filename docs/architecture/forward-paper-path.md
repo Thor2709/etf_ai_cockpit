@@ -18,7 +18,7 @@ and fills it at the next session open with a price known at the fill time. Paper
 
 | Store | Writer (only) | Readers |
 |---|---|---|
-| `data/validated/prices/prices_daily.parquet`, `data/clean/prices.parquet` | `stamp_price_availability` via `commit_price_import`, `promote_staging`, `rollback_latest_price_import` | score run, readiness, PriceBook, optimiser, panel |
+| `data/validated/prices/prices_daily/` (month store, [price-store.md](price-store.md); the two single files are legacy) | `stamp_price_availability` via `commit_price_import`, `promote_staging`, `rollback_latest_price_import` | score run, readiness, PriceBook, optimiser, panel |
 | `data/derived/universe_membership/membership.sqlite` (scope `listing:sp500:all`) | nightly capture via `record_listing_capture` | `ListingHistory`, panel `membership_frame` |
 | `data/derived/universe_membership/index_coverage.parquet` (scope `listing:sp500:all`) | nightly capture census writer | readiness `index_coverage` |
 | `score_history_backfill*.parquet` (backfill store) | forward score run and historical backfill (`backfill_score_history`) | readiness and recorder (both provenances, C4); historical replay (`historical_backfill` only) |

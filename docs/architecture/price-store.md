@@ -2,9 +2,8 @@
 
 **State:** PARTIALLY IMPLEMENTED. The code is on branch `perf/price-store-20261211`.
 It is not merged and the branch commits are checkpoints that are not reviewed.
-The state becomes VERIFIED CURRENT after review, merge and rollout. A sentence
-that ends with "(in progress on the branch)" describes code that was not in the
-working tree when this record was written. Decision record:
+The state becomes VERIFIED CURRENT after review, merge and rollout (section 14).
+Every statement describes the code of the branch at the time of writing. Decision record:
 [ADR-0010](decisions/ADR-0010-month-partitioned-price-store.md).
 
 Invariants: `execution_allowed=false`, no zero-fill, no derived prices, no
@@ -75,13 +74,17 @@ and the binding of a staged batch (section 11).
 
 - **Whole-store mode** (`replace_ids=None`): `result.data` is the complete new
   store. A month that the rows lack is removed. Callers: `import_local_file`,
-  the price import in `data/import_export.py`, `scripts/run_yfinance_analysis.py`,
-  `scripts/acquire_sp500.py` and a forced sample reset in `initialise_store`.
-  They replace the store with the rows they pass, as before.
+  the price import in `data/import_export.py`, `scripts/run_yfinance_analysis.py`
+  and a forced sample reset in `initialise_store`. They replace the store with
+  the rows they pass, as before.
 - **Delta mode** (`replace_ids` is a collection of instrument ids): the incoming
   rows upsert by (instrument, session). The stored rows of the instruments in
   `replace_ids` are replaced by their incoming rows. Every other stored row
-  stays. An empty collection is a pure upsert. The price refresh uses this mode.
+  stays. An empty collection is a pure upsert. Callers: the price refresh
+  (`replace_ids` = the instruments it replaces), `universe_fetch.promote_staging`
+  (empty collection: a pure upsert) and `scripts/acquire_sp500.py`
+  `step_commit_prices` (`replace_ids` = the bound members, so each member's
+  stored history is replaced and every other stored row stays).
 
 Steps, in order:
 
@@ -92,7 +95,9 @@ Steps, in order:
    (`migrate_price_store_locked`, section 8).
 4. Read the current manifest. The new generation is its generation plus 1, or 1.
 5. Set `actions_evidenced` to False on every incoming row unless the provider is
-   `yfinance` (only a download that asked for actions is action evidence).
+   `yfinance` or `universe_fetch` (only a download that asked for actions is
+   action evidence; `universe_fetch` promotes only staged rows whose actions its
+   provider chain required, see `_validated_stage`).
 6. Build the new months (`_commit_months`, below).
 7. Build the new manifest. Write the raw audit copy: a copy of the source file
    if the metadata names an existing file, else `result.data` as received, in
@@ -195,12 +200,36 @@ current manifest. A second failure raises `FileNotFoundError`.
 
 Other readers that do not load rows:
 
-- `price_store_exists(path)`: month store or single file; creates nothing.
+- `price_store_exists(path)`: True for a month store or a single file; creates
+  nothing. Callers use it instead of `Path.is_file()` or `load_prices` of the
+  default path, which can create sample data. Used by `universe_fetch`
+  (`_read_prices`), `scripts/acquire_sp500.py`, `valuation_views`,
+  `financial_institution_views`, `stock_fundamentals`, `replay_membership`
+  (`ListingHistory.from_root`), `paper_bot_challengers.known_prices`,
+  `initialise_store`, and the scripts `build_pit_cost_table.py`,
+  `ecb_cash_rates.py`, `import_vwce_anchor.py`, `run_pipeline_cli.py` and
+  `score_coverage_report.py`.
 - `price_store_digest(path)`: the manifest digest, or None.
-- `stored_price_columns(path)`: the union of the part schemas, without reading rows.
+- `stored_price_columns(path)`: the union of the part schemas (an empty store:
+  the columns its manifest keeps), without reading rows. It raises
+  `FileNotFoundError(path)` when nothing is stored. Used by the readiness
+  inputs (`paper_bots_readiness`), `ListingHistory.from_root`,
+  `rank_validation_service` and `paper_bot_challengers.known_prices`, to ask for
+  the columns a store has before reading them.
 - `price_store_index(path, as_of=None)`: one row per (instrument, currency
   label) with `first` and `last` session and `rows`, and with `as_of` also
-  `last_as_of`. It streams one record batch at a time.
+  `last_as_of`. It streams one record batch at a time and never holds a part.
+  The price refresh uses it for the history start, the latest session, the
+  stored instrument ids, mixed-currency and short-history checks, staleness and
+  the FX start dates. `_carry_forward_failed_instruments` uses it for the stored
+  ids when its caller passes none.
+
+Readiness reads the validated price path (`data/validated/prices/prices_daily.parquet`,
+`PRICES_RELATIVE_PATH` in `paper_bots_readiness.py`), not `data/clean/prices.parquet`,
+and only the price columns its checks use. `PriceBook.from_root` loads the
+benchmark when it is built and every other instrument the first time a bar, a
+last bar or its action bars are asked for. `PriceBook.from_root(..., eager=True)`
+reads all instruments, as `first_price_dates` needs.
 
 ## 7. Rollback
 
@@ -237,9 +266,9 @@ False when the month store exists or the source file does not. The source is
    unstamped.
 4. Write the manifest last (with the source column names). Remove the spill.
 
-The migration does not delete or change the source file. A full validation scan
-of the migrated store (owner decision 3) is (in progress on the branch): the
-migration code checks dates only.
+The migration does not delete or change the source file. By design it checks
+dates only: it does not run `validate_prices`. The one full validation scan of
+owner decision 3 is a rollout step (section 15), not product code.
 
 ## 9. Writer lock
 
@@ -285,10 +314,25 @@ merge and commit.
 
 What validation does not cover: an instrument that the run did not fetch is not
 checked again, except for its age. This holds only if every stored row passed the
-checks when it was committed. Two writers do not run `validate_prices`:
-`scripts/acquire_sp500.py` (it quarantines OHLC only) and
-`universe_fetch.promote_staging`. The one full scan at migration is meant to
-establish the invariant for the stored rows (in progress on the branch).
+checks when it was committed. Rows that existed before the migration, and the
+rows of two writers that do not run `validate_prices` for the commit
+(`scripts/acquire_sp500.py` quarantines OHLC only; `universe_fetch.promote_staging`
+validates each staged file before it promotes), were not all checked this way.
+The one full scan of the rollout (section 15) establishes the invariant for the
+rows that are stored at that time.
+
+Two behaviours of the refresh follow from the delta commit:
+
+- A full (non-incremental) refresh puts each fetched instrument in `replace_ids`.
+  It replaces the fetched series and leaves stored instruments that were not
+  fetched in the store. It no longer deletes them. (Before, an ok full result
+  replaced the whole store with the fetched rows.)
+- If every fetched instrument is new (not in the store) and has only stale bars,
+  they are all left out, no row remains, and the refresh blocks with
+  `ALL: No price rows remain to commit.` It commits nothing, stages no batch and
+  leaves `last_operation_succeeded` False. The rule does not depend on the mode.
+  `tests/application/test_new_stale_instrument_left_out.py` covers it with a full
+  refresh.
 
 ## 11. Failure and crash behaviour
 
@@ -353,18 +397,101 @@ establish the invariant for the stored rows (in progress on the branch).
 - Readers that still load the whole store: `SignalService.generate_signals`,
   `ForecastService.run_forecasts`, `scripts/run_forecasts.py`,
   `DataService.validate_prices` and `dry_run_update` without a frame.
-- Writers not yet on the month store (in progress on the branch):
-  `universe_fetch.promote_staging` still writes both legacy files and
-  `fetch_full_universe` reads the legacy `prices_daily.parquet` on resume.
-  `scripts/acquire_sp500.py` (`step_commit_prices`) merges new rows into
-  `data/clean/prices.parquet` and commits in whole-store mode. After migration
-  that file is stale or gone, so the commit would replace the month store with
-  the stale rows plus the new members, or with the new members only.
-- The full validation scan at migration is not in the migration code (in
-  progress on the branch).
+- A universe promotion commits prices and then writes FX in a separate step. A
+  failure between them leaves the prices committed and the FX unwritten
+  (section 16).
+- The full validation scan of the rollout is a manual step. No script for it is
+  in the repository (section 15).
 - The effect of many part files on `data/backup_restore.py` is not checked.
 
-## 15. Tests
+## 15. Rollout
+
+Each data root goes through these steps in order. The scan is a one-time step
+and is not product code.
+
+1. Migrate each data root once. `migrate_price_store(<root>/data/clean/prices.parquet,
+   <root>/data/validated/prices/prices_daily.parquet)` does it, and so does the
+   first price refresh or commit of the new code (both call it under the writer
+   lock). It takes minutes on the full store. From here on the old code still
+   writes the legacy files, not the month store.
+2. Run the one full validation scan of the migrated store (owner decision 3).
+   Load the store in chunks of instruments through `load_prices(etf_ids=...)` and
+   run `validate_prices` on each chunk. Record the result. This establishes the
+   invariant of section 10 for the stored rows.
+3. Update the checkout that the scheduled tasks run to the merged code. The
+   nightly jobs run that checkout, so a merge is not live until it is updated.
+4. Run the nightly job once and check that it succeeds.
+5. Remove the legacy files `data/clean/prices.parquet` and
+   `data/validated/prices/prices_daily.parquet`. Until then they are stale copies
+   as of the migration, and a reader that opens them directly reads old data.
+
+## 16. Universe promotion and S&P 500 commit
+
+Both writers commit through `commit_price_import` in delta mode. Neither writes
+a legacy file.
+
+**`universe_fetch.promote_staging`** (`src/etf_cockpit/application/universe_fetch.py`):
+
+- Staged price rows are validated (`_validated_stage`) and promoted as one
+  `commit_price_import` call with `replace_ids=()`: the staged rows upsert by
+  (instrument, session) and every other stored row stays. The provider name
+  `universe_fetch` counts as an action download (section 4, step 5).
+- The resume read of the stored rows (`_read_prices`) is a filtered
+  `load_prices` of the items and the window.
+- Order: the precondition check (the universe revision and the bytes of the FX
+  file, read at the start) runs first; then the price commit; then one
+  `atomic_write_group` writes the FX raw copy, the previous FX snapshot, the FX
+  metadata and the FX file, with the same precondition again.
+- There is no transaction across the two steps. If the FX group fails or the
+  process stops after the price commit, the prices stay committed (a new
+  generation) and the FX file is unchanged. Nothing is rolled back or
+  compensated. The price commit can be rolled back with
+  `rollback_latest_price_import`.
+- Provenance of the price promotion: the commit writes its own raw copy
+  (`data/raw/prices/`), its metadata record
+  (`data/snapshots/prices/<timestamp>_<digest12>_prices_metadata.json`) and the
+  previous manifest. The run's provenance (`raw_checksum`, `universe_revision`,
+  `execution_allowed`, the sources, the requested window and the availability
+  note) is a JSON string in the `notes` field of the `metadata` object of that
+  record.
+
+**`scripts/acquire_sp500.py` `step_commit_prices`:** it commits the prices of the
+bound members only. It reads the stored ids of the members with a filtered
+`load_prices` (when a store exists), reports the ones it replaces, and commits
+with `replace_ids` = the bound members. Each member's stored history is
+replaced by its new rows and every other stored row stays. It no longer reads
+`data/clean/prices.parquet` or commits a merged whole store.
+
+## 17. Fetch side of the refresh
+
+The provider that fetches the prices is `src/etf_cockpit/data/yfinance_provider.py`.
+This describes the code of the branch.
+
+- **Quote sweep before history.** `fetch_prices` first asks Yahoo for quotes
+  (`_fetch_quotes`) in batches of 500 symbols. A symbol with no quote record, or
+  with a record without `regularMarketPrice`, counts as unknown. An unknown
+  symbol gets no history call and is reported as `unknown to Yahoo quote`. A
+  batch that fails, or that has no matching record, decides nothing: all its
+  symbols still get their history call. A quote also gives the time zone (stored
+  in the yfinance cache where it has none) and the currency for the check of
+  minor units (pence), so those need no extra request.
+- **`always_fetch`.** `YFinanceProvider.always_fetch` is a set of instrument ids
+  that always get their history call, whatever the quote says. It is empty by
+  default. No code in the repository sets it yet.
+- **One pacer.** Every Yahoo HTTP call of the session goes through one process
+  pacer (`YahooPacer`, `_PACER`) at 8 calls per second for all threads. On an
+  HTTP 429 (or a crumb answer that says "Too Many Requests") all calls pause
+  for 70 s and the request is sent again. Each block lowers the rate by 1 call
+  per second (floor 1). After 4 blocks no call is sent: the pacer raises
+  `YahooRateLimited`, and an empty answer from `yf.download` is then raised as a
+  failure, not read as "no rows". The rate and the block count return to the
+  start values 600 s after the last block. The pacer replaces the old limit of
+  600 calls per 60 s.
+
+A failed or unknown symbol is not a zero-filled row. It gets no rows in the
+delta.
+
+## 18. Tests
 
 - `tests/test_price_store_partitions.py`: commit modes and stamps, one-month
   delta, filtered reads, migration and its stamps, rollback, crash before the
@@ -378,3 +505,7 @@ establish the invariant for the stored rows (in progress on the branch).
   `tests/test_partial_price_refresh.py`, `tests/test_price_refresh_quarantine.py`:
   the refresh path.
 - `tests/test_price_stamps.py`: the C1 rule, including rollback keeping stamps.
+- `tests/application/test_new_stale_instrument_left_out.py`: new stale
+  instruments, including the block when nothing remains.
+- `tests/test_fetch_full_universe.py`: the universe promotion.
+- `tests/test_yfinance_provider.py`: the quote sweep, `always_fetch` and the pacer.

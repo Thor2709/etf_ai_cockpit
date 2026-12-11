@@ -88,8 +88,9 @@ The design record is [price-store.md](../price-store.md).
 - Known limits: a reader that loads instruments on first use can see two
   generations when a commit happens during its run; `load_prices` returns
   Python date objects, which take about 5 times the memory of the old
-  dictionary-encoded read for each row; some readers and two writers are not
-  yet on the new layout (see [price-store.md](../price-store.md), section 14).
+  dictionary-encoded read for each row; some readers still load the whole store
+  (see [price-store.md](../price-store.md), section 14). The rollout steps,
+  including the one full validation scan, are in section 15.
 
 ## Alternatives
 
