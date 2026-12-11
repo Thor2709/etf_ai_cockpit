@@ -20285,7 +20285,23 @@
       "verified_date": "2026-11-20"
     },
     "ISSUE-0215": {
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        }
+      ],
       "canonical_definition": {
         "acceptance_criteria": [
           {
@@ -20333,17 +20349,53 @@
       },
       "dependency_edge_evidence": {},
       "phase": "phase-09-quality-release-security",
-      "programme_status": "planned",
+      "programme_status": "in_progress",
       "status_transition": {
         "from": "planned",
-        "review_reference": "REMEDIATION_SPEC.md section 3.2 (consolidated audit 2026-12, 30 lane issues); intake draft by Claude Code, root review pending.",
-        "to": "planned"
+        "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+        "to": "in_progress"
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10"
+      "transition_history": [
+        {
+          "allow_downgrade": false,
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "from": "planned",
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "to": "in_progress",
+          "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff"
+        }
+      ],
+      "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff",
+      "verified_date": "2026-12-11"
     },
     "ISSUE-0216": {
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        }
+      ],
       "canonical_definition": {
         "acceptance_criteria": [
           {
@@ -20508,17 +20560,53 @@
         }
       },
       "phase": "phase-03-stock-research",
-      "programme_status": "planned",
+      "programme_status": "in_progress",
       "status_transition": {
         "from": "planned",
-        "review_reference": "REMEDIATION_SPEC.md section 3.2 (consolidated audit 2026-12, 30 lane issues); intake draft by Claude Code, root review pending.",
-        "to": "planned"
+        "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+        "to": "in_progress"
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10"
+      "transition_history": [
+        {
+          "allow_downgrade": false,
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "from": "planned",
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "to": "in_progress",
+          "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff"
+        }
+      ],
+      "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff",
+      "verified_date": "2026-12-11"
     },
     "ISSUE-0217": {
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        }
+      ],
       "canonical_definition": {
         "acceptance_criteria": [
           {
@@ -20613,17 +20701,53 @@
         }
       },
       "phase": "phase-03-stock-research",
-      "programme_status": "planned",
+      "programme_status": "in_progress",
       "status_transition": {
         "from": "planned",
-        "review_reference": "REMEDIATION_SPEC.md section 3.2 (consolidated audit 2026-12, 30 lane issues); intake draft by Claude Code, root review pending.",
-        "to": "planned"
+        "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+        "to": "in_progress"
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10"
+      "transition_history": [
+        {
+          "allow_downgrade": false,
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "from": "planned",
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "to": "in_progress",
+          "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff"
+        }
+      ],
+      "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff",
+      "verified_date": "2026-12-11"
     },
     "ISSUE-0218": {
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        }
+      ],
       "canonical_definition": {
         "acceptance_criteria": [
           {
@@ -20693,17 +20817,53 @@
         }
       },
       "phase": "phase-03-stock-research",
-      "programme_status": "planned",
+      "programme_status": "in_progress",
       "status_transition": {
         "from": "planned",
-        "review_reference": "REMEDIATION_SPEC.md section 3.2 (consolidated audit 2026-12, 30 lane issues); intake draft by Claude Code, root review pending.",
-        "to": "planned"
+        "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+        "to": "in_progress"
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10"
+      "transition_history": [
+        {
+          "allow_downgrade": false,
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "from": "planned",
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "to": "in_progress",
+          "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff"
+        }
+      ],
+      "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff",
+      "verified_date": "2026-12-11"
     },
     "ISSUE-0219": {
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        }
+      ],
       "canonical_definition": {
         "acceptance_criteria": [
           {
@@ -20793,17 +20953,53 @@
         }
       },
       "phase": "phase-02-data-policy-identity",
-      "programme_status": "planned",
+      "programme_status": "in_progress",
       "status_transition": {
         "from": "planned",
-        "review_reference": "REMEDIATION_SPEC.md section 3.2 (consolidated audit 2026-12, 30 lane issues); intake draft by Claude Code, root review pending.",
-        "to": "planned"
+        "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+        "to": "in_progress"
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10"
+      "transition_history": [
+        {
+          "allow_downgrade": false,
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "from": "planned",
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "to": "in_progress",
+          "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff"
+        }
+      ],
+      "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff",
+      "verified_date": "2026-12-11"
     },
     "ISSUE-0220": {
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        }
+      ],
       "canonical_definition": {
         "acceptance_criteria": [
           {
@@ -20878,17 +21074,53 @@
         }
       },
       "phase": "phase-02-data-policy-identity",
-      "programme_status": "planned",
+      "programme_status": "in_progress",
       "status_transition": {
         "from": "planned",
-        "review_reference": "REMEDIATION_SPEC.md section 3.2 (consolidated audit 2026-12, 30 lane issues); intake draft by Claude Code, root review pending.",
-        "to": "planned"
+        "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+        "to": "in_progress"
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10"
+      "transition_history": [
+        {
+          "allow_downgrade": false,
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "from": "planned",
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "to": "in_progress",
+          "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff"
+        }
+      ],
+      "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff",
+      "verified_date": "2026-12-11"
     },
     "ISSUE-0221": {
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        }
+      ],
       "canonical_definition": {
         "acceptance_criteria": [
           {
@@ -21070,17 +21302,53 @@
         }
       },
       "phase": "phase-06-model-research",
-      "programme_status": "planned",
+      "programme_status": "in_progress",
       "status_transition": {
         "from": "planned",
-        "review_reference": "REMEDIATION_SPEC.md section 3.2 (consolidated audit 2026-12, 30 lane issues); intake draft by Claude Code, root review pending.",
-        "to": "planned"
+        "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+        "to": "in_progress"
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10"
+      "transition_history": [
+        {
+          "allow_downgrade": false,
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "from": "planned",
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "to": "in_progress",
+          "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff"
+        }
+      ],
+      "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff",
+      "verified_date": "2026-12-11"
     },
     "ISSUE-0222": {
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        }
+      ],
       "canonical_definition": {
         "acceptance_criteria": [
           {
@@ -21208,17 +21476,53 @@
         }
       },
       "phase": "phase-07-backtest-paper-execution",
-      "programme_status": "planned",
+      "programme_status": "in_progress",
       "status_transition": {
         "from": "planned",
-        "review_reference": "REMEDIATION_SPEC.md section 3.2 (consolidated audit 2026-12, 30 lane issues); intake draft by Claude Code, root review pending.",
-        "to": "planned"
+        "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+        "to": "in_progress"
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10"
+      "transition_history": [
+        {
+          "allow_downgrade": false,
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "from": "planned",
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "to": "in_progress",
+          "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff"
+        }
+      ],
+      "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff",
+      "verified_date": "2026-12-11"
     },
     "ISSUE-0223": {
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        }
+      ],
       "canonical_definition": {
         "acceptance_criteria": [
           {
@@ -21313,17 +21617,53 @@
         }
       },
       "phase": "phase-06-model-research",
-      "programme_status": "planned",
+      "programme_status": "in_progress",
       "status_transition": {
         "from": "planned",
-        "review_reference": "REMEDIATION_SPEC.md section 3.2 (consolidated audit 2026-12, 30 lane issues); intake draft by Claude Code, root review pending.",
-        "to": "planned"
+        "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+        "to": "in_progress"
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10"
+      "transition_history": [
+        {
+          "allow_downgrade": false,
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "from": "planned",
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "to": "in_progress",
+          "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff"
+        }
+      ],
+      "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff",
+      "verified_date": "2026-12-11"
     },
     "ISSUE-0224": {
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        }
+      ],
       "canonical_definition": {
         "acceptance_criteria": [
           {
@@ -21482,17 +21822,53 @@
         }
       },
       "phase": "phase-05-returns-risk-portfolio",
-      "programme_status": "planned",
+      "programme_status": "in_progress",
       "status_transition": {
         "from": "planned",
-        "review_reference": "REMEDIATION_SPEC.md section 3.2 (consolidated audit 2026-12, 30 lane issues); intake draft by Claude Code, root review pending.",
-        "to": "planned"
+        "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+        "to": "in_progress"
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10"
+      "transition_history": [
+        {
+          "allow_downgrade": false,
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "from": "planned",
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "to": "in_progress",
+          "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff"
+        }
+      ],
+      "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff",
+      "verified_date": "2026-12-11"
     },
     "ISSUE-0225": {
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        }
+      ],
       "canonical_definition": {
         "acceptance_criteria": [
           {
@@ -21610,17 +21986,53 @@
         }
       },
       "phase": "phase-05-returns-risk-portfolio",
-      "programme_status": "planned",
+      "programme_status": "in_progress",
       "status_transition": {
         "from": "planned",
-        "review_reference": "REMEDIATION_SPEC.md section 3.2 (consolidated audit 2026-12, 30 lane issues); intake draft by Claude Code, root review pending.",
-        "to": "planned"
+        "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+        "to": "in_progress"
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10"
+      "transition_history": [
+        {
+          "allow_downgrade": false,
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "from": "planned",
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "to": "in_progress",
+          "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff"
+        }
+      ],
+      "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff",
+      "verified_date": "2026-12-11"
     },
     "ISSUE-0226": {
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        }
+      ],
       "canonical_definition": {
         "acceptance_criteria": [
           {
@@ -21750,17 +22162,53 @@
         }
       },
       "phase": "phase-06-model-research",
-      "programme_status": "planned",
+      "programme_status": "in_progress",
       "status_transition": {
         "from": "planned",
-        "review_reference": "REMEDIATION_SPEC.md section 3.2 (consolidated audit 2026-12, 30 lane issues); intake draft by Claude Code, root review pending.",
-        "to": "planned"
+        "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+        "to": "in_progress"
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10"
+      "transition_history": [
+        {
+          "allow_downgrade": false,
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "from": "planned",
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "to": "in_progress",
+          "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff"
+        }
+      ],
+      "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff",
+      "verified_date": "2026-12-11"
     },
     "ISSUE-0227": {
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        }
+      ],
       "canonical_definition": {
         "acceptance_criteria": [
           {
@@ -21840,17 +22288,53 @@
         }
       },
       "phase": "phase-05-returns-risk-portfolio",
-      "programme_status": "planned",
+      "programme_status": "in_progress",
       "status_transition": {
         "from": "planned",
-        "review_reference": "REMEDIATION_SPEC.md section 3.2 (consolidated audit 2026-12, 30 lane issues); intake draft by Claude Code, root review pending.",
-        "to": "planned"
+        "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+        "to": "in_progress"
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10"
+      "transition_history": [
+        {
+          "allow_downgrade": false,
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "from": "planned",
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "to": "in_progress",
+          "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff"
+        }
+      ],
+      "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff",
+      "verified_date": "2026-12-11"
     },
     "ISSUE-0228": {
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        }
+      ],
       "canonical_definition": {
         "acceptance_criteria": [
           {
@@ -21935,17 +22419,53 @@
         }
       },
       "phase": "phase-09-quality-release-security",
-      "programme_status": "planned",
+      "programme_status": "in_progress",
       "status_transition": {
         "from": "planned",
-        "review_reference": "REMEDIATION_SPEC.md section 3.2 (consolidated audit 2026-12, 30 lane issues); intake draft by Claude Code, root review pending.",
-        "to": "planned"
+        "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+        "to": "in_progress"
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10"
+      "transition_history": [
+        {
+          "allow_downgrade": false,
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "from": "planned",
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "to": "in_progress",
+          "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff"
+        }
+      ],
+      "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff",
+      "verified_date": "2026-12-11"
     },
     "ISSUE-0229": {
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        }
+      ],
       "canonical_definition": {
         "acceptance_criteria": [
           {
@@ -22287,17 +22807,53 @@
         }
       },
       "phase": "phase-10-audit-documentation-governance",
-      "programme_status": "planned",
+      "programme_status": "in_progress",
       "status_transition": {
         "from": "planned",
-        "review_reference": "REMEDIATION_SPEC.md section 3.2 (consolidated audit 2026-12, 30 lane issues); intake draft by Claude Code, root review pending.",
-        "to": "planned"
+        "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+        "to": "in_progress"
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10"
+      "transition_history": [
+        {
+          "allow_downgrade": false,
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "from": "planned",
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "to": "in_progress",
+          "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff"
+        }
+      ],
+      "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff",
+      "verified_date": "2026-12-11"
     },
     "ISSUE-0230": {
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        }
+      ],
       "canonical_definition": {
         "acceptance_criteria": [
           {
@@ -22362,17 +22918,53 @@
         }
       },
       "phase": "phase-05-returns-risk-portfolio",
-      "programme_status": "planned",
+      "programme_status": "in_progress",
       "status_transition": {
         "from": "planned",
-        "review_reference": "REMEDIATION_SPEC.md section 3.2 (consolidated audit 2026-12, 30 lane issues); intake draft by Claude Code, root review pending.",
-        "to": "planned"
+        "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+        "to": "in_progress"
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10"
+      "transition_history": [
+        {
+          "allow_downgrade": false,
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "from": "planned",
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "to": "in_progress",
+          "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff"
+        }
+      ],
+      "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff",
+      "verified_date": "2026-12-11"
     },
     "ISSUE-0231": {
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        }
+      ],
       "canonical_definition": {
         "acceptance_criteria": [
           {
@@ -22442,17 +23034,53 @@
         }
       },
       "phase": "phase-03-stock-research",
-      "programme_status": "planned",
+      "programme_status": "in_progress",
       "status_transition": {
         "from": "planned",
-        "review_reference": "REMEDIATION_SPEC.md section 3.2 (consolidated audit 2026-12, 30 lane issues); intake draft by Claude Code, root review pending.",
-        "to": "planned"
+        "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+        "to": "in_progress"
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10"
+      "transition_history": [
+        {
+          "allow_downgrade": false,
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "from": "planned",
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "to": "in_progress",
+          "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff"
+        }
+      ],
+      "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff",
+      "verified_date": "2026-12-11"
     },
     "ISSUE-0232": {
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        }
+      ],
       "canonical_definition": {
         "acceptance_criteria": [
           {
@@ -22517,17 +23145,53 @@
         }
       },
       "phase": "phase-04-etf-research",
-      "programme_status": "planned",
+      "programme_status": "in_progress",
       "status_transition": {
         "from": "planned",
-        "review_reference": "REMEDIATION_SPEC.md section 3.2 (consolidated audit 2026-12, 30 lane issues); intake draft by Claude Code, root review pending.",
-        "to": "planned"
+        "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+        "to": "in_progress"
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10"
+      "transition_history": [
+        {
+          "allow_downgrade": false,
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "from": "planned",
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "to": "in_progress",
+          "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff"
+        }
+      ],
+      "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff",
+      "verified_date": "2026-12-11"
     },
     "ISSUE-0233": {
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        }
+      ],
       "canonical_definition": {
         "acceptance_criteria": [
           {
@@ -22587,17 +23251,53 @@
         }
       },
       "phase": "phase-07-backtest-paper-execution",
-      "programme_status": "planned",
+      "programme_status": "in_progress",
       "status_transition": {
         "from": "planned",
-        "review_reference": "REMEDIATION_SPEC.md section 3.2 (consolidated audit 2026-12, 30 lane issues); intake draft by Claude Code, root review pending.",
-        "to": "planned"
+        "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+        "to": "in_progress"
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10"
+      "transition_history": [
+        {
+          "allow_downgrade": false,
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "from": "planned",
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "to": "in_progress",
+          "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff"
+        }
+      ],
+      "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff",
+      "verified_date": "2026-12-11"
     },
     "ISSUE-0234": {
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        }
+      ],
       "canonical_definition": {
         "acceptance_criteria": [
           {
@@ -22676,17 +23376,53 @@
         }
       },
       "phase": "phase-05-returns-risk-portfolio",
-      "programme_status": "planned",
+      "programme_status": "in_progress",
       "status_transition": {
         "from": "planned",
-        "review_reference": "REMEDIATION_SPEC.md section 3.2 (consolidated audit 2026-12, 30 lane issues); intake draft by Claude Code, root review pending.",
-        "to": "planned"
+        "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+        "to": "in_progress"
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10"
+      "transition_history": [
+        {
+          "allow_downgrade": false,
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "from": "planned",
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "to": "in_progress",
+          "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff"
+        }
+      ],
+      "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff",
+      "verified_date": "2026-12-11"
     },
     "ISSUE-0235": {
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        }
+      ],
       "canonical_definition": {
         "acceptance_criteria": [
           {
@@ -22770,17 +23506,53 @@
         }
       },
       "phase": "phase-02-data-policy-identity",
-      "programme_status": "planned",
+      "programme_status": "in_progress",
       "status_transition": {
         "from": "planned",
-        "review_reference": "REMEDIATION_SPEC.md section 3.2 (consolidated audit 2026-12, 30 lane issues); intake draft by Claude Code, root review pending.",
-        "to": "planned"
+        "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+        "to": "in_progress"
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10"
+      "transition_history": [
+        {
+          "allow_downgrade": false,
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "from": "planned",
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "to": "in_progress",
+          "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff"
+        }
+      ],
+      "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff",
+      "verified_date": "2026-12-11"
     },
     "ISSUE-0236": {
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        }
+      ],
       "canonical_definition": {
         "acceptance_criteria": [
           {
@@ -22859,17 +23631,53 @@
         }
       },
       "phase": "phase-05-returns-risk-portfolio",
-      "programme_status": "planned",
+      "programme_status": "in_progress",
       "status_transition": {
         "from": "planned",
-        "review_reference": "REMEDIATION_SPEC.md section 3.2 (consolidated audit 2026-12, 30 lane issues); intake draft by Claude Code, root review pending.",
-        "to": "planned"
+        "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+        "to": "in_progress"
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10"
+      "transition_history": [
+        {
+          "allow_downgrade": false,
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "from": "planned",
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "to": "in_progress",
+          "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff"
+        }
+      ],
+      "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff",
+      "verified_date": "2026-12-11"
     },
     "ISSUE-0237": {
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        }
+      ],
       "canonical_definition": {
         "acceptance_criteria": [
           {
@@ -22948,17 +23756,53 @@
         }
       },
       "phase": "phase-03-stock-research",
-      "programme_status": "planned",
+      "programme_status": "in_progress",
       "status_transition": {
         "from": "planned",
-        "review_reference": "REMEDIATION_SPEC.md section 3.2 (consolidated audit 2026-12, 30 lane issues); intake draft by Claude Code, root review pending.",
-        "to": "planned"
+        "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+        "to": "in_progress"
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10"
+      "transition_history": [
+        {
+          "allow_downgrade": false,
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "from": "planned",
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "to": "in_progress",
+          "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff"
+        }
+      ],
+      "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff",
+      "verified_date": "2026-12-11"
     },
     "ISSUE-0238": {
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        }
+      ],
       "canonical_definition": {
         "acceptance_criteria": [
           {
@@ -23046,17 +23890,53 @@
         }
       },
       "phase": "phase-07-backtest-paper-execution",
-      "programme_status": "planned",
+      "programme_status": "in_progress",
       "status_transition": {
         "from": "planned",
-        "review_reference": "REMEDIATION_SPEC.md section 3.2 (consolidated audit 2026-12, 30 lane issues); intake draft by Claude Code, root review pending.",
-        "to": "planned"
+        "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+        "to": "in_progress"
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10"
+      "transition_history": [
+        {
+          "allow_downgrade": false,
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "from": "planned",
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "to": "in_progress",
+          "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff"
+        }
+      ],
+      "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff",
+      "verified_date": "2026-12-11"
     },
     "ISSUE-0239": {
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        }
+      ],
       "canonical_definition": {
         "acceptance_criteria": [
           {
@@ -23116,17 +23996,53 @@
         }
       },
       "phase": "phase-06-model-research",
-      "programme_status": "planned",
+      "programme_status": "in_progress",
       "status_transition": {
         "from": "planned",
-        "review_reference": "REMEDIATION_SPEC.md section 3.2 (consolidated audit 2026-12, 30 lane issues); intake draft by Claude Code, root review pending.",
-        "to": "planned"
+        "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+        "to": "in_progress"
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10"
+      "transition_history": [
+        {
+          "allow_downgrade": false,
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "from": "planned",
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "to": "in_progress",
+          "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff"
+        }
+      ],
+      "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff",
+      "verified_date": "2026-12-11"
     },
     "ISSUE-0240": {
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        }
+      ],
       "canonical_definition": {
         "acceptance_criteria": [
           {
@@ -23186,17 +24102,53 @@
         }
       },
       "phase": "phase-05-returns-risk-portfolio",
-      "programme_status": "planned",
+      "programme_status": "in_progress",
       "status_transition": {
         "from": "planned",
-        "review_reference": "REMEDIATION_SPEC.md section 3.2 (consolidated audit 2026-12, 30 lane issues); intake draft by Claude Code, root review pending.",
-        "to": "planned"
+        "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+        "to": "in_progress"
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10"
+      "transition_history": [
+        {
+          "allow_downgrade": false,
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "from": "planned",
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "to": "in_progress",
+          "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff"
+        }
+      ],
+      "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff",
+      "verified_date": "2026-12-11"
     },
     "ISSUE-0241": {
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        }
+      ],
       "canonical_definition": {
         "acceptance_criteria": [
           {
@@ -23256,17 +24208,53 @@
         }
       },
       "phase": "phase-09-quality-release-security",
-      "programme_status": "planned",
+      "programme_status": "in_progress",
       "status_transition": {
         "from": "planned",
-        "review_reference": "REMEDIATION_SPEC.md section 3.2 (consolidated audit 2026-12, 30 lane issues); intake draft by Claude Code, root review pending.",
-        "to": "planned"
+        "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+        "to": "in_progress"
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10"
+      "transition_history": [
+        {
+          "allow_downgrade": false,
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "from": "planned",
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "to": "in_progress",
+          "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff"
+        }
+      ],
+      "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff",
+      "verified_date": "2026-12-11"
     },
     "ISSUE-0242": {
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        }
+      ],
       "canonical_definition": {
         "acceptance_criteria": [
           {
@@ -23326,17 +24314,53 @@
         }
       },
       "phase": "phase-09-quality-release-security",
-      "programme_status": "planned",
+      "programme_status": "in_progress",
       "status_transition": {
         "from": "planned",
-        "review_reference": "REMEDIATION_SPEC.md section 3.2 (consolidated audit 2026-12, 30 lane issues); intake draft by Claude Code, root review pending.",
-        "to": "planned"
+        "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+        "to": "in_progress"
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10"
+      "transition_history": [
+        {
+          "allow_downgrade": false,
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "from": "planned",
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "to": "in_progress",
+          "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff"
+        }
+      ],
+      "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff",
+      "verified_date": "2026-12-11"
     },
     "ISSUE-0243": {
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        }
+      ],
       "canonical_definition": {
         "acceptance_criteria": [
           {
@@ -23423,17 +24447,53 @@
         }
       },
       "phase": "phase-08-frontend-api",
-      "programme_status": "planned",
+      "programme_status": "in_progress",
       "status_transition": {
         "from": "planned",
-        "review_reference": "REMEDIATION_SPEC.md section 3.2 (consolidated audit 2026-12, 30 lane issues); intake draft by Claude Code, root review pending.",
-        "to": "planned"
+        "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+        "to": "in_progress"
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10"
+      "transition_history": [
+        {
+          "allow_downgrade": false,
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "from": "planned",
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "to": "in_progress",
+          "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff"
+        }
+      ],
+      "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff",
+      "verified_date": "2026-12-11"
     },
     "ISSUE-0244": {
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        }
+      ],
       "canonical_definition": {
         "acceptance_criteria": [
           {
@@ -23526,14 +24586,34 @@
         }
       },
       "phase": "phase-06-model-research",
-      "programme_status": "planned",
+      "programme_status": "in_progress",
       "status_transition": {
         "from": "planned",
-        "review_reference": "REMEDIATION_SPEC.md section 3.2 (consolidated audit 2026-12, 30 lane issues); intake draft by Claude Code, root review pending.",
-        "to": "planned"
+        "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+        "to": "in_progress"
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10"
+      "transition_history": [
+        {
+          "allow_downgrade": false,
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "from": "planned",
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "to": "in_progress",
+          "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff"
+        }
+      ],
+      "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff",
+      "verified_date": "2026-12-11"
     },
     "UPDATEV2-0010": {
       "acceptance_evidence": [],

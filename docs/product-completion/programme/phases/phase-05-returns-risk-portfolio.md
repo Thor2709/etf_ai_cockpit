@@ -82,11 +82,11 @@ Follow [`DELIVERY_WORKFLOW.md`](../../DELIVERY_WORKFLOW.md) for current E/O/H/C 
 | `ISSUE-0194` | `P2` | `integrated` | `portfolio-construction` | `ISSUE-0192`, `ISSUE-0193` | - | - | `ISSUE-0111`, `ISSUE-0113`, `ISSUE-0114`, `ISSUE-0166` |
 | `ISSUE-0195` | `P2` | `integrated` | `returns-and-risk` | `ISSUE-0185` | - | - | `ISSUE-0111`, `ISSUE-0115`, `ISSUE-0120`, `ISSUE-0121` |
 | `ISSUE-0198` | `P2` | `integrated` | `returns-and-risk` | `ISSUE-0182` | - | - | `ISSUE-0088`, `ISSUE-0110`, `ISSUE-0116` |
-| `ISSUE-0224` | `P1` | `planned` | `returns-and-risk` | `ISSUE-0215`, `ISSUE-0223` | - | `ISSUE-0221`, `ISSUE-0225`, `ISSUE-0229`, `ISSUE-0236`, `ISSUE-0238` | - |
-| `ISSUE-0225` | `P1` | `planned` | `portfolio-construction` | `ISSUE-0215`, `ISSUE-0223`, `ISSUE-0224` | - | `ISSUE-0229` | - |
-| `ISSUE-0227` | `P1` | `planned` | `returns-and-risk` | `ISSUE-0215` | - | `ISSUE-0229` | - |
-| `ISSUE-0230` | `P1` | `planned` | `returns-and-risk` | `ISSUE-0215` | - | `ISSUE-0229` | - |
-| `ISSUE-0234` | `P1` | `planned` | `returns-and-risk` | `ISSUE-0215`, `ISSUE-0221` | - | `ISSUE-0229` | - |
-| `ISSUE-0236` | `P0` | `planned` | `returns-and-risk` | `ISSUE-0215`, `ISSUE-0224` | - | `ISSUE-0229` | - |
-| `ISSUE-0240` | `P1` | `planned` | `returns-and-risk` | `ISSUE-0215` | - | `ISSUE-0229` | - |
+| `ISSUE-0224` | `P1` | `in_progress` | `returns-and-risk` | `ISSUE-0215`, `ISSUE-0223` | - | `ISSUE-0221`, `ISSUE-0225`, `ISSUE-0229`, `ISSUE-0236`, `ISSUE-0238` | - |
+| `ISSUE-0225` | `P1` | `in_progress` | `portfolio-construction` | `ISSUE-0215`, `ISSUE-0223`, `ISSUE-0224` | - | `ISSUE-0229` | - |
+| `ISSUE-0227` | `P1` | `in_progress` | `returns-and-risk` | `ISSUE-0215` | - | `ISSUE-0229` | - |
+| `ISSUE-0230` | `P1` | `in_progress` | `returns-and-risk` | `ISSUE-0215` | - | `ISSUE-0229` | - |
+| `ISSUE-0234` | `P1` | `in_progress` | `returns-and-risk` | `ISSUE-0215`, `ISSUE-0221` | - | `ISSUE-0229` | - |
+| `ISSUE-0236` | `P0` | `in_progress` | `returns-and-risk` | `ISSUE-0215`, `ISSUE-0224` | - | `ISSUE-0229` | - |
+| `ISSUE-0240` | `P1` | `in_progress` | `returns-and-risk` | `ISSUE-0215` | - | `ISSUE-0229` | - |
 | `UPDATEV2-0026` | `P1` | `integrated` | `analysis-and-validation` | - | - | - | `ISSUE-0084`, `ISSUE-0125`, `ISSUE-0128` |

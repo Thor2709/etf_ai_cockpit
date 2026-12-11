@@ -15,7 +15,7 @@
     },
     {
       "path": "docs/product-completion/CURRENT_STATUS.json",
-      "sha256": "56991ff70e8dcc636bbd3f263dcdf6cbfeefc48ef2a35ac8aad78de91cb1984c"
+      "sha256": "694ff792f6da54b00a04c4a8ecf56b66d157f4b0d015232dcad117797e4d51d3"
     },
     {
       "path": "docs/product-completion/DELIVERY_WORKFLOW.md",
@@ -23,7 +23,7 @@
     },
     {
       "path": "docs/product-completion/PROGRESS.md",
-      "sha256": "d6adcf3ae43847d3a6852d0af350f066f3a573f0257ff80faf5e1562eef399ef"
+      "sha256": "d7815060f299aaa710a82391dc72a12c202cffd1d072067940bb430e996b5a59"
     },
     {
       "path": "docs/product-completion/programme/git-workflow.md",
@@ -39,39 +39,39 @@
     },
     {
       "path": "docs/product-completion/programme/phases/phase-02-data-policy-identity.md",
-      "sha256": "68024b41909847a2c3209251b04248d1c8412749faa28c38740c2edfc5ddcaf3"
+      "sha256": "c06ce3c81825dac51d596bb6d4734ab8b59be503dbad4cc37ed6f19b1ea70fcc"
     },
     {
       "path": "docs/product-completion/programme/phases/phase-03-stock-research.md",
-      "sha256": "d1997a730322619f40f30700c1b21be7a18ba3b8789086d9a759565ce217a88a"
+      "sha256": "5246f1fa08d317066f53a1c9847c80292f980e06d43d4f99832e788b6b26b57d"
     },
     {
       "path": "docs/product-completion/programme/phases/phase-04-etf-research.md",
-      "sha256": "eeb627b6b782eccc19d223fdfd943fe4eee7fad561abf664e85d75461367eb24"
+      "sha256": "9b756332f8ccdfa88a941d0633928cd884bb6b364be1c2a9682607c2ca2cabf9"
     },
     {
       "path": "docs/product-completion/programme/phases/phase-05-returns-risk-portfolio.md",
-      "sha256": "383bbfb277054e865fe49ffc91251e260618afc8b4f9c51b5df1c1813f679e00"
+      "sha256": "cb864e2d8a37b1d1ff53754e3c9db08114ff67faf1bb6972d6554f99a54d81b2"
     },
     {
       "path": "docs/product-completion/programme/phases/phase-06-model-research.md",
-      "sha256": "4c19300e86f8d7f61d03c7c7faa6659fe29fd51f1d7c65feea4870d445b378ac"
+      "sha256": "a5f1798bb33937e538df10fd2cc63e562d75f4d049ad151e74468cd84e05ecf7"
     },
     {
       "path": "docs/product-completion/programme/phases/phase-07-backtest-paper-execution.md",
-      "sha256": "0f7b8c417b145b665c4805f87d9f85a1f8b1300c0ef1f5ef7d44a65fa5af01a8"
+      "sha256": "170378a01fb1bfd17d29a5ad0ae6512e9f07aad2393f29bce0ca11baf3183e95"
     },
     {
       "path": "docs/product-completion/programme/phases/phase-08-frontend-api.md",
-      "sha256": "cc4fca2825eed8fa099e346af0f9fd43fe6c3ff727d52bdd0c56c24c93d6432a"
+      "sha256": "1e5dcaa3c5da12f743fafb9de312fc999eb1c306b10b1b01189f7fc4c0418ddf"
     },
     {
       "path": "docs/product-completion/programme/phases/phase-09-quality-release-security.md",
-      "sha256": "9cac6236d0cca01d3d5f1ca7cb25b64eaef1dec9f2d431c5e37f8c0acf1ac7e9"
+      "sha256": "b5e10aa1234cd747f445805fea10b30de251e08fb2bdab7413b2c97ce9da40db"
     },
     {
       "path": "docs/product-completion/programme/phases/phase-10-audit-documentation-governance.md",
-      "sha256": "2556e0a33c61d4705bae490fbc370d5c45bd52d633df10819bbc3aeb105ad46b"
+      "sha256": "bd67676942c7fb9c483240340329fcf4df334ecd84fb15b6ffc4ccda8e06453b"
     },
     {
       "path": "docs/product-completion/programme/phases/phase-11-certification.md",
@@ -83,11 +83,11 @@
     },
     {
       "path": "docs/product-completion/programme/readiness.json",
-      "sha256": "4a2f926cc5d534c6e655e77d2a7b238cf60be67099f588719de9dce442f5dea7"
+      "sha256": "b1258b8d19bc367a54eb6c3e8f988276260ce499c1da1228b8ac4ea0a5afbb68"
     },
     {
       "path": "docs/product-completion/programme/roadmap.md",
-      "sha256": "5e373c793af186ba6af38a86edbe76ce33347e40c8302ab1896cb8a1026e95ba"
+      "sha256": "5419598e6382b65f94d3c69488d614ae68dae052a8986287a45d62471e893e4a"
     },
     {
       "path": "docs/product-completion/programme/test-and-performance-strategy.md",
@@ -147,11 +147,11 @@
     },
     {
       "path": "docs/product-completion/reconciliation/2026-07-21-2337f69/source-to-canonical.csv",
-      "sha256": "b6e4b5937f42fb36d4f9324ec5afeca362f2beab4dee80be77329dee6a5388c6"
+      "sha256": "a66f4b7aa34c73c336302183020321bd397e428a3779154b3809bcd154645798"
     },
     {
       "path": "issues/issue_registry.json",
-      "sha256": "8a2edafe16e0882f53ebf170e276e14b8d1df46fa286c59dc5a189d18aae475a"
+      "sha256": "518fbe8656aaaa13d5c9ccaccce71cb30399b22ffb8d7607b346c550eeb9d76d"
     },
     {
       "path": "issues/open.md",
@@ -159,7 +159,7 @@
     },
     {
       "path": "issues/programme_control_state.json",
-      "sha256": "391a1c17b84141ac427c1fda273d4b14910fac99d27a157750bcc6d1ddaa82d5"
+      "sha256": "b9d3f24e48857c09958df3064c569e494f4ef130e742d2a34c2c380f6ce275b6"
     }
   ],
   "schema_version": "programme-generation.v1"
