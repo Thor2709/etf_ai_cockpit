@@ -256,6 +256,7 @@ def test_the_consistency_errors_keep_their_text_order_and_tolerances(dates) -> N
         (date(2026, 1, 12), "EUR", "EUR", 1 + 0.9e-6),  # same currency: absolute tolerance
         (date(2026, 1, 12), "GBP", "GBP", 1 + 1.1e-6),
         (None, "EUR", "USD", 5.0),  # no date: in no day
+        (None, "EUR", "GBP", "not a number"),  # no date: never read as a rate
         (date(2026, 1, 13), "CHF", "JPY", 170.0),  # one pair on its day
     ]
     frame = pd.DataFrame(rows, columns=["as_of_date", "base_currency", "quote_currency", "rate"])

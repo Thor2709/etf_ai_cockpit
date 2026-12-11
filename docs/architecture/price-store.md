@@ -171,11 +171,17 @@ and one stamped month are in memory.
      equals the stored entry, keep the old entry and write nothing. The bytes
      are those of `DataFrame.to_parquet`, converted in one thread. A pool of
      `_PART_WRITERS` (4) threads serialises, hashes, writes and checks the
-     parts while the loop goes on to the next month; at most 4 stamped months
-     wait for a writer. A part's bytes depend on its month alone, so the parts
+     parts while the loop goes on to the next month. Up to 4 parts are in
+     flight; when 4 are, the loop holds the next stamped month and waits for
+     the oldest part. A part's bytes depend on its month alone, so the parts
      and the manifest do not depend on thread timing. A failed write stops the
-     commit before the manifest group, after the parts in flight end. The check
-     before the rename decodes every column of the written file with pyarrow.
+     commit before the manifest group. The commit returns (raises) only after
+     every part in flight has ended, under the writer lock. Parts already
+     submitted (up to 3 more) may still be written; they are unreferenced
+     until the next successful commit removes them. The check before the
+     rename decodes every column of the written file with pyarrow. Writer
+     memory (reviewer's estimate, not measured): about 120 MiB per writer for
+     a month of 90,000 rows, about 480 MiB for 4.
    - A month that has no rows left is dropped from the manifest.
 5. An untouched month after the first touched one (delta mode) is read for its
    instrument, date and `adjusted_close` columns only, to carry the last bar per
@@ -287,7 +293,9 @@ Other readers that do not load rows:
 - `price_store_index(path, as_of=None)`: one row per (instrument, currency
   label) with `first` and `last` session and `rows`, and with `as_of` also
   `last_as_of`. It streams one record batch at a time and never holds a part;
-  it keeps the facts of each batch and combines them once at the end.
+  it keeps the facts of up to 64 batches (`_INDEX_BATCHES`) and then combines
+  them with the facts so far, so it holds about one row per instrument plus 64
+  batches.
   The price refresh uses it for the history start, the latest session, the
   stored instrument ids, mixed-currency and short-history checks, staleness and
   the FX start dates. `_carry_forward_failed_instruments` uses it for the stored
@@ -546,8 +554,12 @@ Two behaviours of the refresh follow from the delta commit:
   2026-12-11, with the same part bytes and manifests before and after: a delta
   that replaces the full history of 40 instruments 47-58 s before, 25-30 s
   after the part writer pool; the store index 5.4-8.5 s before, 3.1-4.7 s
-  after. Time on the machine varied by about 20 % between runs. The real store
-  is not measured with this code.
+  after. Time on the machine varied by about 20 % between runs. Store index on
+  a store of 4,122 instruments x 780 months (one session each), equal frames:
+  9.8 s before, 5.2 s with all batch facts kept to the end (traced peak
+  522 MiB), 3.9 s with the 64-batch combine (traced peak 50 MiB; Python and
+  NumPy allocations only, tracemalloc). The real store is not measured with
+  this code.
 - The legacy files stay on disk until the rollout removes them. They are stale
   copies as of the migration.
 - Rollout needs a one-time migration of each data root and an update of the

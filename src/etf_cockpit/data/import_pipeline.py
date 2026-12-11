@@ -238,7 +238,7 @@ def _session_gross(
                                index=pd.RangeIndex(-len(before), 0))
         ordered = pd.concat([context, ordered])
     ordered = ordered.sort_values(["id", "session"], kind="stable")
-    previous = ordered["id"].eq(ordered["id"].shift(1))  # the row before is the same instrument's (no groupby)
+    previous = ordered["id"].eq(ordered["id"].shift(1)).rename(None)  # the row before is the same instrument's
     gross = ordered["adjusted"] / ordered["adjusted"].shift(1).where(previous)
     return gross.sort_index().loc[frame.index], previous.sort_index().loc[frame.index]
 

@@ -41,6 +41,7 @@ PRICE_WRITER_WAIT_SECONDS = 900.0  # a first migration of the whole store takes 
 # Rows per row group of a part (sorted by instrument): an instrument filter skips the other groups by their statistics.
 # Measured on a synthetic month of 90,300 rows and 4,300 instruments: 10,000 reads 1/9 of the bytes for one instrument.
 PRICE_ROW_GROUP_ROWS = 10_000
+_INDEX_BATCHES = 64  # price_store_index: batch facts held before they are combined
 _STAMP_COLUMNS = ("ingested_at", "known_at", "available_at")
 
 
@@ -443,7 +444,14 @@ def _price_store_index(path: Path, as_of: date | None) -> pd.DataFrame:
     facts = {"first": ("first", "min"), "last": ("last", "max"), "rows": ("rows", "sum"),
              **({"last_as_of": ("last_as_of", "max")} if as_of is not None else {})}
     index = pd.DataFrame(columns=["etf_id", "currency", *facts]).set_index(["etf_id", "currency"])
-    batches = []  # the facts of each batch, combined once at the end (min, max and sum combine in any grouping)
+
+    def combined(batches: list[pd.DataFrame]) -> pd.DataFrame:  # min, max and sum combine in any grouping
+        return batches[0] if len(batches) == 1 else pd.concat(batches).groupby(
+            level=["etf_id", "currency"], dropna=False, sort=False).agg(**facts)
+
+    # The facts of up to ``_INDEX_BATCHES`` batches plus those combined so far: about one row per instrument held,
+    # and one aggregation per ``_INDEX_BATCHES`` batches.
+    batches = []
     for file in files:
         with pq.ParquetFile(file) as parquet:
             names = parquet.schema_arrow.names
@@ -460,9 +468,10 @@ def _price_store_index(path: Path, as_of: date | None) -> pd.DataFrame:
                     **({"last_as_of": sessions.where(sessions <= pd.Timestamp(as_of))} if as_of is not None else {}),
                 })
                 batches.append(rows.groupby(["etf_id", "currency"], dropna=False, sort=False).agg(**facts))
+                if len(batches) > _INDEX_BATCHES:
+                    batches = [combined(batches)]
     if batches:
-        index = batches[0] if len(batches) == 1 else pd.concat(batches).groupby(
-            level=["etf_id", "currency"], dropna=False, sort=False).agg(**facts)
+        index = combined(batches)
     return index.sort_index().reset_index()
 
 

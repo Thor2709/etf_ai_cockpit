@@ -1078,9 +1078,9 @@ def _fx_rate_consistency_errors(frame: pd.DataFrame, *, tolerance: float = FX_RA
     # Plain lists and the row positions of each date: no sub-frame and no row tuple per date (25 pairs x 6,046 dates
     # took 2 s per check on the nightly frame).
     pairs = list(zip(map(str, frame["base_currency"].tolist()), map(str, frame["quote_currency"].tolist()), strict=True))
-    rates = list(map(float, frame["rate"].tolist()))
+    rates = frame["rate"].tolist()  # read as float per dated row only: a row without a date is never read
     for as_of_date, rows in frame.groupby("as_of_date", sort=True).indices.items():
-        direct = {pairs[row]: rates[row] for row in rows}
+        direct = {pairs[row]: float(rates[row]) for row in rows}
         for (base, quote), rate in sorted(direct.items()):
             if base == quote:
                 if not math.isclose(rate, 1.0, rel_tol=0.0, abs_tol=tolerance):
