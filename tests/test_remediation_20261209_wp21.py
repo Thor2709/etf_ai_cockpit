@@ -16,8 +16,10 @@ from etf_cockpit.data.market_adjustments import (
     derive_fx_cross,
     reconcile_adjustments,
 )
+from etf_cockpit.core.config import load_config
 from etf_cockpit.data import import_pipeline, stock_fundamentals as store, yfinance_provider
 from etf_cockpit.data.statement_normalisation import _latest_per_period
+from etf_cockpit.data.validation import validate_holdings
 
 
 def _fx(observation_id: str, authority: str, instant: str, rate: str) -> FXObservation:
@@ -266,3 +268,28 @@ def test_k05_5_a_rollback_keeps_the_stamps_of_the_restored_bars(tmp_path) -> Non
     assert stored["close"].tolist() == [100.0, 101.0, 102.0]
     assert stored["available_at"].map(pd.Timestamp).tolist() == restored["available_at"].map(pd.Timestamp).tolist()
     assert stored["available_at"].map(pd.Timestamp).max() <= pd.Timestamp(retrieved)
+
+
+def _holdings_fx_check(currency: str, price: float, value_eur: float, rates: list[tuple[str, str, float]]):
+    holdings = pd.DataFrame(
+        [{"as_of_date": "2026-06-26", "etf_id": "VWCE", "units": 100, "market_price": price, "market_value_eur": value_eur,
+          "current_weight": 0.10, "currency": currency, "source": "test"}]
+    )
+    fx = pd.DataFrame(
+        [{"as_of_date": "2026-06-25", "base_currency": base, "quote_currency": quote, "pair": f"{base}/{quote}", "rate": rate,
+          "source": "test", "ingested_at": "2026-06-25T18:00:00Z"} for base, quote, rate in rates]
+    )
+    report = validate_holdings(load_config(), holdings, as_of_date=date(2026, 6, 26), fx_rates=fx)
+    return {issue.code for issue in report.issues}
+
+
+def test_k04_3_a_holding_in_minor_units_reconciles_through_the_canonical_resolver() -> None:
+    # T-K04c (AUD-014.c): 100 units at 250 GBp, GBP/EUR 1.17 -> 292.50 EUR (O-K04-1); the price in pence needs the factor 0.01.
+    gbp_eur = [("GBP", "EUR", 1.17)]
+    assert not {"holding_fx_value_mismatch", "missing_fx_rate"} & _holdings_fx_check("GBp", 250.0, 292.50, gbp_eur)
+    # The same holding with the value of a price in pounds (29250) is a mismatch: the factor is applied.
+    assert "holding_fx_value_mismatch" in _holdings_fx_check("GBp", 250.0, 29250.0, gbp_eur)
+    # Only the inverse pair EUR/GBP is stored: the resolver crosses it.
+    assert not {"holding_fx_value_mismatch", "missing_fx_rate"} & _holdings_fx_check("GBp", 250.0, 292.50, [("EUR", "GBP", 1 / 1.17)])
+    # A major currency with a direct pair is as before.
+    assert not {"holding_fx_value_mismatch", "missing_fx_rate"} & _holdings_fx_check("GBP", 2.5, 292.50, gbp_eur)
