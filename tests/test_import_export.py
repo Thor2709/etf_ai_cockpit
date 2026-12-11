@@ -40,12 +40,16 @@ def test_invalid_import_does_not_commit(tmp_path: Path) -> None:
 def test_import_commit_preserves_previous_parquet_on_locked_replace(tmp_path: Path, monkeypatch) -> None:
     source = tmp_path / "prices.csv"
     pd.DataFrame({"date": ["2026-07-10"], "etf_id": ["A"], "adjusted_close": [100.0]}).to_csv(source, index=False)
-    preview = validate_import("prices", source)
     service = ImportService(tmp_path)
+    first = validate_import("prices", source)
+    service.register(first)
+    service.commit(first.preview_id)
+    # The price store is a month dataset: its manifest is the file a commit replaces.
+    destination = tmp_path / "data" / "validated" / "prices" / "prices_daily" / "manifest.json"
+    stored = destination.read_bytes()
+    pd.DataFrame({"date": ["2026-07-10"], "etf_id": ["A"], "adjusted_close": [101.0]}).to_csv(source, index=False)
+    preview = validate_import("prices", source)
     service.register(preview)
-    destination = tmp_path / "data" / "clean" / "prices.parquet"
-    destination.parent.mkdir(parents=True)
-    destination.write_bytes(b"old")
     real_replace = Path.replace
 
     def fail_replace(self: Path, target: Path):
@@ -56,7 +60,7 @@ def test_import_commit_preserves_previous_parquet_on_locked_replace(tmp_path: Pa
     monkeypatch.setattr(Path, "replace", fail_replace)
     with pytest.raises(PermissionError, match="destination locked"):
         service.commit(preview.preview_id)
-    assert destination.read_bytes() == b"old"
+    assert destination.read_bytes() == stored
 
 
 @pytest.mark.parametrize(

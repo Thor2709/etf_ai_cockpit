@@ -446,8 +446,13 @@ def _build_records(root: Path) -> tuple[VersionRecord, ...]:
     records: list[VersionRecord] = []
     for artifact_id, kind, version, relative_source, dependencies, metadata_key in specs:
         source_path = root / relative_source
-        available = source_path.exists()
-        content_hash = _hash_path(source_path) if available else ""
+        store_digest = None
+        if artifact_id == "dataset:prices":  # the month store's digest; reading its parts' bytes is never needed
+            from etf_cockpit.data.duckdb_store import price_store_digest
+
+            store_digest = price_store_digest(source_path)
+        available = store_digest is not None or source_path.exists()
+        content_hash = store_digest or (_hash_path(source_path) if available else "")
         metadata: dict[str, object] = {"source_version": _read_source_version(source_path, metadata_key)}
         if kind == "model":
             metadata["optional"] = artifact_id != "model:baseline"

@@ -95,8 +95,8 @@ def test_s9_03_bank_rejects_price_known_after_cutoff(monkeypatch):
         "verify_financial_projection",
         lambda _: {},
     )
-    monkeypatch.setattr(Path, "is_file", lambda _: True)
-    monkeypatch.setattr("etf_cockpit.data.duckdb_store.load_prices", lambda *a: quotes)
+    monkeypatch.setattr(Path, "is_file", lambda path: path.name != "manifest.json")  # a single price file, no month store
+    monkeypatch.setattr("etf_cockpit.data.duckdb_store.load_prices", lambda *a, **kw: quotes)
     probe = Mock(return_value=SimpleNamespace(routing=SimpleNamespace(applies=False)))
     monkeypatch.setattr(sparebank, "analyse_sparebank_ec", probe)
     financial_institution_views.load_financial_institution_projection(

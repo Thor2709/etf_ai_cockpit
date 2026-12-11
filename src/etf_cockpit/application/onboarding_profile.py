@@ -906,7 +906,7 @@ def complete_onboarding(
     storage_root = _selected_storage_root(profile)
     path = storage_root / "configs" / "onboarding.json"
     universe_path = storage_root / "configs" / "universe_store.json"
-    prices_path = storage_root / "data" / "clean" / "prices.parquet"
+    prices_path = storage_root / "data" / "validated" / "prices" / "prices_daily"  # the price month store
     expected_onboarding_revision = _read_onboarding_revision(path)
     profile_payload, setup_payload = _canonical_profile(profile)
     privacy_payload = setup_payload["privacy"]

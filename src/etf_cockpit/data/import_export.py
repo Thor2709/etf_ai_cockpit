@@ -212,6 +212,7 @@ class ImportService:
             )
             committed = pd.read_parquet(destination)
         elif preview.import_type == "prices":
+            from etf_cockpit.data.duckdb_store import load_prices
             from etf_cockpit.data.import_pipeline import commit_price_import
             from etf_cockpit.data.providers import ProviderResult
 
@@ -230,7 +231,7 @@ class ImportService:
                 snapshots_dir=self.root / "data" / "snapshots" / "prices",
             )
             destination = commit.clean_path
-            committed = pd.read_parquet(destination)
+            committed = load_prices(commit.compatibility_path)  # the import replaces the store: these rows, stamped
         elif preview.import_type == "etf_holdings":
             destination = self.root / "data" / "clean" / "fund_holdings.parquet"
             destination.parent.mkdir(parents=True, exist_ok=True)

@@ -205,7 +205,11 @@ def _build_financial_projection_from_evidence(
         pillar3_evidence(root, instrument_id, cutoff, target_period=requested_period or statements.get("period_end")),
     )
     valuation_currency = _valuation_currency(valuation_assumptions, context, ec_facts)
-    price_path = root / "data" / "clean" / "prices.parquet"
+    from etf_cockpit.data.duckdb_store import load_prices, price_store_digest
+
+    price_path = root / "data" / "validated" / "prices" / "prices_daily.parquet"
+    if price_store_digest(price_path) is None:  # no month store: the single file of older roots and fixtures
+        price_path = root / "data" / "clean" / "prices.parquet"
     decision_price = None
     market_data_prices = None
     decision_price_projection: dict[str, object] = {
@@ -213,11 +217,11 @@ def _build_financial_projection_from_evidence(
         "reason_code": "decision_price_store_missing",
         "execution_allowed": False,
     }
-    if price_path.is_file():
+    if price_path.is_file() or price_store_digest(price_path) is not None:
         try:
-            from etf_cockpit.data.duckdb_store import load_prices
-
-            prices = load_prices(price_path)
+            # One instrument: every use below filters to it. All columns and dates stay: the code adapts to the
+            # columns present (known_at, volume, dividends) and a single-file store may hold its dates as text.
+            prices = load_prices(price_path, etf_ids=[str(instrument_id)])
             instrument_column = "instrument_id" if "instrument_id" in prices.columns else "etf_id" if "etf_id" in prices.columns else None
             if instrument_column is None or not {"date", "close", "currency"}.issubset(prices.columns):
                 decision_price_projection["reason_code"] = "decision_price_store_invalid"

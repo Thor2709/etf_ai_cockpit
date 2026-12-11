@@ -87,15 +87,15 @@ def main() -> int:
     from etf_cockpit.application.financial_institution_views import load_financial_institution_projection
     from etf_cockpit.application.signal_service import SignalService
     from etf_cockpit.core.config import load_config
-    from etf_cockpit.core.paths import CLEAN_DIR
-    from etf_cockpit.data.duckdb_store import load_prices
+    from etf_cockpit.data.duckdb_store import PRICE_PARQUET, load_prices, price_store_digest
     from etf_cockpit.data.score_history import score_history_frame
     from etf_cockpit.signals.simple_scores import build_simple_instrument_scores, simple_scoreboard_frame
 
     config = load_config(root / "configs")
     identities = config.universe.by_id()
-    price_path = CLEAN_DIR / "prices.parquet"
-    prices = load_prices() if price_path.exists() else pd.DataFrame()
+    # The store load_prices() reads; a missing one must not be initialised with sample data.
+    stored = PRICE_PARQUET.exists() or price_store_digest(PRICE_PARQUET) is not None
+    prices = load_prices() if stored else pd.DataFrame()
     if not prices.empty and "date" in prices.columns:
         dates = pd.to_datetime(prices["date"], errors="coerce")
         as_of = dates.max().date() if dates.notna().any() else None

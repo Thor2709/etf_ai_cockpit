@@ -25,10 +25,14 @@ def write_cash_table(root: Path, out: Path) -> int:
     import pandas as pd
 
     from etf_cockpit.analysis.decision.rank_validation import load_rank_validation_policy
+    from etf_cockpit.data.duckdb_store import load_prices, price_store_digest
     from etf_cockpit.data.ecb_cash import CASH_RATES_FILE, forward_cash_returns
 
     rates = pd.read_parquet(root / "data" / "reference" / f"{CASH_RATES_FILE}.parquet")
-    dates = pd.read_parquet(root / "data" / "validated" / "prices" / "prices_daily.parquet", columns=["date"])["date"]
+    prices_path = root / "data" / "validated" / "prices" / "prices_daily.parquet"
+    if price_store_digest(prices_path) is None and not prices_path.is_file():  # load_prices of the default path would create sample data
+        raise FileNotFoundError(prices_path)
+    dates = load_prices(prices_path, columns=["date"])["date"]
     sessions = pd.to_datetime(dates.drop_duplicates(), errors="coerce").dropna().dt.date
     policy = load_rank_validation_policy()
     table = forward_cash_returns(rates, sessions.tolist(), policy.holding_period_sessions, policy.execution_delay_sessions)
