@@ -6,38 +6,34 @@ from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 
-import flet as ft
-
 from etf_cockpit.app.pages import backtests, paper_bots, training_centre
 from etf_cockpit.portfolio.paper_trading import ShadowCostPolicy
 from tests.test_remediation_20261209_wp24 import _cash, _check, _flat_130, _flow, _shadow
 
 
-def _walk(control: object):
-    yield control
-    content = getattr(control, "content", None)
-    if content is not None:
-        yield from _walk(content)
-    for child in getattr(control, "controls", ()) or ():
-        yield from _walk(child)
+def _panel_keys(monkeypatch) -> list[str]:
+    """Build the page once and return the keys that `panel` gave, in call order."""
+    keys: list[str] = []
+    real = training_centre.panel
 
+    def record(*args, **kwargs):
+        built = real(*args, **kwargs)
+        keys.append(built.key)
+        return built
 
-def _build(monkeypatch):
+    monkeypatch.setattr(training_centre, "panel", record)
     monkeypatch.setattr(training_centre, "load_training_evidence", lambda _root: {})
     monkeypatch.setattr(training_centre, "load_optimisation_evidence", lambda _root: {"trials": (), "summaries": ()})
     monkeypatch.setattr(training_centre.DurableJobScheduler, "list_workflows", lambda _self, limit=100: ())
-    return training_centre.training_centre_page(SimpleNamespace(go=lambda _route: None), SimpleNamespace(snapshot=None))
-
-
-def _panel_keys(page) -> list[str]:
-    return [k for k in (getattr(c, "key", None) for c in _walk(page.body)) if isinstance(k, str) and k.startswith("lab.panel.")]
+    training_centre.training_centre_page(SimpleNamespace(go=lambda _route: None), SimpleNamespace(snapshot=None))
+    return keys
 
 
 def test_l12_1_the_scope_is_on_the_page_builder_not_the_sort_key(monkeypatch) -> None:
     # T-L12 (AUD-040.a): the decorator wraps the page builder.
     assert not hasattr(training_centre._step_key, "__wrapped__")
     assert hasattr(training_centre.training_centre_page, "__wrapped__")
-    first, second = _panel_keys(_build(monkeypatch)), _panel_keys(_build(monkeypatch))
+    first, second = _panel_keys(monkeypatch), _panel_keys(monkeypatch)
     assert first and first == second
     assert all(key.startswith("lab.panel.training_centre.") for key in first)
 
