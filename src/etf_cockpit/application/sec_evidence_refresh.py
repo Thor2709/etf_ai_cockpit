@@ -367,11 +367,11 @@ def sue_revenue_feature(root: Path | None, instrument_id: str, decision_time: da
 
     try:
         with BitemporalStore(Path(root or ROOT)) as ledger:
-            rows = ledger.observations(EARNINGS_DATASET, entity_id=instrument_id, available_at_lte=decision_time)
+            rows = ledger.as_of(EARNINGS_DATASET, decision_time, entity_id=instrument_id).to_dict("records")  # a withdrawn feature is not returned
     except Exception as exc:
         return None, "—", f"SEC evidence store unavailable: {_why(exc)}"
-    known = [row for row in rows if row.status == "active" and row.value.get("feature") == "sue_revenue_v2"]
+    known = [row for row in rows if row["value"].get("feature") == "sue_revenue_v2"]
     if not known:
         return None, "—", "no revenue surprise known by the decision time (weekly SEC refresh, US stocks only)"
-    row = max(known, key=lambda item: (item.valid_from, item.revision))  # the latest quarter, not the latest revision
-    return float(row.value["value"]), f"SEC receipt {row.valid_from[:10]} · known {row.available_at[:10]} · SEC EDGAR", None
+    row = max(known, key=lambda item: (item["valid_from"], item["revision"]))  # the latest quarter, not the latest revision
+    return float(row["value"]["value"]), f"SEC receipt {row['valid_from'][:10]} · known {row['available_at'][:10]} · SEC EDGAR", None

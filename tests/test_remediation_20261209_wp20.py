@@ -75,3 +75,87 @@ def test_k06_5_etf_economics_proxy_spread_keeps_its_label() -> None:
     report = calculate_etf_liquidity(load_config(), prices, "VWCE")
 
     assert report.spread_source == "high_low_proxy"
+
+
+# --- T-K01a (AUD-011.a/c/d, X-20): feature store vintages, horizon and benchmark interval ---------------
+def _excess_store(tmp_path, horizon: int):
+    from etf_cockpit.features.feature_store import LocalFeatureStore, TargetDefinition
+
+    store = LocalFeatureStore(tmp_path)
+    store.register_target(TargetDefinition("ex1", horizon, kind="excess_return"))
+    return store
+
+
+def test_k01_1_benchmark_withdrawal_gives_no_excess_target(tmp_path) -> None:
+    store = _excess_store(tmp_path, 1)
+    instrument = pd.DataFrame(
+        {"etf_id": "A", "date": ["2026-01-01", "2026-01-02"], "adjusted_close": [100.0, 110.0]}
+    )
+    benchmark = pd.DataFrame(
+        {
+            "date": ["2026-01-01", "2026-01-01", "2026-01-02"],
+            "adjusted_close": [100.0, float("nan"), 110.0],
+            "known_at": ["2026-01-01 18:00", "2026-01-01 20:00", "2026-01-02 18:00"],
+        }
+    )
+    targets = store.build_targets(instrument, ["2026-01-01 23:00"], benchmark_prices=benchmark)
+
+    assert len(targets) == 1
+    assert pd.isna(targets.loc[0, "ex1"])  # K01-1: the later NaN row withdraws the 100
+
+
+def test_k01_2_same_stamp_conflict_gives_no_target_and_no_feature(tmp_path) -> None:
+    from etf_cockpit.features.feature_store import FeatureDefinition, LocalFeatureStore, TargetDefinition
+
+    store = LocalFeatureStore(tmp_path)
+    store.register_target(TargetDefinition("fwd1", 1))
+    prices = pd.DataFrame(
+        {
+            "etf_id": "A",
+            "date": ["2026-01-01", "2026-01-02", "2026-01-02"],
+            "adjusted_close": [100.0, 100.0, 101.0],
+            "known_at": ["2026-01-01 18:00", "2026-01-02 18:00", "2026-01-02 18:00"],
+        }
+    )
+    targets = store.build_targets(prices, ["2026-01-01 23:00"])
+    assert pd.isna(targets.loc[0, "fwd1"])
+    assert targets.loc[0, "fwd1__reason"] == "ambiguous_price_vintage"
+
+    features = pd.DataFrame(
+        {
+            "etf_id": "A",
+            "date": ["2026-01-01", "2026-01-01"],
+            "available_at": ["2026-01-01", "2026-01-01"],
+            "signal": [100.0, 101.0],
+        }
+    )
+    store.register_feature(FeatureDefinition("signal", "signal"))
+    matrix = store.materialise(features, ["2026-01-02"], feature_ids=["signal"])
+    assert bool(matrix.loc[0, "missing_signal"])
+    assert pd.isna(matrix.loc[0, "signal"])
+
+
+def test_k01_3_horizon_counts_sessions_of_the_union_calendar(tmp_path) -> None:
+    from etf_cockpit.features.feature_store import LocalFeatureStore, TargetDefinition
+
+    store = LocalFeatureStore(tmp_path)
+    store.register_target(TargetDefinition("fwd2", 2))
+    days = pd.date_range("2026-01-05", periods=5, freq="D")
+    a = pd.DataFrame({"etf_id": "A", "date": days[[0, 1, 3, 4]], "adjusted_close": [100.0, 101.0, 103.0, 104.0]})
+    b = pd.DataFrame({"etf_id": "B", "date": days, "adjusted_close": [50.0, 51.0, 52.0, 53.0, 54.0]})
+    targets = store.build_targets(pd.concat([a, b], ignore_index=True), [days[0]])
+
+    by_id = targets.set_index("etf_id")
+    assert by_id.loc["B", "fwd2"] == pytest.approx(52.0 / 50.0 - 1.0)
+    assert pd.isna(by_id.loc["A", "fwd2"])  # session 3 has no bar of A
+
+
+def test_k01_4_excess_return_uses_one_interval_for_instrument_and_benchmark(tmp_path) -> None:
+    store = _excess_store(tmp_path, 2)
+    instrument = pd.DataFrame({"etf_id": "A", "date": ["2026-01-01", "2026-01-05"], "adjusted_close": [50.0, 55.0]})
+    benchmark = pd.DataFrame(
+        {"date": ["2026-01-01", "2026-01-02", "2026-01-05"], "adjusted_close": [100.0, 110.0, 121.0]}
+    )
+    targets = store.build_targets(instrument, ["2026-01-02"], benchmark_prices=benchmark)
+
+    assert targets.loc[0, "ex1"] == pytest.approx(0.10 - 0.21, abs=1e-12)  # O-K01-1

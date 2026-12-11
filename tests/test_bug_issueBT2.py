@@ -18,7 +18,7 @@ from etf_cockpit.backtest.engine import (
     BacktestDataUnavailableError,
     SURVIVORSHIP_CONDITIONAL,
     SURVIVORSHIP_FULL,
-    _parameter_sensitivity_status,
+    _subperiod_cost_stability_status,
     ai_added_value_vs_baseline,
     overall_quality_label,
     run_backtest,
@@ -100,10 +100,10 @@ def test_s18_n001_cost_stress_replays_costs_at_their_trade_dates() -> None:
     final = float(equity["s"].iloc[-1])
     assert final - 700.0 > float(equity["s"].iloc[0])  # the aggregate shortcut would call it stable
     assert final - 700.0 * final / float(equity["s"].iloc[0]) < float(equity["s"].iloc[0])
-    assert _parameter_sensitivity_status(equity, trades, ["s"])["s"] == "mixed"
+    assert _subperiod_cost_stability_status(equity, trades, ["s"])["s"] == "mixed"
     # The same cost late in the window barely compounds and survives the stress.
     late = [{"strategy": "s", "date": index[-1].date(), "cost_eur": 700.0}]
-    assert _parameter_sensitivity_status(equity, late, ["s"])["s"] == "stable"
+    assert _subperiod_cost_stability_status(equity, late, ["s"])["s"] == "stable"
 
 
 def test_s18_n002_cost_model_identity_is_the_configured_version(config, prices) -> None:

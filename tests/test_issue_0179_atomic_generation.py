@@ -359,7 +359,8 @@ def test_post_merge_workflow_is_read_only_exact_head_and_reviewable() -> None:
     assert "--converge" in workflow
     assert "--reviewed-sidecar" in workflow
     assert "GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}" in workflow
-    assert "actions/upload-artifact@v4" in workflow
+    # T-L11 (AUD-038.b): the action is named by its commit, as in programme-status-completion.yml.
+    assert "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2" in workflow
     assert ".github/issue-transitions/post-merge-control-candidate.json" in workflow
     assert "git rev-parse HEAD^" not in workflow
     assert "--control-candidate" not in workflow

@@ -80,6 +80,10 @@ def build_performance_attribution(
     observed = returns[common]
     portfolio_weights = weights.reindex(common).fillna(0.0)
     cash_weight = float(1.0 - portfolio_weights.sum())
+    if cash_weight < -1e-9:
+        empty["message"] = "weights sum above 1"
+        empty["coverage"] = {"status": "unavailable", "return_observations": int(len(returns)), "instrument_count": int(len(common))}
+        return empty
     daily, asset_rows, wealth = _linked_contributions(observed, portfolio_weights, cash_weight)
     asset_contributions = pd.DataFrame(asset_rows, columns=["date", "instrument_id", "contribution", "return", "coverage"])
     total_return = float(wealth.iloc[-1] - 1.0) if not wealth.empty else None

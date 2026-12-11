@@ -222,7 +222,8 @@ def _replay_frames(names: int = 6, sessions: int = 30) -> dict[str, object]:
     decisions = days[5:20:3]
     prices = pd.DataFrame([
         {"instrument_id": f"I{item}", "date": day, "known_at": f"{day.isoformat()}T23:59:59Z",
-         "adjusted_close": 100.0 + item + 3.0 * math.sin(index / (2.0 + item)), "delisted": item == 5 and index == 16}
+         "adjusted_close": 100.0 + item + 3.0 * math.sin(index / (2.0 + item)), "delisted": item == 5 and index == 16,
+         "delisting_return": -1.0 if item == 5 and index == 16 else math.nan}  # T-K16 (AUD-026.a): a verified payoff
         for item in range(names) for index, day in enumerate(days)
     ])
     memberships = pd.DataFrame([

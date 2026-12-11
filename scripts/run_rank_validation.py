@@ -80,6 +80,7 @@ def build_report(args: argparse.Namespace) -> dict[str, object]:
         root=args.root, years=args.years, scope=args.scope, benchmark_id=args.benchmark_id,
         prices_path=args.prices, membership_path=args.membership, membership_root=args.membership_root, costs_path=args.costs,
         cash_path=args.cash, fundamentals_path=args.fundamentals, reconstructed_pit=args.reconstructed_pit,
+        s02_release_holdout=args.s02_release_holdout,
     )
 
 
@@ -94,6 +95,9 @@ def _summary(report: dict[str, object]) -> str:
             + (f" - {window['reason']} (covered {window['coverage'].get('covered_years')}y)" if window.get("reason") else "")
         )
         for name, section in window["sections"].items():
+            if name == "inference_s02":  # S-02: its status and words; its holdout entry is one claim, not one per ranker
+                lines.append(f"  {name}: {section['status']} - {section['text']}")
+                continue
             lines.append(f"  {name}: {section.get('status')} - {section.get('reason') or 'ok'}")
             for ranker, metrics in (section.get("holdout") or {}).items():
                 lines.append(
@@ -118,6 +122,10 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--reconstructed-pit", action="store_true",
         help="OD-1 b: count each fetched bar as known at its session close (labelled reconstructed)",
+    )
+    parser.add_argument(
+        "--s02-release-holdout", action="store_true",
+        help="S-02: read the holdout of the selected trial, once per span (use in the final run of the longest window only)",
     )
     parser.add_argument("--out", type=Path, help="write the JSON report here")
     return parser

@@ -500,13 +500,14 @@ def test_non_eur_holding_reconciles_with_explicit_dated_fx_rate() -> None:
     fx_rates = pd.DataFrame(
         [
             {
-                "as_of_date": "2026-06-26",
+                "as_of_date": "2026-06-25",  # T-K04c (AUD-014.c): a quote cannot be ingested before its own day
                 "base_currency": "USD",
                 "quote_currency": "EUR",
                 "pair": "USD/EUR",
                 "rate": 0.93,
                 "source": "test",
                 "staleness_status": "ok",
+                "ingested_at": "2026-06-25T18:00:00Z",  # T-K04c (AUD-014.c): the holdings check reads the FX snapshot known by the date
             }
         ]
     )
@@ -545,6 +546,7 @@ def test_stale_fx_rate_blocks_non_eur_holding_reconciliation() -> None:
                 "rate": 0.93,
                 "source": "test",
                 "staleness_status": "block",
+                "ingested_at": "2026-06-01T18:00:00Z",  # T-K04c (AUD-014.c): the holdings check reads the FX snapshot known by the date
             }
         ]
     )

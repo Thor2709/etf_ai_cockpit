@@ -96,9 +96,10 @@ def estimate_friction_adjusted_return(
     if any(value is None for value in (q10, q50, q90)):
         return _return_unavailable("Expected-return quantiles are outside the representable log-return range.")
     q10, q50, q90 = float(q10), float(q50), float(q90)
-    net_q10 = q10 - cost_fraction
-    net_q50 = q50 - cost_fraction
-    net_q90 = q90 - cost_fraction
+    # A simple return cannot be below -1 (a total loss); the replay floors its net return the same way.
+    net_q10 = max(-1.0, q10 - cost_fraction)
+    net_q50 = max(-1.0, q50 - cost_fraction)
+    net_q90 = max(-1.0, q90 - cost_fraction)
     ratio = None if cost_fraction == 0.0 else net_q50 / cost_fraction
     return FrictionAdjustedReturnResult(
         q10_return=round(q10, 12),

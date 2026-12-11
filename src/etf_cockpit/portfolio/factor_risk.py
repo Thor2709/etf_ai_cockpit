@@ -17,6 +17,7 @@ from etf_cockpit.core.pandas_values import float_nan_text_or_empty as _clean_lab
 
 
 FACTOR_MODEL_VERSION = "factor_risk.v2"
+FIT_BASIS = "huber_irls_minimum_norm_model_based_errors"
 ANNUALISATION_FACTOR = 252.0
 NUMERIC_FACTORS = ("size", "value", "momentum", "quality", "investment", "low_volatility")
 LOOKTHROUGH_DIMENSIONS = ("industry", "country", "currency")
@@ -237,6 +238,10 @@ def build_factor_risk_report(
         "selected_factors": selected,
         "excluded_factors": excluded,
         "fit": fit_diagnostics,
+        # The market column and a full set of category dummies are not separately identified (their sum is);
+        # the fitted values are unique. A rank below the column count means this (T-L08b, AUD-034.d).
+        "fit_basis": FIT_BASIS,
+        "design_rank": int(np.linalg.matrix_rank(matrix[selected].to_numpy(float))),
         "covariance": covariance_diagnostics,
         "stability": stability,
         "public_factor_validation": public_validation,
@@ -585,6 +590,8 @@ def _fit_cross_sectional(returns: pd.DataFrame, exposures: pd.DataFrame, panels:
 
 
 def _robust_fit(x_values: np.ndarray, y_values: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Huber IRLS; ``lstsq`` returns the minimum-norm solution, the errors are model-based (no sandwich) with ``dof = max(1, n - columns)``."""
+
     weights = np.ones(len(y_values), dtype=float)
     beta = np.linalg.lstsq(x_values, y_values, rcond=None)[0]
     for _ in range(6):

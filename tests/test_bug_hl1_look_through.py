@@ -299,7 +299,8 @@ def test_b011_n002_split_reaches_currency_mismatch_metric() -> None:
     ]
     summary = _run(rows)
     drivers = _drivers(summary)  # type: ignore[arg-type]
-    assert drivers["currency_mismatch"].raw_value == pytest.approx(0.4)
+    # T-K10 (AUD-020.a): against the EUR base none of the USD/GBP split is in base currency (was 0.4 against the USD listing).
+    assert drivers["currency_mismatch"].raw_value == pytest.approx(1.0)
 
 
 # --- identity -----------------------------------------------------------------

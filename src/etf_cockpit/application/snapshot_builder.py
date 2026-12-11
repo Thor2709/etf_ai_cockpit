@@ -159,7 +159,9 @@ def _build_snapshot(
     current_ids = set(config.universe.enabled_ids)
     prices = data_service.load_prices()
     if not prices.empty and "etf_id" in prices:
-        prices = prices[prices["etf_id"].astype(str).isin(current_ids)].copy()
+        # Two steps: the unfiltered table is released before the copy is made, so at most two tables exist (T-J11b, X-18).
+        prices = prices[prices["etf_id"].astype(str).isin(current_ids)]
+        prices = prices.copy()
     candidate_prices = load_candidate_price_snapshot()
     if not candidate_prices.empty and {"etf_id", "date"}.issubset(candidate_prices.columns):
         existing_ids = set(prices.get("etf_id", pd.Series(dtype=str)).astype(str))

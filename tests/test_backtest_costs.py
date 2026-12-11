@@ -28,13 +28,14 @@ def test_backtest_advanced_diagnostics_are_estimated() -> None:
     prices = generate_sample_prices(config, periods=420, end_date=pd.Timestamp("2026-06-26").date())
     report = run_backtest(config, prices, rebalance_frequency_days=42)
 
-    assert report.results["probabilistic_sharpe"].notna().all()
-    # T-D04 (G-07): a strategy without volatility has sharpe None, so its deflated_sharpe is None (NaN);
+    # T-E03b (IT-050): a strategy without deviation has probabilistic_sharpe None (was 0.5); every other strategy still has one.
+    assert (report.results["probabilistic_sharpe"].isna() == report.results["sharpe"].isna()).all()
+    # T-D04 (G-07), T-E03b (E-03): a strategy without volatility has sharpe None, so its sharpe_noise_margin is None (NaN);
     # every strategy with a Sharpe still has one.
-    assert (report.results["deflated_sharpe"].isna() == report.results["sharpe"].isna()).all()
+    assert (report.results["sharpe_noise_margin"].isna() == report.results["sharpe"].isna()).all()
     assert report.results["pbo_probability_backtest_overfitting"].between(0, 1).all()
-    assert set(report.results["parameter_sensitivity_status"]) <= {"stable", "mixed", "fragile", "insufficient_history"}
-    assert "not_run" not in set(report.results["parameter_sensitivity_status"])
+    assert set(report.results["subperiod_cost_stability_status"]) <= {"stable", "mixed", "fragile", "insufficient_history"}  # T-E03b (E-12)
+    assert "not_run" not in set(report.results["subperiod_cost_stability_status"])
     assert set(report.results["backtest_quality"]) <= {"low", "medium"}
 
     required = {
