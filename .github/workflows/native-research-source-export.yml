@@ -1,0 +1,29 @@
+name: Native research source export
+on:
+  push:
+    branches: [research/native-source-export-20261211]
+permissions:
+  contents: read
+jobs:
+  source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 82959093750765343c522496d35afb70db152c43
+          persist-credentials: false
+      - name: Export pinned tracked source
+        run: |
+          git rev-parse HEAD > source-commit.txt
+          git archive --format=tar.gz --output=source.tar.gz HEAD
+          sha256sum source.tar.gz > source.sha256
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-source-8295909
+          path: |
+            source.tar.gz
+            source-commit.txt
+            source.sha256
+          retention-days: 1
+          if-no-files-found: error
