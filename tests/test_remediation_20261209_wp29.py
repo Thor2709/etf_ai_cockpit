@@ -51,9 +51,7 @@ def test_l12_2_the_dead_legacy_builders_are_deleted() -> None:
 def test_l12_3_the_shadow_account_invests_its_cash_and_the_page_says_cash_flow_matched(monkeypatch, tmp_path: Path) -> None:
     # T-L12 (AUD-040.b): after T-K12 the claim of the Bots page is true.
     policy = ShadowCostPolicy(lot_size=Decimal("1"))
-    sessions = _flat_130().date
-    import pandas as pd
-    frame = pd.DataFrame({**_flat_130().to_dict("list"), "open": [300.0] * len(sessions), "close": [300.0] * len(sessions), "adjusted_close": [300.0] * len(sessions)})
+    frame = _flat_130().assign(open=300.0, close=300.0, adjusted_close=300.0)
     check = _check(frame)
     shadow = _shadow(tmp_path, policy)
     _flow(shadow, frame, check, policy, "f1", "2025-03-03", 1000)
