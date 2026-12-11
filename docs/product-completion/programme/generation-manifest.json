@@ -15,7 +15,7 @@
     },
     {
       "path": "docs/product-completion/CURRENT_STATUS.json",
-      "sha256": "1e3ef1125b3b7d62c7e5733d498f0e9e444d1cfa239246d2c2eab5595da05918"
+      "sha256": "0d180faf358576d3f50459a7903fb8de340428f8b28f640c2282d3c5441b7325"
     },
     {
       "path": "docs/product-completion/DELIVERY_WORKFLOW.md",
@@ -23,7 +23,7 @@
     },
     {
       "path": "docs/product-completion/PROGRESS.md",
-      "sha256": "d51803e6893084e96b8c986be55c8f3da4652a9f22b1e239297c18ad2dedf7fb"
+      "sha256": "9e908ebb71f4adf80ff832db839ca9aa37b11ad64a16a846d4476e5e4782819c"
     },
     {
       "path": "docs/product-completion/programme/git-workflow.md",
@@ -59,7 +59,7 @@
     },
     {
       "path": "docs/product-completion/programme/phases/phase-07-backtest-paper-execution.md",
-      "sha256": "edbb460f24fa4bc188ea1df5a8e3550f9fa20a2290cf7c6fb9af61a211612fda"
+      "sha256": "2d1d06ef49dd805026d5d8b3a464b63ed1ee384e0216f1d69cd6e1fe3e1ca6d8"
     },
     {
       "path": "docs/product-completion/programme/phases/phase-08-frontend-api.md",
@@ -83,11 +83,11 @@
     },
     {
       "path": "docs/product-completion/programme/readiness.json",
-      "sha256": "a6881117a5c59a56fee0439aed4922721594d7996cb932741a77d79c0f9bd4ff"
+      "sha256": "c3e1cfb102e529098aecb28febe07fcb76e3bd982f0b2f95cf9951afdd32ad98"
     },
     {
       "path": "docs/product-completion/programme/roadmap.md",
-      "sha256": "802659c727de8b960657ca846d2be204130296fe6c9c0b1a1eb033586b967745"
+      "sha256": "410ca6ff91e391e0b94ac27af12a1dac10eb00dd653401e65cea6abc230d0816"
     },
     {
       "path": "docs/product-completion/programme/test-and-performance-strategy.md",
@@ -147,11 +147,11 @@
     },
     {
       "path": "docs/product-completion/reconciliation/2026-07-21-2337f69/source-to-canonical.csv",
-      "sha256": "59fb2a9a20cae4aa02de610f0a72013ee436d4af6bbcd093a4ef93d706918e29"
+      "sha256": "8e32926502782a85b15d442512607b6f50f40b413074dc5368d5d0f3a70515b4"
     },
     {
       "path": "issues/issue_registry.json",
-      "sha256": "50d37fbffa4057eb3f468097989a1830a7013cd57f58ea795fe4c4a9bc13f9cf"
+      "sha256": "2f7f5c753ee3baf496c4f405affab563251475a3f7e57328730016984c1f5ce7"
     },
     {
       "path": "issues/open.md",
@@ -159,7 +159,7 @@
     },
     {
       "path": "issues/programme_control_state.json",
-      "sha256": "8a24dd430c6154e5ab2396171f4e0913b5e190264f3a050bb16cb13a6cd026da"
+      "sha256": "fd01d475c004a88daa5b763962c734be00987f2bbd4a2df49693081d76a65a08"
     }
   ],
   "schema_version": "programme-generation.v1"
