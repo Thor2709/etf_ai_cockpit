@@ -290,13 +290,40 @@ class YFinanceProvider(DataProvider, PriceProvider):
             return ProviderResult(self.name, "fx", "error", message, data, metadata)
         return ProviderResult(self.name, "fx", "ok", message, data, metadata)
 
-    def fetch_etf_metadata(self, isins: list[str]) -> ProviderResult:
+    def fetch_etf_metadata(self, isins: list[str], *, profiles: dict[str, dict[str, object]] | None = None) -> ProviderResult:
+        """One row per symbol from the batched v7 quote (lever W2); a symbol without a quote record (failed batch or no
+        record) reads quoteSummary as before. Fund family and category are not in the quote: they come from ``profiles``
+        (the stored values, per etf_id) or else from one quoteSummary request."""
         symbol_map = self._symbol_map(isins)
         if not symbol_map:
             return ProviderResult(self.name, "etf_metadata", "unavailable", "No Yahoo Finance symbols were configured.")
+        if self.session is None:
+            self.session = _new_session()
+        quotes = _quote_records(self.session, list(dict.fromkeys(symbol_map.values())))
+        profiles = profiles or {}
+        results: dict[str, tuple[Any, Exception | None]] = {}
+        requests: dict[str, str] = {}  # the symbols that still send a quoteSummary request, under the shared limiter
+        for etf_id, yahoo_symbol in symbol_map.items():
+            quote = quotes.get(yahoo_symbol)
+            if quote is None or (str(quote.get("quoteType")).upper() in _FUND_TYPES and etf_id not in profiles):
+                requests[etf_id] = yahoo_symbol
+                continue
+            try:
+                results[etf_id] = (self._quote_metadata_row(etf_id, yahoo_symbol, quote, profiles.get(etf_id, {})), None)
+            except Exception as exc:
+                results[etf_id] = (None, exc)
+
+        def read(etf_id: str, yahoo_symbol: str) -> dict[str, object]:
+            quote = quotes.get(yahoo_symbol)
+            if quote is None:
+                return self._metadata_row(etf_id, yahoo_symbol)
+            return self._quote_metadata_row(etf_id, yahoo_symbol, quote, None)
+
+        results.update((etf_id, result) for (etf_id, _symbol), result in self._per_symbol(requests, read))
         rows: list[dict[str, object]] = []
         errors: list[str] = []
-        for (etf_id, yahoo_symbol), (row, exc) in self._per_symbol(symbol_map, self._metadata_row):
+        for etf_id, yahoo_symbol in symbol_map.items():
+            row, exc = results[etf_id]
             if exc is None:
                 rows.append(row)
             else:
@@ -516,6 +543,44 @@ class YFinanceProvider(DataProvider, PriceProvider):
             "source": self.name,
         }
 
+    def _quote_metadata_row(self, etf_id: str, yahoo_symbol: str, quote: dict, profile: dict[str, object] | None) -> dict[str, object]:
+        """``_metadata_row`` from a v7 quote record. The quote gives fee and yield in percent (``netExpenseRatio`` 0.51,
+        ``dividendYield`` 3.85; quoteSummary 0.0051, 0.0385), fund size as ``netAssets`` (quoteSummary ``totalAssets``).
+        ``profile``: stored family and category; None reads them with one quoteSummary request. A row with a negative or
+        non-finite size is rejected (this instrument only); a field the quote lacks stays missing."""
+        info = {key: value.replace("\xa0", " ") if isinstance(value, str) else value for key, value in quote.items() if value is not None}
+        fund = str(info.get("quoteType")).upper() in _FUND_TYPES
+        if profile is None:
+            summary = _quote_summary(self._ticker(yahoo_symbol), yahoo_symbol)
+            fund_overview = _safe_dict(summary.get("fundProfile"))
+            details = {**_safe_dict(summary.get("summaryDetail")), **_safe_dict(summary.get("defaultKeyStatistics"))}
+            profile = {"provider": details.get("fundFamily") or fund_overview.get("family"),
+                       "category": details.get("category") or fund_overview.get("categoryName")}
+        total_assets = _safe_float(info.get("netAssets"))
+        if info.get("netAssets") is not None and (total_assets is None or not 0 <= total_assets < float("inf")):
+            raise ValueError(f"quote netAssets not usable: {info.get('netAssets')!r}")
+        ter = _safe_float(info.get("netExpenseRatio"))
+        dividend_yield = _safe_float(info.get("dividendYield")) if fund else None
+        configured = self.instrument_metadata.get(etf_id, {})
+        return {
+            "as_of_date": date.today(),
+            "etf_id": etf_id,
+            "isin": configured.get("isin", ""),
+            "ticker": configured.get("ticker") or yahoo_symbol,
+            "provider_symbol": yahoo_symbol,
+            "name": info.get("longName") or info.get("shortName") or configured.get("name", ""),
+            "currency": info.get("currency") or configured.get("currency") or self.default_currency,
+            "ter": ter / 100 if ter is not None else configured.get("configured_ter"),
+            "ter_source": "provider_own_column" if ter is not None else "configured" if configured.get("configured_ter") is not None else "unavailable",
+            "provider": profile.get("provider") or "Yahoo Finance",
+            "factsheet_url": "",
+            "quote_type": info.get("quoteType") or "",
+            "total_assets": total_assets,
+            "yield": dividend_yield / 100 if dividend_yield is not None else None,
+            "category": profile.get("category") or "",
+            "source": self.name,
+        }
+
     def _top_holding_rows(self, etf_id: str, yahoo_symbol: str) -> list[dict[str, object]]:
         ticker = self._ticker(yahoo_symbol)
         funds_data = _safe_getattr(ticker, "funds_data", None)
@@ -650,6 +715,30 @@ def _new_session() -> Any:
 
 _QUOTE_URL = "https://query1.finance.yahoo.com/v7/finance/quote"
 _QUOTE_BATCH = 500
+_FUND_TYPES = {"ETF", "MUTUALFUND"}  # quote types with a fund family and category (quoteSummary only)
+
+
+def _quote_records(session: Any, symbols: list[str], params: dict[str, str] | None = None) -> dict[str, dict | None]:
+    """Yahoo v7 quote records in batches of 500, for the symbols of the batches that answered: the record whose symbol
+    matches (case-insensitive), else None. A batch that fails, or answers no record of its symbols, decides nothing:
+    its symbols are left out."""
+    records: dict[str, dict | None] = {}
+    for offset in range(0, len(symbols), _QUOTE_BATCH):
+        batch = symbols[offset:offset + _QUOTE_BATCH]
+        try:
+            data = _import_yfinance().data.YfData(session=session)
+            answer = data.get_raw_json(_QUOTE_URL, params={"symbols": ",".join(batch), "formatted": "false", **(params or {})},
+                                       timeout=30)
+            answer = answer["quoteResponse"]
+            if answer.get("error") or not isinstance(answer.get("result"), list):
+                raise ValueError("bad quote payload")
+            found = {str(quote["symbol"]).upper(): quote for quote in answer["result"]}
+            if not any(symbol.upper() in found for symbol in batch):
+                raise ValueError("no quote record for this batch")
+        except Exception:
+            continue
+        records.update((symbol, found.get(symbol.upper())) for symbol in batch)
+    return records
 
 
 def _fetch_quotes(session: Any, symbols: list[str]) -> tuple[dict[str, dict], set[str]]:
@@ -659,25 +748,11 @@ def _fetch_quotes(session: Any, symbols: list[str]) -> tuple[dict[str, dict], se
     unknown. Only a successful batch with at least one matching record decides; any other batch keeps all its symbols."""
     quotes: dict[str, dict] = {}
     unknown: set[str] = set()
-    for offset in range(0, len(symbols), _QUOTE_BATCH):
-        batch = symbols[offset:offset + _QUOTE_BATCH]
-        try:
-            data = _import_yfinance().data.YfData(session=session)
-            answer = data.get_raw_json(_QUOTE_URL, params={"symbols": ",".join(batch), "formatted": "false"}, timeout=30)
-            answer = answer["quoteResponse"]
-            if answer.get("error") or not isinstance(answer.get("result"), list):
-                raise ValueError("bad quote payload")
-            found = {str(quote["symbol"]).upper(): quote for quote in answer["result"]}
-            if not any(symbol.upper() in found for symbol in batch):
-                raise ValueError("no quote record for this batch")
-        except Exception:
-            continue
-        for symbol in batch:
-            quote = found.get(symbol.upper())
-            if quote is not None and quote.get("regularMarketPrice") is not None:
-                quotes[symbol] = quote
-            else:
-                unknown.add(symbol)
+    for symbol, quote in _quote_records(session, symbols).items():
+        if quote is not None and quote.get("regularMarketPrice") is not None:
+            quotes[symbol] = quote
+        else:
+            unknown.add(symbol)
     return quotes, unknown
 
 

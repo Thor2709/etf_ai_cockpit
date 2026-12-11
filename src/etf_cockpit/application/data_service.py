@@ -992,14 +992,22 @@ class DataService:
     ) -> list[str]:
         """Fetch and commit the ETF reference datasets; return the status messages."""
 
-        from etf_cockpit.data.etf_e1_fetch import fetch_etf_e1_reference_data
+        from etf_cockpit.core.paths import CONFIG_DIR
+        from etf_cockpit.data.etf_e1_fetch import curated_etf_ids, fetch_etf_e1_reference_data
+        from etf_cockpit.data.reference_data import load_reference_dataset
 
         if provider is None:
             provider = YFinanceProvider.from_config(self.config)
         messages: list[str] = []
         context = self._reference_context()
+        try:  # the stored rows decide which sources are due (lever W2); without them every source is fetched
+            stored = load_reference_dataset("etf_metadata")
+        except Exception as exc:
+            stored = None
+            messages.append(f"etf_metadata: stored rows not readable ({type(exc).__name__}); every source fetched.")
         reference_results, source_messages = fetch_etf_e1_reference_data(
-            self.config, provider, checkpoint=lambda: _cancellation_checkpoint(publish_guard)
+            self.config, provider, checkpoint=lambda: _cancellation_checkpoint(publish_guard),
+            stored=stored, curated=curated_etf_ids(CONFIG_DIR / "universe.yaml"),
         )
         messages.extend(redact_text(message) for message in source_messages)
         for dataset_type, reference_result in reference_results:

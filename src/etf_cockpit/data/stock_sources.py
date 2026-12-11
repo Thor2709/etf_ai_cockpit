@@ -157,12 +157,19 @@ def fetch_yfinance(
     *,
     now: datetime,
     ticker_factory: Callable[[str], Any] | None = None,
+    quotes: Mapping[str, Mapping[str, Any] | None] | None = None,
+    with_statements: bool = True,
 ) -> FetchResult:
-    """Annual and quarterly statements plus profile and analyst snapshot for one Yahoo symbol."""
+    """Annual and quarterly statements plus profile and analyst snapshot for one Yahoo symbol.
+
+    ``quotes``: the run's batched v7 quote answer (``fetch_yahoo_quotes``); a symbol in it makes no quote request of its
+    own. ``with_statements=False``: no statement request; the result has no rows and keeps status ok.
+    """
 
     labels = {**IDENTITY_YF_LABELS, **(config.get("yfinance_labels", {}) or {})}
     if ticker_factory is None:
-        ticker_factory = functools.partial(YahooTicker, labels={label for names in labels.values() for label in names})
+        quote = quotes[symbol] if quotes is not None and symbol in quotes else ...
+        ticker_factory = functools.partial(YahooTicker, labels={label for names in labels.values() for label in names}, quote=quote)
     known_at = now.astimezone(timezone.utc).isoformat()
     ref = f"yfinance:{symbol}"
     result = FetchResult("yfinance")
@@ -197,6 +204,11 @@ def fetch_yfinance(
         result.status = "not_found"
         result.reason = f"Yahoo has no company profile for {symbol} (delisted, renamed or wrong symbol)"
         snapshot.update(status=result.status, reason=result.reason)
+        result.snapshot = snapshot
+        return result
+
+    if not with_statements:  # no new period can exist yet (stock_fundamentals.statements_due): profile and analyst only
+        snapshot.update(_analyst_fields(ticker))
         result.snapshot = snapshot
         return result
 
@@ -251,6 +263,19 @@ def fetch_yfinance(
     return result
 
 
+def fetch_yahoo_quotes(symbols: Sequence[str]) -> dict[str, Mapping[str, Any] | None]:
+    """The v7 quote records of ``symbols`` in batches of 500 on the paced session (``yfinance_provider._quote_records``),
+    with the locale of the per-stock request. A symbol of a failed batch is left out: ``fetch_yfinance`` then sends its
+    own quote request, so a failed batch never blanks its stocks."""
+
+    from yfinance.config import YfConfig
+
+    from etf_cockpit.data.yfinance_provider import _new_session, _quote_records
+
+    locale = {"lang": YfConfig.locale.lang, "region": YfConfig.locale.region}
+    return _quote_records(_new_session(), list(dict.fromkeys(symbols)), locale)
+
+
 def _yahoo_json(url: str, params: Mapping[str, Any]) -> Any:
     """One Yahoo request on yfinance's shared session (crumb and cookie), under the process-wide Yahoo rate limit."""
 
@@ -281,9 +306,12 @@ class YahooTicker:
     yfinance's default ``hide_exceptions``.
     """
 
-    def __init__(self, symbol: str, *, labels: set[str]) -> None:
+    def __init__(self, symbol: str, *, labels: set[str], quote: Mapping[str, Any] | None | Any = ...) -> None:
+        """``quote``: this symbol's record of a batched v7 quote, or None when the batch answered without one (as a
+        quote request without a record or with an HTTP error); the default ``...`` sends the quote request here."""
         self.symbol = symbol
         self._labels = labels
+        self._quote = quote
         self._summary: Any = None
         self._series: Any = None
 
@@ -304,7 +332,10 @@ class YahooTicker:
         modules = "financialData,quoteType,defaultKeyStatistics,assetProfile,summaryDetail,earningsTrend"
         self._summary = self._get(f"{_BASE_URL_}/v10/finance/quoteSummary/{self.symbol}", {
             "modules": modules, "corsDomain": "finance.yahoo.com", "formatted": "false", "symbol": self.symbol, **locale})
-        quote = self._get(f"{_QUERY1_URL_}/v7/finance/quote?", {"symbols": self.symbol, "formatted": "false", **locale})
+        if self._quote is ...:
+            quote = self._get(f"{_QUERY1_URL_}/v7/finance/quote?", {"symbols": self.symbol, "formatted": "false", **locale})
+        else:  # the same answer shape as the request above, so the merge below is unchanged
+            quote = None if self._quote is None else {"quoteResponse": {"result": [dict(self._quote)], "error": None}}
         result = dict(self._summary or {})
         if quote is not None:
             result.update(quote)

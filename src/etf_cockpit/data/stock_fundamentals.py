@@ -39,6 +39,7 @@ from etf_cockpit.analysis.stock_metrics import (
 from etf_cockpit.core.atomic_io import atomic_write_bytes, parquet_payload, validate_parquet_file
 from etf_cockpit.core.code_digest import code_digest
 from etf_cockpit.core.paths import ROOT
+from etf_cockpit.core.values import in_rotation_week
 from etf_cockpit.data import stock_sources as src
 from etf_cockpit.data.duckdb_store import load_prices, price_store_exists
 from etf_cockpit.data.fundamentals import (
@@ -706,6 +707,29 @@ def fx_rate(
 # ---------------------------------------------------------------------------------------------
 
 
+STATEMENT_ROTATION_WEEKS = 13
+
+
+def statements_due(instrument_id: str, stored: pd.DataFrame, today: date) -> bool:
+    """Whether the Yahoo statement request can bring a new period (lever W3). ``stored``: the instrument's stored rows.
+
+    Due without a stored Yahoo FY or Q row; in the instrument's rotation week (a stable hash of the id over the weeks
+    since 0001-01-01, so every id is due once in any 13 consecutive weeks: a restatement waits at most that long);
+    and from the newest stored period end + 3 months + 7 days on, + 6 months + 7 days when the stored period ends
+    are 150 days or more apart (half-year and annual reporters).
+    """
+
+    if in_rotation_week(instrument_id, today, STATEMENT_ROTATION_WEEKS):
+        return True
+    mine = stored.loc[stored["source"].astype(str).eq("yfinance") & stored["period_type"].astype(str).isin(["FY", "Q"])]
+    ends = sorted(set(pd.to_datetime(mine["period_end"], errors="coerce", utc=True).dropna().dt.tz_localize(None).dt.normalize()))
+    if not ends:
+        return True
+    steps = [(later - earlier).days for earlier, later in zip(ends, ends[1:])]
+    months = 6 if steps and min(steps[-3:]) >= 150 else 3
+    return pd.Timestamp(today) >= ends[-1] + pd.DateOffset(months=months, days=7)
+
+
 _SEC_WORKERS = 8  # requests take ~0.4-1 s; 8 in flight keep the shared SEC limiter (~8 requests/s) busy
 _SEC_AHEAD = 16  # targets fetched ahead of the in-order apply: bounds the parsed results held in memory
 
@@ -809,13 +833,27 @@ def refresh_stock_fundamentals(
                 note = f"SEC ticker lookup failed: {str(exc)[:80]}"
         return cik, note, (sec_pool.submit(sec_fetch, cik) if cik is not None else None)
 
+    if "yfinance" in chain and yfinance_fetch is src.fetch_yfinance:
+        # One batched v7 quote per 500 targets instead of one per stock (lever W5); statement requests only where a new
+        # period can exist (lever W3, config sources.yfinance_statements_only_when_due, default on).
+        quotes = src.fetch_yahoo_quotes([target.yahoo_symbol for target in targets])
+        skip_rule = bool((cfg.get("sources", {}) or {}).get("yfinance_statements_only_when_due", True))
+
+        def fetch_one(target: StockTarget) -> src.FetchResult:
+            mine = stored.iloc[stored_rows[target.instrument_id]] if target.instrument_id in stored_rows else stored.iloc[0:0]
+            due = not skip_rule or statements_due(target.instrument_id, mine, stamp.date())
+            return src.fetch_yfinance(target.yahoo_symbol, cfg, now=stamp, quotes=quotes, with_statements=due)
+    else:
+        def fetch_one(target: StockTarget) -> src.FetchResult:
+            return yfinance_fetch(target.yahoo_symbol, cfg, now=stamp)
+
     # Yahoo is fetched ahead in 4 threads (one shared session and rate limit); SEC companyfacts at most _SEC_AHEAD targets
     # ahead in _SEC_WORKERS threads (the provider's shared limiter). Every result is applied here, in target order.
     # The default SEC fetch has no shared limiter, only fetch_edgar's sleep per call: its requests stay serial, in one worker.
     pool = ThreadPoolExecutor(max_workers=4)
     sec_pool = ThreadPoolExecutor(max_workers=1 if edgar_fetch is fetch_sec_fundamentals else _SEC_WORKERS)
     try:
-        yahoo = pool.map(lambda target: yfinance_fetch(target.yahoo_symbol, cfg, now=stamp), targets) if "yfinance" in chain else iter(())
+        yahoo = pool.map(fetch_one, targets) if "yfinance" in chain else iter(())
         sec_ahead = deque(start_sec(target) for target in targets[:_SEC_AHEAD])
         for index, target in enumerate(targets):
             if index + _SEC_AHEAD < len(targets):

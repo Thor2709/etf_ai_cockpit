@@ -280,3 +280,29 @@ def test_issuer_document_dates_accept_full_and_abbreviated_months():
     assert _document_date("31 Aug 2026") == "2026-08-31"
     with pytest.raises(ValueError, match="unparsed"):
         _document_date("Q3 2026")
+
+
+def test_the_issuer_and_public_chain_runs_for_curated_etfs_at_most_once_per_28_days(monkeypatch):
+    _pdf_parser(monkeypatch)
+    calls = []
+
+    def get(url, *, timeout):
+        calls.append(url)
+        return (FIXTURES / "public_profile.html").read_bytes() if "justetf.com" in url else b"%PDF synthetic offline fixture"
+
+    provider = SimpleNamespace(fetch_etf_metadata=lambda _isins, **_kwargs: _provider().fetch_etf_metadata(_isins))
+
+    def run(now, stored, curated):
+        calls.clear()
+        results, _ = fetch_etf_e1_reference_data(_config(), provider, http_get=get, now=now, registry=pd.DataFrame(), stored=stored, curated=curated)
+        return dict(results)["etf_metadata"].data
+
+    first = run(NOW, None, {"VWCE"})
+    assert calls
+    chain = first.loc[first["provider"].isin(["issuer_document", "public_page"])]
+    for days, curated, fetched in ((27, {"VWCE"}, False), (28, {"VWCE"}, True), (60, set(), False)):
+        frame = run(NOW + pd.Timedelta(days=days), first, curated)
+        assert bool(calls) is fetched, days
+        if not fetched:  # the stored chain rows are published again with their own retrieval time
+            again = frame.loc[frame["provider"].isin(["issuer_document", "public_page"])]
+            assert sorted(again["known_at"]) == sorted(chain["known_at"]) and len(again) == len(chain)

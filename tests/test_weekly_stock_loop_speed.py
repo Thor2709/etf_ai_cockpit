@@ -77,6 +77,9 @@ def test_yahoo_fetch_uses_three_requests_for_profile_statements_and_analyst_tren
     snap = result.snapshot
     assert (snap["long_name"], snap["market_cap_provider"], snap["shares_outstanding"], snap["country"]) == ("Alpha SE", 1100.0, 10.0, "Germany")
     assert (snap["eps_current"], snap["eps_90d_ago"], snap["revisions_up_30d"], snap["revisions_down_30d"]) == (2.0, 1.5, 3.0, 1.0)
+    calls.clear()  # with the run's batched quote answer: the quote request is not sent, the result is the same
+    batched = src.fetch_yfinance("ALP.DE", CONFIG, now=NOW, quotes={"ALP.DE": quote["quoteResponse"]["result"][0]})
+    assert len(calls) == 2 and (batched.snapshot, batched.rows) == (result.snapshot, result.rows)
 
 
 def test_yahoo_fetch_runs_in_parallel_and_is_applied_in_target_order(tmp_path) -> None:
@@ -281,3 +284,148 @@ def test_sec_companyfacts_are_fetched_ahead_in_workers_once_per_cik_and_applied_
     periods = store.read_periods(tmp_path / "pool")
     assert list(zip(periods["instrument_id"], periods["source"], periods["revenue"])) == [
         row for name in names for row in ([(name, "sec_edgar", float(ciks[name]))] if name in ciks else []) + [(name, "yfinance", 100.0 + names.index(name))]]
+
+
+# --- W5: one batched v7 quote per 500 stocks; W3: the statement request only when a new period can exist -------------
+
+
+def _summary(symbol: str) -> dict:
+    return {"quoteSummary": {"result": [{
+        "financialData": {"financialCurrency": "EUR"}, "quoteType": {"quoteType": "EQUITY", "longName": f"{symbol} SE"},
+        "assetProfile": {"sector": "Industrials", "industry": "Machinery", "country": "Germany"},
+        "summaryDetail": {"currency": "EUR", "marketCap": 1000}, "defaultKeyStatistics": {"sharesOutstanding": 10},
+    }]}}
+
+
+def _fake_yahoo(monkeypatch, records: dict[str, dict], *, failing_batch: int | None = None) -> Counter:
+    """Recorded Yahoo answers: ``records`` is the v7 record per symbol (a symbol without one has no record)."""
+
+    import copy
+    from types import SimpleNamespace
+
+    from etf_cockpit.data import yfinance_provider as yp
+
+    calls: Counter = Counter()
+    series = {"timeseries": {"result": [{"meta": {"type": ["annualTotalRevenue"]}, "timestamp": [1735603200],
+                                          "annualTotalRevenue": [{"asOfDate": "2024-12-31", "reportedValue": {"raw": 500.0}}]}]}}
+
+    class BatchData:
+        def __init__(self, session=None) -> None:
+            pass
+
+        def get_raw_json(self, url, params, timeout=30):
+            calls["batch quote"] += 1
+            if calls["batch quote"] == failing_batch:
+                raise OSError("offline")
+            symbols = params["symbols"].split(",")
+            return {"quoteResponse": {"result": [copy.deepcopy(records[s]) for s in symbols if s in records], "error": None}}
+
+    def per_stock(url: str, params: dict) -> dict:
+        if "quoteSummary" in url:
+            calls["quoteSummary"] += 1
+            return _summary(params["symbol"])
+        if "/v7/" in url:
+            calls["per-stock quote"] += 1
+            symbol = params["symbols"]
+            return {"quoteResponse": {"result": [copy.deepcopy(records[symbol])] if symbol in records else [], "error": None}}
+        calls["statements"] += 1
+        return copy.deepcopy(series)
+
+    monkeypatch.setattr(yp, "_import_yfinance", lambda: SimpleNamespace(data=SimpleNamespace(YfData=BatchData)))
+    monkeypatch.setattr(yp, "_new_session", lambda: None)
+    monkeypatch.setattr(src, "_yahoo_json", per_stock)
+    return calls
+
+
+def _yahoo_run(root, names, *, now=NOW, config=None, fetch=src.fetch_yfinance) -> store.RefreshReport:
+    (root / "data" / "clean").mkdir(parents=True, exist_ok=True)
+    return store.refresh_stock_fundamentals(
+        [store.StockTarget(name, name, name) for name in names], root=root, now=now,
+        config={**(config or CONFIG), "sources": {**(config or CONFIG)["sources"], "chain": ["yfinance"]}},
+        environ={}, yfinance_fetch=fetch, fx_fetch=lambda _base, _quote: [],
+    )
+
+
+def _records(names) -> dict[str, dict]:
+    return {name: {"symbol": name, "marketCap": 1100 + index, "sharesOutstanding": 11, "currency": "EUR", "longName": f"{name} AG",
+                   "regularMarketPrice": 1.0} for index, name in enumerate(names)}
+
+
+def test_a_run_of_n_stocks_sends_one_quote_request_per_500_and_none_per_stock(tmp_path, monkeypatch) -> None:
+    names = [f"S{index:04d}" for index in range(1001)]
+    calls = _fake_yahoo(monkeypatch, _records(names))
+    _yahoo_run(tmp_path, names)
+    assert calls["batch quote"] == 3 and calls["per-stock quote"] == 0
+    assert calls["quoteSummary"] == 1001 and calls["statements"] == 1001  # nothing stored yet: every statement request is due
+
+
+def test_batched_quotes_store_the_snapshot_rows_of_the_per_stock_quote(tmp_path, monkeypatch) -> None:
+    names = [f"S{index:04d}" for index in range(502)]
+    records = _records(names)
+    del records["S0007"]  # Yahoo has no record for this symbol: as a per-stock answer without one
+    records["S0003"]["symbol"] = "s0003"  # matched without regard to case, as the daily sweep matches
+    old = _fake_yahoo(monkeypatch, records)
+    _yahoo_run(tmp_path / "old", names, fetch=lambda symbol, cfg, now: src.fetch_yfinance(symbol, cfg, now=now))
+    new = _fake_yahoo(monkeypatch, records, failing_batch=2)  # the second batch fails: its 2 stocks send their own request
+    _yahoo_run(tmp_path / "new", names)
+    assert (old["per-stock quote"], new["batch quote"], new["per-stock quote"]) == (502, 2, 2)
+    pd.testing.assert_frame_equal(store.read_snapshots(tmp_path / "new"), store.read_snapshots(tmp_path / "old"))
+    pd.testing.assert_frame_equal(store.read_fundamentals(tmp_path / "new"), store.read_fundamentals(tmp_path / "old"))
+
+
+def _quarters(*ends: str) -> pd.DataFrame:
+    return pd.DataFrame([{"period_end": end, "period_type": "Q", "source": "yfinance"} for end in ends])
+
+
+def _weeks(start: str, count: int) -> list:
+    return [(pd.Timestamp(start) + pd.Timedelta(weeks=week)).date() for week in range(count)]
+
+
+def test_statements_are_due_once_per_rotation_until_a_new_quarter_can_exist() -> None:
+    stored = _quarters("2026-03-31", "2026-06-30", "2026-09-30")  # due from 2026-09-30 + 3 months + 7 days = 2027-01-07
+    for name in ("A", "B", "C", "D"):
+        assert sum(store.statements_due(name, stored, day) for day in _weeks("2026-10-05", 13)) == 1  # its rotation week only
+        assert store.statements_due(name, stored, pd.Timestamp("2027-01-07").date())
+        assert store.statements_due(name, stored, pd.Timestamp("2027-01-14").date())
+
+
+def test_a_half_year_reporter_waits_six_months_and_a_quarterly_one_three() -> None:
+    weeks = _weeks("2026-10-07", 13)  # all after 2026-06-30 + 3 months + 7 days, all before + 6 months + 7 days
+    assert sum(store.statements_due("H", _quarters("2025-12-31", "2026-06-30"), day) for day in weeks) == 1
+    assert all(store.statements_due("H", _quarters("2026-03-31", "2026-06-30"), day) for day in weeks)
+    assert store.statements_due("H", _quarters("2025-12-31", "2026-06-30"), pd.Timestamp("2027-01-07").date())
+
+
+def test_every_stock_is_due_at_least_once_in_any_13_consecutive_weeks() -> None:
+    stored = _quarters("2027-06-30")  # no new period can exist in these weeks: only the rotation makes a stock due
+    weeks = _weeks("2026-11-02", 30)  # across a year end
+    for name in [f"ID{index}" for index in range(300)]:
+        due = [store.statements_due(name, stored, day) for day in weeks]
+        assert all(any(due[start:start + 13]) for start in range(len(weeks) - 12)), name
+
+
+def test_a_stock_without_stored_yahoo_statements_is_always_due() -> None:
+    sec_only = pd.DataFrame([{"period_end": "2026-09-30", "period_type": "Q", "source": "sec_edgar"}])
+    for frame in (sec_only, sec_only.iloc[0:0]):
+        assert all(store.statements_due("X", frame, day) for day in _weeks("2026-10-05", 13))
+
+
+def test_a_skipped_statement_request_keeps_status_ok_and_changes_no_rows(tmp_path, monkeypatch) -> None:
+    names = [f"S{index:04d}" for index in range(30)]
+    calls = _fake_yahoo(monkeypatch, _records(names))
+    first = datetime(2025, 1, 6, tzinfo=UTC)  # after the stored FY 2024 a new period can exist from 2025-04-07 on
+    _yahoo_run(tmp_path, names, now=first)
+    stored = store.read_fundamentals(tmp_path)
+    calls.clear()
+    later = first + timedelta(weeks=1)
+    report = _yahoo_run(tmp_path, names, now=later)
+    rotated = [name for name in names if store.statements_due(name, stored[stored["instrument_id"] == name], later.date())]
+    assert calls["statements"] == len(rotated) < len(names) and calls["quoteSummary"] == len(names)
+    assert report.rows_added == 0 and set(report.per_instrument.values()) == {"ok"}
+    snapshots = store.read_snapshots(tmp_path)
+    newest = snapshots[pd.to_datetime(snapshots["known_at"], utc=True) == pd.Timestamp(later)]
+    assert len(newest) == len(names) and set(newest["status"]) == {"ok"} and set(newest["reason"].fillna("")) == {""}
+    pd.testing.assert_frame_equal(store.read_fundamentals(tmp_path), stored)
+    calls.clear()
+    _yahoo_run(tmp_path, names, now=later, config={**CONFIG, "sources": {**CONFIG["sources"], "yfinance_statements_only_when_due": False}})
+    assert calls["statements"] == len(names)  # the switch for the comparison run: every stock, every week
