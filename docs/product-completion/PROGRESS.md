@@ -8,8 +8,8 @@ This file is generated from `issues/issue_registry.json`; it contains no wall-cl
 |---|---:|
 | `closed` | 17 |
 | `deferred` | 2 |
-| `in_progress` | 30 |
-| `integrated` | 213 |
+| `in_progress` | 2 |
+| `integrated` | 241 |
 | `planned` | 1 |
 | `research_only` | 2 |
 

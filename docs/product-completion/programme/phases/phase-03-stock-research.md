@@ -66,8 +66,8 @@ Follow [`DELIVERY_WORKFLOW.md`](../../DELIVERY_WORKFLOW.md) for current E/O/H/C 
 | `ISSUE-0189` | `P1` | `deferred` | `stock-research` | `ISSUE-0186` | `external:entitled-estimates-source` | - | `ISSUE-0080`, `ISSUE-0095` |
 | `ISSUE-0191` | `P2` | `integrated` | `stock-research` | `ISSUE-0183` | - | - | `ISSUE-0096`, `ISSUE-0097` |
 | `ISSUE-0213` | `P3` | `integrated` | `stock-research` | `ISSUE-0183` | - | - | `ISSUE-0183` |
-| `ISSUE-0216` | `P1` | `in_progress` | `stock-research` | `ISSUE-0215` | - | `ISSUE-0221`, `ISSUE-0222`, `ISSUE-0229` | - |
-| `ISSUE-0217` | `P1` | `in_progress` | `stock-research` | `ISSUE-0215` | - | `ISSUE-0229` | - |
-| `ISSUE-0218` | `P1` | `in_progress` | `stock-research` | `ISSUE-0215` | - | `ISSUE-0229`, `ISSUE-0237` | - |
-| `ISSUE-0231` | `P1` | `in_progress` | `stock-research` | `ISSUE-0215` | - | `ISSUE-0229` | - |
-| `ISSUE-0237` | `P1` | `in_progress` | `stock-research` | `ISSUE-0215`, `ISSUE-0218` | - | `ISSUE-0229` | - |
+| `ISSUE-0216` | `P1` | `integrated` | `stock-research` | `ISSUE-0215` | - | `ISSUE-0221`, `ISSUE-0222`, `ISSUE-0229` | - |
+| `ISSUE-0217` | `P1` | `integrated` | `stock-research` | `ISSUE-0215` | - | `ISSUE-0229` | - |
+| `ISSUE-0218` | `P1` | `integrated` | `stock-research` | `ISSUE-0215` | - | `ISSUE-0229`, `ISSUE-0237` | - |
+| `ISSUE-0231` | `P1` | `integrated` | `stock-research` | `ISSUE-0215` | - | `ISSUE-0229` | - |
+| `ISSUE-0237` | `P1` | `integrated` | `stock-research` | `ISSUE-0215`, `ISSUE-0218` | - | `ISSUE-0229` | - |
