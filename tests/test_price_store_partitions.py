@@ -662,3 +662,97 @@ def test_a_delta_stamps_only_the_rows_of_its_instruments(monkeypatch, tmp_path):
     _commit(monkeypatch, tmp_path, delta, _T1, replace_ids=())
 
     assert seen == [(set(ids[:2]), len(delta), 2)] * 2  # the new and the stored rows, each with one bar before
+
+
+def _reference_load(path: Path, columns=None, etf_ids=None, start=None, end=None, gate=None) -> pd.DataFrame:
+    """``load_prices`` of a month store as it was before the lean conversion (ef9426fc): the whole sorted Arrow table
+    to pandas, a ``date`` object per row. ``gate``: the config of the synthetic gate of the default path."""
+
+    import pyarrow.compute as pc
+    import pyarrow.dataset as ds
+
+    manifest = duckdb_store.read_price_manifest(path)
+    read = None if columns is None else list(dict.fromkeys([*columns, *(["source"] if gate is not None else [])]))
+    payload, schema = json.loads(manifest), duckdb_store.price_manifest_schema(manifest)
+    directory = duckdb_store.price_manifest_path(path).parent
+    files = [directory / entry["file"] for month, entry in sorted(payload["months"].items())
+             if (start is None or month >= f"{start:%Y-%m}") and (end is None or month <= f"{end:%Y-%m}")]
+    conditions = [*([ds.field("etf_id").isin(sorted(etf_ids))] if etf_ids is not None else []),
+                  *([ds.field("date") >= pd.Timestamp(start)] if start is not None else []),
+                  *([ds.field("date") <= pd.Timestamp(end)] if end is not None else [])]
+    wanted = None if read is None else [name for name in dict.fromkeys([*read, "etf_id", "date"]) if name in schema.names]
+    condition = None
+    for item in conditions:
+        condition = item if condition is None else condition & item
+    table = ds.dataset(files, schema=schema, format="parquet").to_table(columns=wanted, filter=condition)
+    table = table.take(pc.sort_indices(table, sort_keys=[("etf_id", "ascending"), ("date", "ascending")]))
+    frame = table.to_pandas()
+    for name in read or ():
+        if name not in frame.columns:
+            frame[name] = None
+    if gate is not None and not frame.empty:
+        frame = duckdb_store._without_synthetic(frame, gate)
+    frame["date"] = pd.to_datetime(frame["date"]).dt.date
+    if "calendar_identity" in frame.columns:
+        frame["calendar_identity"] = frame["calendar_identity"].map(duckdb_store._normalise_calendar_identity)
+    return frame if columns is None else frame[list(columns)]
+
+
+def _mixed_store(root: Path) -> Path:
+    """Three month parts written out of instrument order, with nulls in stamps, bools, strings and numbers, a part
+    without ``provider`` and one whose ``volume`` is an integer column."""
+
+    path = root / "validated" / "prices_daily.parquet"
+    directory = duckdb_store.price_manifest_path(path).parent
+    directory.mkdir(parents=True)
+    known = pd.Timestamp("2026-01-10 21:00", tz="UTC")
+    parts = {
+        "2025-11": pd.DataFrame({
+            "date": pd.to_datetime(["2025-11-27", "2025-11-28", "2025-11-27", "2025-11-28"]), "etf_id": ["B", "B", "A", "A"],
+            "close": [1.0, 2.0, 3.0, None], "volume": [10, 11, 12, 13], "currency": ["EUR", None, "USD", "USD"],
+            "source": ["yfinance", "synthetic_sample", "yfinance", "yfinance"], "is_adjusted": [True, None, False, True],
+            "known_at": [known, pd.NaT, known, known], "provider": ["yfinance", None, "yfinance", "yfinance"],
+            "calendar_identity": ['{"b":1,"a":2}', None, "not json", '{"calendar":"XETR"}']}),
+        "2025-12": pd.DataFrame({
+            "date": pd.to_datetime(["2025-12-01", "2025-12-01", "2025-12-02"]), "etf_id": ["C", "A", "A"],
+            "close": [4.0, 5.0, 6.0], "volume": [None, 14.0, 15.0], "currency": ["GBp", "USD", "USD"],
+            "source": ["yfinance"] * 3, "is_adjusted": [None, True, True], "known_at": [known, pd.NaT, known],
+            "calendar_identity": [None, '{"calendar":"XNYS"}', '{"calendar":"XNYS"}']}),
+        "2026-01": pd.DataFrame({
+            "date": pd.to_datetime(["2026-01-05", "2026-01-05", "2026-01-05", "2026-01-06"]), "etf_id": ["C", "B", "A", "A"],
+            "close": [7.0, 8.0, 9.0, 10.0], "volume": [16.0, 17.0, None, 18.0], "currency": ["GBp", "EUR", "USD", "USD"],
+            "source": ["yfinance", "sample_generator", "yfinance", "yfinance"], "is_adjusted": [True, True, None, True],
+            "known_at": [known, known, known, pd.NaT], "provider": [None, "yfinance", "yfinance", "yfinance"],
+            "calendar_identity": [None, None, '{"calendar":"XNYS"}', None]}),
+    }
+    entries = {month: duckdb_store.write_price_part(directory, month, 1, frame) for month, frame in parts.items()}
+    schema = duckdb_store.price_store_schema(*(pq.read_schema(directory / entry["file"]) for entry in entries.values()))
+    (directory / duckdb_store.PRICE_MANIFEST).write_bytes(duckdb_store.price_manifest_payload(1, entries, schema=schema))
+    return path
+
+
+@pytest.mark.parametrize("filters", [
+    {}, {"columns": ["close", "date", "pit_basis", "etf_id"]}, {"columns": ["etf_id", "date", "source", "currency"]},
+    {"etf_ids": ["A", "C"]}, {"start": date(2025, 11, 28), "end": date(2025, 12, 31)}, {"start": date(2026, 1, 1)},
+])
+def test_the_lean_read_returns_the_frame_of_the_earlier_read_with_one_date_object_per_session(tmp_path, filters):
+    path = _mixed_store(tmp_path)
+
+    frame = duckdb_store.load_prices(path, **filters)
+
+    pd.testing.assert_frame_equal(frame, _reference_load(path, **filters), check_exact=True)
+    if "date" in frame.columns:
+        assert len({id(value) for value in frame["date"]}) == frame["date"].nunique()  # one object per distinct date
+
+
+@pytest.mark.parametrize("columns", [None, ["etf_id", "date", "close"]])
+@pytest.mark.parametrize("allow_synthetic", [False, True])
+def test_the_lean_read_keeps_the_synthetic_gate_of_the_default_path(monkeypatch, tmp_path, columns, allow_synthetic):
+    path = _mixed_store(tmp_path)
+    monkeypatch.setattr(duckdb_store, "PRICE_PARQUET", path)
+    config = SimpleNamespace(data=SimpleNamespace(allow_synthetic_sample_data=allow_synthetic))
+
+    frame = duckdb_store.load_prices(config=config, columns=columns)
+
+    pd.testing.assert_frame_equal(frame, _reference_load(path, columns, gate=config), check_exact=True)
+    assert len(frame) == (11 if allow_synthetic else 9)

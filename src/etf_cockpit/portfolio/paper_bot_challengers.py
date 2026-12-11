@@ -9,7 +9,7 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from importlib.util import find_spec
 from pathlib import Path
 
@@ -66,13 +66,20 @@ def known_prices(root: Path, cutoff: datetime, columns: Sequence[str] | None = N
     ``columns`` keeps only those of them the store has, plus ``known_at``, ``etf_id`` and ``date``; ``None`` keeps all.
     """
 
+    return _known_prices(root, cutoff, columns)
+
+
+def _known_prices(root: Path, cutoff: datetime, columns: Sequence[str] | None = None, start: date | None = None) -> pd.DataFrame:
+    """``known_prices`` of the rows dated ``start`` or later (``None``: all)."""
+
     path = Path(root) / PRICE_FILE_RELATIVE
     if not price_store_exists(path):
         return pd.DataFrame()
     cut = cutoff.astimezone(timezone.utc)
     wanted = None if columns is None else {*columns, "known_at", "etf_id", "date"}
     frame = load_prices(
-        path, end=cut.date(), columns=None if wanted is None else [name for name in stored_price_columns(path) if name in wanted],
+        path, start=start, end=cut.date(),
+        columns=None if wanted is None else [name for name in stored_price_columns(path) if name in wanted],
     )
     if "known_at" not in frame.columns or not {"etf_id", "date"}.issubset(frame.columns):
         return frame.iloc[0:0]

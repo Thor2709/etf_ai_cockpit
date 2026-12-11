@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -157,7 +158,7 @@ def test_feature_vintage_from_the_month_store_equals_the_single_file_one_and_rea
     single, month = _single_file_and_month_store_roots(tmp_path, days)
     read_all = challengers.known_prices
     with monkeypatch.context() as patch:  # the reference: every column of the single file
-        patch.setattr(feature_observations, "known_prices", lambda root, at, columns=None: read_all(root, at))
+        patch.setattr(feature_observations, "_known_prices", lambda root, at, columns=None, start=None: read_all(root, at))
         expected = feature_observations.record_feature_observations(single, session, known_at)
     columns = _spy(monkeypatch, challengers, "columns")
 
@@ -191,3 +192,32 @@ def test_challenger_prices_from_the_month_store_equal_the_single_file_ones_and_r
 
     pd.testing.assert_frame_equal(utc(actual), utc(expected[actual.columns]))
     assert set(columns[-1]) == {"etf_id", "date", "known_at", "adjusted_close", "close", "currency", "is_adjusted"}
+def test_feature_vintage_reads_the_rows_of_the_calculation_window_only_and_equals_the_whole_history_one(
+    monkeypatch, tmp_path: Path,
+) -> None:
+    days = pd.bdate_range("2023-07-03", "2026-09-30")  # three years
+    session, known_at = days[-1].date(), _at(days[-1], "21:40:00")
+    prices, fx = _bars_and_fx(days)
+    early = (prices["etf_id"] == "AAA") & (prices["date"] < days[300].date())
+    prices.loc[early, ["adjusted_close", "close"]] *= 3.0  # the all-time high of AAA lies before the window
+    single, month = tmp_path / "single", tmp_path / "month"
+    for root in (single, month):
+        _write(root, PRICES, prices)
+        _write(root, FX, fx)
+    assert duckdb_store.migrate_price_store(month / PRICES, month / PRICES)
+    (month / PRICES).unlink()
+    start = session.replace(year=session.year - 1)  # a resolved score-run window, as on the real store (2026-12-11)
+    declaration = SimpleNamespace(start_date=start.isoformat(), end_date=session.isoformat(), decision_time=f"{session.isoformat()}T23:59:59+00:00")
+    context = SimpleNamespace(resolution=SimpleNamespace(declaration=declaration), projection={}, identity={})
+    monkeypatch.setattr(feature_observations, "_reference_context_from_inputs", lambda *_args, **_kwargs: context)
+    read_all = challengers.known_prices
+    with monkeypatch.context() as patch:  # the reference: every row and column
+        patch.setattr(feature_observations, "_known_prices", lambda root, at, columns=None, start=None: read_all(root, at))
+        expected = feature_observations.record_feature_observations(single, session, known_at)
+    starts = _spy(monkeypatch, challengers, "start")
+
+    actual = feature_observations.record_feature_observations(month, session, known_at)
+
+    assert expected is not None and actual is not None
+    pd.testing.assert_frame_equal(pd.read_parquet(actual), pd.read_parquet(expected))
+    assert starts == [start]  # the declared window: one year, not the whole history

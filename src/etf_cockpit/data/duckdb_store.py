@@ -247,14 +247,25 @@ def _read_price_months(
     ]
     wanted = None if columns is None else [
         name for name in dict.fromkeys([*columns, id_column, "date"]) if name in schema.names]  # with the order keys
+    # The system allocator: memory Arrow frees is reused by the next column and by pandas. The default pool keeps it,
+    # which took a whole read of 9 columns from 2.5 to 4.0 GB (measured on the 21.7 M row store, 2026-12-11).
+    pool = pa.system_memory_pool()
     if not files:  # nothing in range: no part is read
         table = schema.empty_table() if wanted is None else schema.empty_table().select(wanted)
     else:  # the instrument filter skips the row groups of other instruments by their statistics
         table = ds.dataset(files, schema=schema, format="parquet").to_table(
-            columns=wanted, filter=reduce(operator.and_, conditions) if conditions else None)
+            columns=wanted, filter=reduce(operator.and_, conditions) if conditions else None, memory_pool=pool)
     if len(files) > 1:  # each part is in (instrument, date) order; the months are not
-        table = table.take(pc.sort_indices(table, sort_keys=[(id_column, "ascending"), ("date", "ascending")]))
-    frame = table.to_pandas()
+        order = pc.sort_indices(table, sort_keys=[(id_column, "ascending"), ("date", "ascending")], memory_pool=pool)
+        schema, ordered = table.schema, []
+        for name in table.column_names:  # one column at a time: the unsorted and the sorted table are never both held
+            ordered.append(pc.take(table.column(name), order, memory_pool=pool))
+            table = table.drop_columns([name])
+        table = pa.Table.from_arrays(ordered, schema=schema)
+        del ordered, order
+    # One block per column, each Arrow column freed once converted: no second copy of the table.
+    frame = table.to_pandas(split_blocks=True, self_destruct=True, memory_pool=pool)
+    del table
     for name in columns or ():
         if name not in frame.columns:
             frame[name] = None
@@ -272,7 +283,8 @@ def _without_synthetic(prices: pd.DataFrame, config: AppConfig | None) -> pd.Dat
     cfg = config or load_config()
     if cfg.data.allow_synthetic_sample_data or "source" not in prices.columns:
         return prices
-    return prices[~prices["source"].astype(str).isin(SYNTHETIC_PRICE_SOURCES)].reset_index(drop=True)
+    synthetic = prices["source"].astype(str).isin(SYNTHETIC_PRICE_SOURCES)
+    return prices[~synthetic].reset_index(drop=True) if synthetic.any() else prices  # no copy when nothing is dropped
 
 
 def read_price_csv(path: Path) -> pd.DataFrame:
@@ -467,13 +479,18 @@ def load_prices(
         frame = _without_synthetic(frame, config)
         if frame.empty:
             return _unavailable_prices()
-    if "date" in frame.columns:
-        frame["date"] = pd.to_datetime(frame["date"]).dt.date
+    if "date" in frame.columns:  # ``.dt.date`` of the distinct sessions: equal dates share one object
+        codes, sessions = pd.factorize(pd.to_datetime(frame["date"]), use_na_sentinel=False)
+        frame["date"] = pd.Series(sessions).dt.date.to_numpy(dtype=object)[codes]
     if "calendar_identity" in frame.columns:
         frame["calendar_identity"] = frame["calendar_identity"].map(
             _normalise_calendar_identity
         )
-    return frame if columns is None else frame[list(columns)]
+    if columns is None:
+        return frame
+    for name in [name for name in frame.columns if name not in columns]:  # dropped in place, not a copy of the rest
+        del frame[name]
+    return frame if list(frame.columns) == list(columns) else frame[list(columns)]
 
 
 def load_holdings(path: Path | None = None, *, config: AppConfig | None = None) -> pd.DataFrame:

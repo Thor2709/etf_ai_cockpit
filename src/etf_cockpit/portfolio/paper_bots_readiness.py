@@ -20,7 +20,7 @@ import json
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -30,7 +30,7 @@ import yaml
 
 from etf_cockpit.core.paths import CODE_CONFIG_DIR, CONFIG_DIR, ROOT
 from etf_cockpit.core.config import load_config
-from etf_cockpit.data.duckdb_store import SYNTHETIC_PRICE_SOURCES, load_prices, price_store_exists
+from etf_cockpit.data.duckdb_store import SYNTHETIC_PRICE_SOURCES, load_prices, price_store_exists, read_price_manifest
 from etf_cockpit.data.fx_data import EurRateBook, load_fx_rates, major_currency
 from etf_cockpit.data.import_pipeline import RECONSTRUCTED_PIT, _aware_utc, reconstructed_price_availability
 from etf_cockpit.data.replay_membership import (
@@ -58,6 +58,10 @@ CONFIG_PATH = CONFIG_DIR / _CONFIG_NAME if (CONFIG_DIR / _CONFIG_NAME).is_file()
 PRICES_RELATIVE_PATH = Path("data") / "validated" / "prices" / "prices_daily.parquet"
 # Every price column the checks read (``_Context``, ``_price_rows``, ``with_observed_trading``); the others stay unread.
 _PRICE_COLUMNS = (*OBSERVED_TRADING_COLUMNS, "known_at", "pit_basis", "adjusted_close", "currency")
+# ``load_session_inputs``: beside each instrument's last visible sessions the gate of one day reads only that day (the
+# schedule) and the observed-trading window of MAX_STALE_BUSINESS_DAYS (5) business days; 14 calendar days hold 10.
+_SESSION_WINDOW_DAYS = 14
+_SESSION_CHUNK_ROWS = 2_000_000  # rows of the month range read at a time (the whole store: 21.7 M rows)
 FX_RELATIVE_PATH = Path("data") / "clean" / "fx.parquet"
 INDEX_COVERAGE_RELATIVE_PATH = Path("data/derived/universe_membership/index_coverage.parquet")
 # Index scopes currently declared in universe_membership_v1.yaml; venue listing scopes are not index cohorts.
@@ -160,7 +164,23 @@ class ReadinessInputs:
 def load_inputs(root: Path, *, reconstructed_prices: bool = False) -> ReadinessInputs:
     """Read the existing stores under ``root`` through the existing loaders. Nothing is created or written."""
 
-    root = Path(root)
+    return _load_inputs(Path(root), reconstructed_prices, None)
+
+
+def load_session_inputs(root: Path, day: date) -> ReadinessInputs:
+    """``load_inputs`` for ``evaluate_readiness(inputs, day, day, ...)`` alone (the nightly gate): the same report from a
+    bounded price frame, read one month range of about ``_SESSION_CHUNK_ROWS`` rows at a time.
+
+    Per instrument the frame keeps every row dated ``day`` - ``_SESSION_WINDOW_DAYS`` or later (the schedule of ``day``
+    and the observed-trading window), the rows of its latest session, of its latest visible session on or before
+    ``day`` (price check, index coverage, benchmark) and of its latest visible quoted session (FX check). Each kept
+    row is a stored row; every check reads per instrument only these sessions or the window.
+    """
+
+    return _load_inputs(Path(root), False, day)
+
+
+def _load_inputs(root: Path, reconstructed_prices: bool, day: date | None) -> ReadinessInputs:
     inputs = ReadinessInputs(reconstructed_prices=reconstructed_prices)
 
     def attempt(name: str, loader) -> Any:
@@ -178,7 +198,8 @@ def load_inputs(root: Path, *, reconstructed_prices: bool = False) -> ReadinessI
     def prices_input():
         path = root / PRICES_RELATIVE_PATH
         names = stored_price_columns(path)  # FileNotFoundError(path) when nothing is stored: nothing is created
-        return load_prices(path, columns=[name for name in _PRICE_COLUMNS if name in names])
+        columns = [name for name in _PRICE_COLUMNS if name in names]
+        return load_prices(path, columns=columns) if day is None else _session_prices(path, columns, inputs, day)
 
     prices = attempt("prices", prices_input)
     inputs.prices = prices if prices is not None else pd.DataFrame()
@@ -193,6 +214,50 @@ def load_inputs(root: Path, *, reconstructed_prices: bool = False) -> ReadinessI
     coverage_path = root / INDEX_COVERAGE_RELATIVE_PATH
     inputs.index_coverage = attempt("index_coverage", lambda: pd.read_parquet(coverage_path))
     return inputs
+
+
+def _session_prices(path: Path, columns: list[str], inputs: ReadinessInputs, day: date) -> pd.DataFrame:
+    """The price frame of ``load_session_inputs``, from month ranges read newest first."""
+
+    manifest = read_price_manifest(path)
+    months = {} if manifest is None else json.loads(manifest)["months"]
+    context = _Context(inputs, None)  # the cutoff of ``day`` comes from the stored runs; no threshold is read
+    cutoff, window = context.price_cutoff(day), day - timedelta(days=_SESSION_WINDOW_DAYS)
+    found: dict[str, set[str]] = {}  # per instrument the kinds of session a newer range already gave: newer is final
+    parts, newer, rows = [], None, 0
+    for month in sorted(months, reverse=True):
+        rows += int(months[month]["rows"])
+        if rows < _SESSION_CHUNK_ROWS and month != min(months):
+            continue
+        start, rows = date.fromisoformat(f"{month}-01"), 0
+        chunk = load_prices(path, columns=columns, start=start, end=newer)  # ``end`` is inclusive: drop its day
+        chunk, newer = (chunk if newer is None else chunk.loc[chunk["date"] < newer]), start
+        if chunk.empty:  # also a range of synthetic rows only, which the whole read drops as well
+            continue
+        cleaned = _clean_prices(chunk)
+        sessions = set()
+        for key, latest in cleaned.groupby("etf_id")["date"].max().items():
+            sessions |= _first_session(found, key, "latest", [latest])
+        column = _price_column(cleaned)
+        context.price_rows = {} if column is None else _price_rows(cleaned, column, False)
+        for key in context.price_rows:
+            days, currencies = context.visible_prices(key, day, cutoff)
+            sessions |= _first_session(found, key, "visible", days) | _first_session(found, key, "quoted", days[currencies != ""])
+        keys = pd.MultiIndex.from_arrays([chunk["etf_id"].astype(str), chunk["date"]])
+        parts.append(chunk.loc[chunk["date"].ge(window).to_numpy() | keys.isin(list(sessions))])
+    if not parts:  # no month store, or no row: the whole read, as load_inputs
+        return load_prices(path, columns=columns)
+    return pd.concat(parts).sort_values(["etf_id", "date"], kind="stable").reset_index(drop=True)
+
+
+def _first_session(found: dict[str, set[str]], key: str, kind: str, days) -> set[tuple[str, date]]:
+    """``{(key, the last of days)}`` when no newer range gave ``kind`` for ``key``; ``days`` ascend."""
+
+    if not len(days) or kind in found.setdefault(key, set()):
+        return set()
+    found[key].add(kind)
+    last = days[-1]
+    return {(key, last.astype(object) if isinstance(last, np.datetime64) else last)}
 
 
 def load_benchmark_inputs(root: Path) -> ReadinessInputs:
@@ -822,6 +887,7 @@ __all__ = [
     "evaluate_readiness",
     "load_benchmark_inputs",
     "load_inputs",
+    "load_session_inputs",
     "load_thresholds",
     "paper_bot_readiness_failure",
 ]

@@ -12,7 +12,7 @@ from etf_cockpit.application.reference_context import _benchmark_reference_snaps
 from etf_cockpit.core.atomic_io import atomic_write_bytes, parquet_payload, validate_parquet_file
 from etf_cockpit.core.config import load_config
 from etf_cockpit.data.fx_data import load_fx_rates
-from etf_cockpit.portfolio.paper_bot_challengers import FX_FILE_RELATIVE, VINTAGE_DIR_RELATIVE, known_prices
+from etf_cockpit.portfolio.paper_bot_challengers import FX_FILE_RELATIVE, VINTAGE_DIR_RELATIVE, _known_prices
 
 
 def record_feature_observations(
@@ -33,8 +33,19 @@ def record_feature_observations(
     context = _reference_context_from_inputs(
         _benchmark_reference_snapshot_inputs(config, session, None), purpose="comparison", analysis_id=f"backfill:{session.isoformat()}",
     )
-    prices = known_prices(root, known_at, ("known_at", *_FEATURE_PRICE_COLUMNS))  # compute_features reads only these
+    # compute_features reads only these columns, and with a resolution only the rows from its declared start (the clip
+    # to the calculation window comes before every feature); an empty bounded read falls back to all rows, as before.
+    columns, start = ("known_at", *_FEATURE_PRICE_COLUMNS), None
+    if context.resolution is not None:
+        try:
+            start = date.fromisoformat(context.resolution.declaration.start_date)
+        except (TypeError, ValueError):
+            start = None
+    prices = _known_prices(root, known_at, columns, start)
     prices = prices.loc[prices["date"] <= session] if not prices.empty else prices
+    if prices.empty and start is not None:
+        prices = _known_prices(root, known_at, columns)
+        prices = prices.loc[prices["date"] <= session] if not prices.empty else prices
     if prices.empty:
         return None
     # The feature path cuts FX at the session end (S 23:59:59); a rate ingested after t_S is not known at t_S.

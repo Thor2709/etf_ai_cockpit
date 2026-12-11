@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pandas as pd
+import pyarrow.parquet as pq
 import pytest
 
 from etf_cockpit.application import daily_paper
@@ -15,6 +16,7 @@ from etf_cockpit.data import duckdb_store, import_pipeline, replay_membership
 from etf_cockpit.data.providers import ProviderResult
 from etf_cockpit.data.validation import REQUIRED_PRICE_COLUMNS
 from etf_cockpit.portfolio import paper_bots_readiness as readiness
+from tests._pit_listing import listed_since
 from tests.test_price_store_partitions import _bars
 
 _DAYS = pd.bdate_range("2026-02-02", "2026-03-06")
@@ -125,7 +127,7 @@ def test_build_as_of_reads_the_enabled_ids_and_the_required_columns_only(monkeyp
 
     assert daily_paper._build_as_of(config) == date(2026, 3, 2)
     assert len(calls) == 1 and set(calls[0]["etf_ids"]) == {"A", "B"}
-    assert list(calls[0]["columns"]) == sorted(REQUIRED_PRICE_COLUMNS)
+    assert list(calls[0]["columns"]) == ["date", "etf_id"]  # the date is the only value read; the rest by name
 
 
 def test_from_root_without_a_configured_etf_reads_no_prices(monkeypatch, tmp_path: Path) -> None:
@@ -141,3 +143,115 @@ def test_build_as_of_without_enabled_ids_is_today_and_reads_nothing(monkeypatch)
     config = SimpleNamespace(universe=SimpleNamespace(enabled_ids=[]))
 
     assert daily_paper._build_as_of(config) == date.today()
+
+
+_S = date(2026, 3, 6)
+_SESSION_ETFS = ("VWCE", "ETF2")
+_SESSION_STOCKS = ("STK1", "OLDONLY", "ONEOLD", "OLDCCY", "NOCCY", "LATE", "INVIS", "SYNTH")
+_GATES = '[{"gate_id": "valuation", "passed": true, "severity": "warning", "reason": "ok"}]'
+
+
+def _session_root(tmp_path: Path, *, end: date = _S, visible: bool = True) -> Path:
+    """Instruments that separate a window read from the whole history at S: stale with only old rows (OLDONLY), one old
+    visible row (ONEOLD), the latest currency on old rows only (OLDCCY), old visible rows without any currency and a
+    later row not yet visible at S (NOCCY), rows not yet visible at S (LATE), never visible rows (INVIS), synthetic rows
+    only (SYNTH), and a row after S (VWCE). ``end``: the last stored day; ``visible=False``: no row is visible at S."""
+
+    universe = "etfs:\n" + "".join(
+        f"  - {{id: {key}, name: {key}, ticker: {key}, role: core, instrument_type: {'etf' if key in _SESSION_ETFS else 'stock'}}}\n"
+        for key in (*_SESSION_ETFS, *_SESSION_STOCKS))
+    (tmp_path / "configs").mkdir()
+    (tmp_path / "configs" / "universe.yaml").write_text(universe, encoding="utf-8")
+    rows = []
+    for key in (*_SESSION_ETFS, *_SESSION_STOCKS):
+        for day in pd.bdate_range("2025-09-01", date(2026, 3, 9) if key == "VWCE" and end == _S else end):
+            if ((key == "OLDONLY" and day > pd.Timestamp("2025-11-28")) or (key == "ONEOLD" and day != pd.Timestamp("2025-09-15"))
+                    or (key == "NOCCY" and day > pd.Timestamp("2026-02-02"))):
+                continue
+            seen = pd.Timestamp(day, tz="UTC") + pd.Timedelta(hours=22)
+            if (key == "LATE" and day >= pd.Timestamp("2026-02-20")) or (key == "NOCCY" and day == pd.Timestamp("2026-02-02")):
+                seen = pd.Timestamp("2026-03-09 22:00", tz="UTC")
+            currency = {"OLDCCY": "USD" if day <= pd.Timestamp("2025-12-31") else None, "NOCCY": None}.get(key, "EUR")
+            seen = seen if visible and key != "INVIS" else pd.NaT
+            rows.append({"date": day, "etf_id": key, "close": 10.0, "adjusted_close": 9.0, "volume": 100.0,
+                         "currency": currency, "source": "synthetic_sample" if key == "SYNTH" else "yfinance",
+                         "known_at": seen, "available_at": seen})
+    frame = pd.DataFrame(rows)
+    path = tmp_path / readiness.PRICES_RELATIVE_PATH
+    directory = duckdb_store.price_manifest_path(path).parent
+    directory.mkdir(parents=True)
+    months = duckdb_store.price_months(frame["date"])
+    entries = {month: duckdb_store.write_price_part(directory, month, 1, frame[months == month]) for month in sorted(set(months))}
+    schema = duckdb_store.price_store_schema(*(pq.read_schema(directory / entry["file"]) for entry in entries.values()))
+    (directory / duckdb_store.PRICE_MANIFEST).write_bytes(duckdb_store.price_manifest_payload(1, entries, schema=schema))
+    coverage = tmp_path / readiness.INDEX_COVERAGE_RELATIVE_PATH
+    coverage.parent.mkdir(parents=True)
+    pd.DataFrame([{"scope": "listing:sp500:all", "source_ticker": key, "instrument_id": key, "valid_from": "2020-01-01",
+                   "valid_to": None, "member_known_at": "2020-01-01T00:00:00+00:00",
+                   "identity_known_at": "2020-01-01T00:00:00+00:00", "binding_status": "bound", "reason": "fixture"}
+                  for key in ("ONEOLD", "OLDONLY", "NOCCY", "LATE", "INVIS", "NOROWS")]).to_parquet(coverage)
+    return tmp_path
+
+
+def _session_and_whole_reports(monkeypatch, root: Path):
+    """(report from load_session_inputs, report from load_inputs, the session inputs, the whole inputs, session reads)."""
+
+    ids = (*_SESSION_ETFS, *_SESSION_STOCKS)
+    kind = {key: "ETF" if key in _SESSION_ETFS else "Stock" for key in ids}
+    history = pd.DataFrame([{"as_of_date": _S.isoformat(), "instrument_id": key, "asset_type": kind[key],
+                             "final_combined_score_10": 6.0, "freshness_status": "ok", "pit_terms_unavailable": "",
+                             "missing_components": "", "gate_results": _GATES, "provenance": "historical_backfill"} for key in ids])
+    eligibility = pd.DataFrame([{"as_of_date": _S.isoformat(), "instrument_id": key, "asset_type": kind[key], "eligible": True,
+                                 "membership_status": replay_membership.OBSERVED_TRADING_STATUS if key in _SESSION_ETFS else "listed"}
+                                for key in ids])
+    monkeypatch.setattr(readiness, "load_backfill_score_history", lambda *_args: history.copy())
+    monkeypatch.setattr(readiness, "load_backfill_eligibility", lambda *_args: eligibility.copy())
+    monkeypatch.setattr(readiness.ListingHistory, "_listing_records", lambda *_args: listed_since(_SESSION_STOCKS))
+    monkeypatch.setattr(readiness, "_SESSION_CHUNK_ROWS", 300)  # several month ranges
+    thresholds = readiness.load_thresholds()
+    whole = readiness.load_inputs(root)
+    expected = readiness.evaluate_readiness(whole, _S, _S, thresholds, every=1)
+    calls = _spy(monkeypatch, readiness)
+
+    inputs = readiness.load_session_inputs(root, _S)
+    report = readiness.evaluate_readiness(inputs, _S, _S, thresholds, every=1)
+    return report, expected, inputs, whole, calls
+
+
+def test_the_session_inputs_give_the_report_of_the_whole_history_from_bounded_reads(monkeypatch, tmp_path: Path) -> None:
+    report, expected, inputs, whole, calls = _session_and_whole_reports(monkeypatch, _session_root(tmp_path))
+
+    assert report == expected and report.format_text() == expected.format_text()
+    checks = expected.dates[0].checks
+    assert {"OLDONLY", "ONEOLD", "NOCCY", "LATE", "INVIS", "SYNTH"} == set(checks["prices"].gaps["no_recent_price"])
+    assert [ids for label, ids in checks["fx"].gaps.items() if label.startswith("USD_to_EUR")] == [("OLDCCY",)]
+    assert "NOCCY" in checks["fx"].gaps["currency_unknown"]
+    assert checks["index_coverage"].counts == {"members": 6, "covered": 4, "unbound": 0, "no_price": 2, "identity_unavailable": 0}
+    assert checks["pit_membership"].passed and "2 ETF observed-trading" in checks["pit_membership"].detail
+    assert len(calls) > 2 and all(call.get("start") is not None for call in calls)  # month ranges, never the whole store at once
+    assert len(inputs.prices) < len(whole.prices) / 4
+    ids = (*_SESSION_ETFS, *_SESSION_STOCKS)  # the observed-trading rows of the window, in the membership fingerprint too
+    assert inputs.membership.snapshot(_S, ids) == whole.membership.snapshot(_S, ids)
+
+
+def test_the_session_inputs_of_a_store_without_a_recent_or_visible_row_give_the_same_report(monkeypatch, tmp_path: Path) -> None:
+    root = _session_root(tmp_path, end=date(2026, 1, 30), visible=False)
+
+    report, expected, inputs, whole, _calls = _session_and_whole_reports(monkeypatch, root)
+
+    assert report == expected and report.format_text() == expected.format_text()
+    assert expected.interval["benchmark_sessions"].detail == "unavailable: no price session in the interval"  # prices usable
+    assert 0 < len(inputs.prices) < len(whole.prices) / 4
+
+
+def test_the_nightly_readiness_reads_the_session_inputs(monkeypatch, tmp_path: Path) -> None:
+    seen: list = []
+    inputs = readiness.ReadinessInputs()
+    monkeypatch.setattr(daily_paper.data_readiness, "load_session_inputs", lambda root, day: seen.append((root, day)) or inputs)
+    monkeypatch.setattr(daily_paper.data_readiness, "load_inputs", lambda *_args, **_kwargs: pytest.fail("whole history read"))
+    monkeypatch.setattr(daily_paper.data_readiness, "evaluate_readiness",
+                        lambda given, start, end, _thresholds, every: seen.append((given, start, end, every)) or "report")
+    monkeypatch.setattr(daily_paper, "_readiness_snapshot_id", lambda given, day: ("h" * 64, "run-1"))
+
+    assert daily_paper._validate_readiness(tmp_path, _S) == ("report", "h" * 64, "run-1")
+    assert seen == [(tmp_path, _S), (inputs, _S, _S, 1)]
