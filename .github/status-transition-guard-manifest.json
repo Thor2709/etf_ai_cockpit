@@ -3,158 +3,148 @@
   "allow_other_status_changes": false,
   "allowed_status_transitions": [
     {
-      "from": "planned",
+      "from": "in_progress",
       "issue_id": "ISSUE-0215",
-      "to": "in_progress"
+      "to": "integrated"
     },
     {
-      "from": "planned",
+      "from": "in_progress",
       "issue_id": "ISSUE-0216",
-      "to": "in_progress"
+      "to": "integrated"
     },
     {
-      "from": "planned",
+      "from": "in_progress",
       "issue_id": "ISSUE-0217",
-      "to": "in_progress"
+      "to": "integrated"
     },
     {
-      "from": "planned",
+      "from": "in_progress",
       "issue_id": "ISSUE-0218",
-      "to": "in_progress"
+      "to": "integrated"
     },
     {
-      "from": "planned",
+      "from": "in_progress",
       "issue_id": "ISSUE-0219",
-      "to": "in_progress"
+      "to": "integrated"
     },
     {
-      "from": "planned",
+      "from": "in_progress",
       "issue_id": "ISSUE-0220",
-      "to": "in_progress"
+      "to": "integrated"
     },
     {
-      "from": "planned",
+      "from": "in_progress",
       "issue_id": "ISSUE-0221",
-      "to": "in_progress"
+      "to": "integrated"
     },
     {
-      "from": "planned",
-      "issue_id": "ISSUE-0222",
-      "to": "in_progress"
-    },
-    {
-      "from": "planned",
+      "from": "in_progress",
       "issue_id": "ISSUE-0223",
-      "to": "in_progress"
+      "to": "integrated"
     },
     {
-      "from": "planned",
+      "from": "in_progress",
       "issue_id": "ISSUE-0224",
-      "to": "in_progress"
+      "to": "integrated"
     },
     {
-      "from": "planned",
+      "from": "in_progress",
       "issue_id": "ISSUE-0225",
-      "to": "in_progress"
+      "to": "integrated"
     },
     {
-      "from": "planned",
+      "from": "in_progress",
       "issue_id": "ISSUE-0226",
-      "to": "in_progress"
+      "to": "integrated"
     },
     {
-      "from": "planned",
+      "from": "in_progress",
       "issue_id": "ISSUE-0227",
-      "to": "in_progress"
+      "to": "integrated"
     },
     {
-      "from": "planned",
+      "from": "in_progress",
       "issue_id": "ISSUE-0228",
-      "to": "in_progress"
+      "to": "integrated"
     },
     {
-      "from": "planned",
-      "issue_id": "ISSUE-0229",
-      "to": "in_progress"
-    },
-    {
-      "from": "planned",
+      "from": "in_progress",
       "issue_id": "ISSUE-0230",
-      "to": "in_progress"
+      "to": "integrated"
     },
     {
-      "from": "planned",
+      "from": "in_progress",
       "issue_id": "ISSUE-0231",
-      "to": "in_progress"
+      "to": "integrated"
     },
     {
-      "from": "planned",
+      "from": "in_progress",
       "issue_id": "ISSUE-0232",
-      "to": "in_progress"
+      "to": "integrated"
     },
     {
-      "from": "planned",
+      "from": "in_progress",
       "issue_id": "ISSUE-0233",
-      "to": "in_progress"
+      "to": "integrated"
     },
     {
-      "from": "planned",
+      "from": "in_progress",
       "issue_id": "ISSUE-0234",
-      "to": "in_progress"
+      "to": "integrated"
     },
     {
-      "from": "planned",
+      "from": "in_progress",
       "issue_id": "ISSUE-0235",
-      "to": "in_progress"
+      "to": "integrated"
     },
     {
-      "from": "planned",
+      "from": "in_progress",
       "issue_id": "ISSUE-0236",
-      "to": "in_progress"
+      "to": "integrated"
     },
     {
-      "from": "planned",
+      "from": "in_progress",
       "issue_id": "ISSUE-0237",
-      "to": "in_progress"
+      "to": "integrated"
     },
     {
-      "from": "planned",
+      "from": "in_progress",
       "issue_id": "ISSUE-0238",
-      "to": "in_progress"
+      "to": "integrated"
     },
     {
-      "from": "planned",
+      "from": "in_progress",
       "issue_id": "ISSUE-0239",
-      "to": "in_progress"
+      "to": "integrated"
     },
     {
-      "from": "planned",
+      "from": "in_progress",
       "issue_id": "ISSUE-0240",
-      "to": "in_progress"
+      "to": "integrated"
     },
     {
-      "from": "planned",
+      "from": "in_progress",
       "issue_id": "ISSUE-0241",
-      "to": "in_progress"
+      "to": "integrated"
     },
     {
-      "from": "planned",
+      "from": "in_progress",
       "issue_id": "ISSUE-0242",
-      "to": "in_progress"
+      "to": "integrated"
     },
     {
-      "from": "planned",
+      "from": "in_progress",
       "issue_id": "ISSUE-0243",
-      "to": "in_progress"
+      "to": "integrated"
     },
     {
-      "from": "planned",
+      "from": "in_progress",
       "issue_id": "ISSUE-0244",
-      "to": "in_progress"
+      "to": "integrated"
     }
   ],
-  "base_commit": "cf007e1ea5320179f2dcd8b5ee1ebc121be3e8f7",
-  "branch": "lc/remediation-start-20261211",
+  "base_commit": "4f6597334e717620cb7c5964e07459f8d9210fb9",
+  "branch": "lc/remediation-complete-20261211",
   "issue_ids": [
     "ISSUE-0215",
     "ISSUE-0216",
@@ -163,14 +153,12 @@
     "ISSUE-0219",
     "ISSUE-0220",
     "ISSUE-0221",
-    "ISSUE-0222",
     "ISSUE-0223",
     "ISSUE-0224",
     "ISSUE-0225",
     "ISSUE-0226",
     "ISSUE-0227",
     "ISSUE-0228",
-    "ISSUE-0229",
     "ISSUE-0230",
     "ISSUE-0231",
     "ISSUE-0232",
@@ -189,11 +177,11 @@
   ],
   "registry_migration": {
     "added_issue_ids": [],
-    "base_registry_sha256": "8a2edafe16e0882f53ebf170e276e14b8d1df46fa286c59dc5a189d18aae475a",
+    "base_registry_sha256": "518fbe8656aaaa13d5c9ccaccce71cb30399b22ffb8d7607b346c550eeb9d76d",
     "generator": "scripts/generate_issue_registry.py",
     "mode": "generation_base_and_status_transitions",
-    "proposed_registry_sha256": "518fbe8656aaaa13d5c9ccaccce71cb30399b22ffb8d7607b346c550eeb9d76d",
-    "reason": "Transition 30 remediation issues (start); preserve dependencies, GitHub issue open state, external authority and execution_allowed=false.",
+    "proposed_registry_sha256": "50d37fbffa4057eb3f468097989a1830a7013cd57f58ea795fe4c4a9bc13f9cf",
+    "reason": "Transition 28 remediation issues (complete); preserve dependencies, GitHub issue open state, external authority and execution_allowed=false.",
     "removed_issue_ids": [],
     "source_manifest_sha256": "6409f0f8047f1b558262f5970d9bde00fa18b8444adb4c68d53365f07a6eca89"
   },

@@ -67,5 +67,5 @@ Follow [`DELIVERY_WORKFLOW.md`](../../DELIVERY_WORKFLOW.md) for current E/O/H/C 
 | `ISSUE-0197` | `P2` | `integrated` | `backtest-and-paper` | `ISSUE-0190`, `ISSUE-0196` | - | - | `ISSUE-0129`, `ISSUE-0130`, `ISSUE-0132` |
 | `ISSUE-0214` | `P2` | `planned` | `backtest-and-paper` | - | - | - | `ISSUE-0196`, `ISSUE-0197` |
 | `ISSUE-0222` | `P1` | `in_progress` | `backtest-and-paper` | `ISSUE-0215`, `ISSUE-0216`, `ISSUE-0221` | - | `ISSUE-0229`, `ISSUE-0243` | - |
-| `ISSUE-0233` | `P1` | `in_progress` | `backtest-and-paper` | `ISSUE-0215` | - | `ISSUE-0229` | - |
-| `ISSUE-0238` | `P1` | `in_progress` | `backtest-and-paper` | `ISSUE-0215`, `ISSUE-0220`, `ISSUE-0224` | - | `ISSUE-0229`, `ISSUE-0243` | - |
+| `ISSUE-0233` | `P1` | `integrated` | `backtest-and-paper` | `ISSUE-0215` | - | `ISSUE-0229` | - |
+| `ISSUE-0238` | `P1` | `integrated` | `backtest-and-paper` | `ISSUE-0215`, `ISSUE-0220`, `ISSUE-0224` | - | `ISSUE-0229`, `ISSUE-0243` | - |
