@@ -128,6 +128,9 @@ def test_yfinance_empty_download_is_retried_and_dead_symbol_cost_is_bounded(monk
         )
 
     monkeypatch.setitem(sys.modules, "yfinance", SimpleNamespace(download=fake_download))
+    # No paced session: every empty answer is retried. Without this line the result depends on whether an
+    # earlier test imported the real yfinance (its session helper stays importable under the fake module).
+    monkeypatch.setattr("etf_cockpit.data.yfinance_provider._new_session", lambda: None)
     provider = YFinanceProvider(ProviderSection(symbols_map={"FLAKY": "FLAKY.DE", "DEAD": "DEAD.DE"}), retry_cooldown_seconds=0)
 
     result = provider.fetch_prices([], date(2026, 6, 1), date(2026, 6, 30))
