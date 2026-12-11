@@ -84,3 +84,17 @@ def test_old_negative_volume_and_missing_days_still_report() -> None:
         ("missing_trading_days", "warning", "6 expected days missing. Exchange calendar unknown or uncertified; weekday fallback."),
         ("negative_volume", "block", "1 rows have negative volume."),
     ]
+
+
+def test_row_checks_follow_each_instrument_in_date_order_when_rows_are_interleaved_and_reversed() -> None:
+    first = _prices()
+    first.loc[0, "volume"] = 0  # oldest session: outside the warning window
+    second = _prices().assign(etf_id="ETF-B")
+    second.loc[[5, 300], "high"] = second.loc[[5, 300], "low"] * 0.5
+    second.loc[7, "volume"] = -1
+    prices = pd.concat([first, second]).sort_index(kind="stable").iloc[::-1].reset_index(drop=True)
+    report = validate_prices(prices, calendar_resolver=lambda _: None)
+    assert [(issue.etf_id, issue.code, issue.message) for issue in report.issues] == [
+        ("ETF-B", "invalid_ohlc", "2 invalid OHLC rows."),
+        ("ETF-B", "negative_volume", "1 rows have negative volume."),
+    ]

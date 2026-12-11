@@ -272,9 +272,17 @@ def validate_prices(
     span = (known_dates.min(), known_dates.max())
     weekdays = pd.bdate_range(*span)  # one range for all instruments, sliced per instrument
     positions = known.groupby("etf_id", sort=False).indices
+    # Row-wise checks run once on all rows; each instrument reads its own positions.
+    bad_ohlc_rows = invalid_ohlc_mask(known).to_numpy(dtype=bool, na_value=False)
+    adjusted_missing_rows = (known["adjusted_close"].isna() | (known["adjusted_close"] <= 0)).to_numpy(dtype=bool, na_value=False)
+    currency_unit_rows = known["currency"].map(_normalise_currency_unit).to_numpy(object)
+    negative_volume_rows = (known["volume"] < 0).to_numpy(dtype=bool, na_value=False)
+    zero_volume_rows = (known["volume"].fillna(0) == 0).to_numpy(dtype=bool, na_value=False)
+    group_columns = known[[column for column in ("date", "etf_id", "adjusted_close", "calendar_identity") if column in known]]
     for etf_id in known_ids:
         rows = positions.get(etf_id)
-        group = known.iloc[rows[np.argsort(known_dates[rows], kind="stable")]] if rows is not None else known.iloc[0:0]
+        order = rows[np.argsort(known_dates[rows], kind="stable")] if rows is not None else np.array([], dtype=np.intp)
+        group = group_columns.iloc[order]
         if group.empty:
             issues.append(
                 DataQualityIssue(
@@ -317,20 +325,19 @@ def validate_prices(
                     latest,
                 )
             )
-        bad_ohlc = group[invalid_ohlc_mask(group)]
-        if not bad_ohlc.empty:
-            issues.append(DataQualityIssue(etf_id, "block", "invalid_ohlc", f"{len(bad_ohlc)} invalid OHLC rows."))
+        bad_ohlc = int(bad_ohlc_rows[order].sum())
+        if bad_ohlc:
+            issues.append(DataQualityIssue(etf_id, "block", "invalid_ohlc", f"{bad_ohlc} invalid OHLC rows."))
 
-        adjusted_missing = group["adjusted_close"].isna() | (group["adjusted_close"] <= 0)
-        if adjusted_missing.any():
+        if adjusted_missing_rows[order].any():
             issues.append(
                 DataQualityIssue(etf_id, "block", "missing_adjusted_close", "Adjusted close is missing or non-positive.")
             )
 
-        currency_units = group["currency"].map(_normalise_currency_unit)
-        if (currency_units == "").any():
+        currency_units = set(currency_unit_rows[order])
+        if "" in currency_units:
             issues.append(DataQualityIssue(etf_id, "block", "missing_currency", "Currency metadata is missing."))
-        distinct_currencies = sorted({unit for unit in currency_units.unique() if unit})
+        distinct_currencies = sorted({unit for unit in currency_units if unit})
         if len(distinct_currencies) > 1:
             issues.append(
                 DataQualityIssue(
@@ -358,10 +365,11 @@ def validate_prices(
         if outliers.tail(PRICE_WARNING_LOOKBACK_SESSIONS).fillna(False).any():
             issues.append(DataQualityIssue(etf_id, "warning", "return_outlier", "One-day return exceeds 8 robust sigma."))
 
-        if (group["volume"] < 0).any():
-            issues.append(DataQualityIssue(etf_id, "block", "negative_volume", f"{int((group['volume'] < 0).sum())} rows have negative volume."))
+        negative_volume = int(negative_volume_rows[order].sum())
+        if negative_volume:
+            issues.append(DataQualityIssue(etf_id, "block", "negative_volume", f"{negative_volume} rows have negative volume."))
 
-        if (group["volume"].tail(PRICE_WARNING_LOOKBACK_SESSIONS).fillna(0) == 0).any():
+        if zero_volume_rows[order[-PRICE_WARNING_LOOKBACK_SESSIONS:]].any():
             issues.append(DataQualityIssue(etf_id, "warning", "zero_volume", "Volume is zero or missing for at least one row."))
 
     if not with_metadata:
