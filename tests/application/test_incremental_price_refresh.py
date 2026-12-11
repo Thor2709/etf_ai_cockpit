@@ -11,6 +11,7 @@ from etf_cockpit.application import data_service
 from etf_cockpit.application.data_service import DataService
 from etf_cockpit.core.values import years_before
 from etf_cockpit.core.workflow import WorkflowTransitionError
+from etf_cockpit.data.duckdb_store import load_prices, price_store_digest, read_price_manifest
 from etf_cockpit.data.provenance import metadata_from_frame
 from etf_cockpit.data.providers import ProviderResult
 
@@ -116,6 +117,7 @@ def _prepare(monkeypatch, tmp_path: Path, provider: _FakeProvider, stored: pd.Da
 
     monkeypatch.setattr(data_service, "date", _FrozenDate)
     monkeypatch.setattr(data_service, "CLEAN_DIR", clean_dir)
+    monkeypatch.setattr(data_service, "PRICE_PARQUET", _store(clean_path))
     monkeypatch.setattr(data_service, "ROOT", tmp_path)
     monkeypatch.setattr(data_service.YFinanceProvider, "from_config", classmethod(lambda cls, _config: provider))
     monkeypatch.setattr(data_service, "validate_prices", lambda *_args, **_kwargs: SimpleNamespace(issues=[]))
@@ -125,13 +127,14 @@ def _prepare(monkeypatch, tmp_path: Path, provider: _FakeProvider, stored: pd.Da
     monkeypatch.setattr(holdings_registry, "collect_daily", lambda *_args, **_kwargs: ())
     commit = data_service.commit_price_import
 
-    def commit_to_tmp(result):
+    def commit_to_tmp(result, **mode):
         return commit(
             result,
             clean_path=clean_path,
-            compatibility_path=tmp_path / "data" / "compat" / "prices.parquet",
+            compatibility_path=_store(clean_path),
             raw_dir=tmp_path / "data" / "raw" / "prices",
             snapshots_dir=tmp_path / "data" / "snapshots" / "prices",
+            **mode,
         )
 
     monkeypatch.setattr(data_service, "commit_price_import", commit_to_tmp)
@@ -149,10 +152,14 @@ def _run(provider: _FakeProvider, monkeypatch, tmp_path: Path, stored: pd.DataFr
     return clean_path, message
 
 
+def _store(clean_path: Path) -> Path:
+    """The price store the refresh reads and commits to; ``clean_path`` holds the legacy fixture it migrates once."""
+
+    return clean_path.parents[1] / "compat" / "prices.parquet"
+
+
 def _stored(clean_path: Path) -> pd.DataFrame:
-    frame = pd.read_parquet(clean_path)
-    frame["date"] = pd.to_datetime(frame["date"]).dt.date
-    return frame
+    return load_prices(_store(clean_path))
 
 
 def _fx_frame(pair: str, rows: list[tuple[date, float, datetime]]) -> pd.DataFrame:
@@ -581,7 +588,7 @@ def test_failed_fx_pair_keeps_stored_rows_and_price_commit(monkeypatch, tmp_path
     )
 
     assert service.last_operation_succeeded
-    assert clean_path.is_file()
+    assert price_store_digest(_store(clean_path)) is not None
     assert _stored(clean_path)["date"].max() == _TODAY
     assert _read_fx(fx_path)["rate"].tolist() == [0.006]
     assert len(commits) == 0
@@ -895,14 +902,14 @@ def test_blocked_refresh_keeps_the_batch_and_the_rerun_commits_it_without_fetchi
 
 def test_blocked_staged_rerun_still_blocks_and_keeps_the_batch(monkeypatch, tmp_path):
     clean_path, staged, _ = _blocked_run(monkeypatch, tmp_path)
-    store_before = clean_path.read_bytes()
+    store_before = read_price_manifest(_store(clean_path))
 
     rerun = _FakeProvider(("LIVE", "LATE"), [])
     message = _rerun(monkeypatch, rerun)
 
     assert rerun.calls == []
     assert message.startswith("Yahoo Finance prices fetched but not committed because validation blocked them: LATE")
-    assert clean_path.read_bytes() == store_before
+    assert read_price_manifest(_store(clean_path)) == store_before
     assert staged.is_file()
 
 
@@ -910,7 +917,7 @@ def test_changed_store_fetches_instead_of_committing_the_staged_batch(monkeypatc
     clean_path, staged, floor = _blocked_run(monkeypatch, tmp_path)
     changed = _stored(clean_path)
     changed = changed.loc[changed.etf_id.eq("LIVE")]
-    changed.to_parquet(clean_path, index=False)  # another writer committed after the batch was staged
+    data_service.commit_price_import(_result(changed))  # another writer committed after the batch was staged
 
     rerun = _FakeProvider(("LIVE",), [_result(_price_frame("LIVE", [_bar(date(2026, 10, 30)), _bar(_TODAY, 104)]))])
     message = _rerun(monkeypatch, rerun)
@@ -921,8 +928,9 @@ def test_changed_store_fetches_instead_of_committing_the_staged_batch(monkeypatc
     assert final.loc[final.etf_id.eq("LIVE") & final.date.eq(_TODAY), "close"].tolist() == [104]
 
 
-def test_incremental_refresh_hashes_each_distinct_frame_once(monkeypatch, tmp_path):
-    """The nightly shape (quarantine, then a stale instrument kept): only the commit input and the stored frame are hashed."""
+def test_incremental_refresh_hashes_no_price_frame(monkeypatch, tmp_path):
+    """The nightly shape (quarantine, then a stale instrument kept): no price frame is hashed; the commit records the
+    store digest."""
     import json
 
     from etf_cockpit.data import import_pipeline, price_quarantine, provenance
@@ -944,12 +952,113 @@ def test_incremental_refresh_hashes_each_distinct_frame_once(monkeypatch, tmp_pa
         return digests[-1]
 
     for module in (data_service, price_quarantine, import_pipeline, provenance):
-        monkeypatch.setattr(module, "sha256_dataframe", counted)
+        if hasattr(module, "sha256_dataframe"):
+            monkeypatch.setattr(module, "sha256_dataframe", counted)
 
     clean_path, message = _run_real_validation(provider, monkeypatch, tmp_path, stored)
 
     assert "Quarantined 1 invalid OHLC rows" in message
     assert "No new bar, stored history kept (stale): DEAD." in message
     metadata = next((tmp_path / "data" / "snapshots" / "prices").glob("*_prices_metadata.json"))
-    assert len(digests) == len(set(digests)) == 2, digests
-    assert digests[-1] == json.loads(metadata.read_text(encoding="utf-8"))["checksum"]
+    assert digests == []
+    assert json.loads(metadata.read_text(encoding="utf-8"))["checksum"] == price_store_digest(_store(clean_path))
+
+
+def _multi_month_refresh(monkeypatch, tmp_path):
+    """A stored history of six months for AAA, BBB and CCC, and one incremental refresh at a fixed commit time: AAA
+    gets its window with one revised bar (upserted), BBB an adjusted-close mismatch (fully refetched), CCC nothing."""
+
+    from etf_cockpit.data import import_pipeline
+
+    days = [day.date() for day in pd.bdate_range("2026-06-01", "2026-11-06")]
+    window_days = [day for day in days if day >= date(2026, 10, 23)]
+    t0, t1 = datetime(2026, 11, 7, 6, tzinfo=_UTC), datetime(2026, 11, 8, 22, tzinfo=_UTC)
+    stored = import_pipeline.stamp_price_availability(
+        None, pd.concat([_price_frame(name, [_bar(day) for day in days]) for name in ("AAA", "BBB", "CCC")],
+                        ignore_index=True), retrieved_at=t0)
+    window = pd.concat([
+        _price_frame("AAA", [_bar(day, 101 if day == date(2026, 11, 2) else 100, adjusted=100) for day in [*window_days, _TODAY]]),
+        _price_frame("BBB", [_bar(day, adjusted=98) for day in [*window_days, _TODAY]]),
+    ], ignore_index=True)
+    full = _price_frame("BBB", [_bar(day, adjusted=98) for day in [*days, _TODAY]])
+    provider = _FakeProvider(("AAA", "BBB", "CCC"), [_result(window), _result(full)])
+    clean_path = _prepare(monkeypatch, tmp_path, provider, stored)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return t1
+
+    monkeypatch.setattr(import_pipeline, "datetime", Clock)
+    return clean_path, provider, stored, window, full, date(2026, 10, 23), t1
+
+
+def test_incremental_refresh_reads_no_whole_store_and_commits_only_the_fetched_rows(monkeypatch, tmp_path):
+    import pyarrow.parquet as pq
+
+    clean_path, provider, _stored_frame, window, full, window_start, _t1 = _multi_month_refresh(monkeypatch, tmp_path)
+    loads, frames, parts, commits = [], [], [], []
+    real_load, real_read_parquet, real_read_table = data_service.load_prices, pd.read_parquet, pq.read_table
+    real_commit = data_service.commit_price_import
+    store_dir = _store(clean_path).with_suffix("")
+
+    def load(*args, **kwargs):
+        loads.append(kwargs)
+        frames.append(real_load(*args, **kwargs))
+        return frames[-1]
+
+    def read_parquet(path, *args, **kwargs):
+        if isinstance(path, (str, Path)):
+            parts.append((Path(path), kwargs.get("filters")))
+        return real_read_parquet(path, *args, **kwargs)
+
+    def read_table(path, *args, **kwargs):
+        if isinstance(path, (str, Path)):
+            parts.append((Path(path), kwargs.get("filters")))
+        return real_read_table(path, *args, **kwargs)
+
+    monkeypatch.setattr(data_service, "load_prices", load)
+    monkeypatch.setattr(pd, "read_parquet", read_parquet)
+    monkeypatch.setattr(pq, "read_table", read_table)
+    monkeypatch.setattr(data_service, "commit_price_import",
+                        lambda result, **mode: commits.append((result.data, mode)) or real_commit(result, **mode))
+
+    message = DataService(config=None).refresh_yfinance_data(years=5, include_reference_data=False, incremental=True)
+
+    assert "1 incremental instruments, 1 full refetches" in message
+    assert loads and all(kwargs.get("etf_ids") and kwargs.get("start") >= window_start for kwargs in loads)
+    assert all(len(frame) < 3 * 30 for frame in frames)  # a window, never the six months of three instruments
+    assert clean_path not in {path for path, _ in parts}
+    # Every other read is one month part: the one-time migration spill, or a month the commit rewrites (BBB).
+    assert [path for path, _ in parts if path.parent not in (store_dir, store_dir / ".migration")] == []
+    (data, mode), = commits
+    expected = pd.concat([window[window["etf_id"].eq("AAA")], full], ignore_index=True)
+    assert mode == {"replace_ids": ["BBB"]}
+    pd.testing.assert_frame_equal(
+        data.sort_values(["etf_id", "date"]).reset_index(drop=True),
+        expected.sort_values(["etf_id", "date"]).reset_index(drop=True), check_dtype=False)
+
+
+def test_incremental_refresh_stores_the_rows_and_stamps_of_the_whole_store_merge(monkeypatch, tmp_path):
+    from etf_cockpit.data import import_pipeline
+
+    clean_path, _provider, stored, window, full, window_start, t1 = _multi_month_refresh(monkeypatch, tmp_path)
+
+    DataService(config=None).refresh_yfinance_data(years=5, include_reference_data=False, incremental=True)
+
+    # The pre-change rule: stored rows kept, window rows upserted, full-refetch instruments replaced; one whole stamp.
+    aaa = window[window["etf_id"].eq("AAA")]
+    replaced = stored["etf_id"].eq("BBB") | (
+        stored["etf_id"].eq("AAA") & stored["date"].ge(window_start) & stored["date"].isin(set(aaa["date"])))
+    merged = pd.concat([stored[~replaced], aaa, full], ignore_index=True)
+    merged["date"] = pd.to_datetime(merged["date"]).dt.date
+    path = tmp_path / "expected.parquet"
+    path.write_bytes(import_pipeline._parquet_bytes(import_pipeline.stamp_price_availability(stored, merged, retrieved_at=t1)))
+    expected = load_prices(path)
+
+    def ordered(frame):
+        return frame.sort_values(["etf_id", "date"], kind="stable").reset_index(drop=True)
+
+    actual = _stored(clean_path)
+    pd.testing.assert_frame_equal(ordered(actual)[expected.columns], ordered(expected))
+    assert actual.loc[actual["etf_id"].eq("AAA") & actual["date"].eq(date(2026, 11, 2)), "known_at"].tolist() == [pd.Timestamp(t1)]

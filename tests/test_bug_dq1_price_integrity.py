@@ -236,6 +236,7 @@ def test_two_concurrent_partial_refreshes_keep_both_updates(tmp_path, monkeypatc
     clean.parent.mkdir(parents=True)
     seed.to_parquet(clean, index=False)
     monkeypatch.setattr(data_service, "CLEAN_DIR", clean.parent)
+    monkeypatch.setattr(data_service, "PRICE_PARQUET", tmp_path / "compat" / "prices.parquet")
     monkeypatch.setattr(data_service, "ROOT", tmp_path)
     monkeypatch.setattr(data_service, "_refresh_stock_fundamentals", lambda *_: "")
     # Freeze the refresh clock one day after the fake provider's last bar: against the real date the
@@ -250,12 +251,13 @@ def test_two_concurrent_partial_refreshes_keep_both_updates(tmp_path, monkeypatc
     monkeypatch.setattr(
         data_service,
         "commit_price_import",
-        lambda result: real_commit(
+        lambda result, **mode: real_commit(
             result,
             clean_path=clean,
             compatibility_path=tmp_path / "compat" / "prices.parquet",
             raw_dir=tmp_path / "raw",
             snapshots_dir=tmp_path / "snap",
+            **mode,
         ),
     )
     providers = {"AAA": _FakeProvider(("AAA",)), "BBB": _FakeProvider(("BBB",))}
@@ -277,7 +279,8 @@ def test_two_concurrent_partial_refreshes_keep_both_updates(tmp_path, monkeypatc
     for thread in threads:
         thread.join(30)
     assert not errors, errors
-    final = pd.read_parquet(clean)
+    final = load_prices(tmp_path / "compat" / "prices.parquet")
+    final["date"] = pd.to_datetime(final["date"])
     latest = final.groupby("etf_id")["date"].max()
     assert latest["AAA"] == pd.Timestamp("2026-10-08") and latest["BBB"] == pd.Timestamp("2026-10-08")
 

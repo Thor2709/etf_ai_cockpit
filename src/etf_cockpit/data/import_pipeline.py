@@ -26,12 +26,14 @@ from etf_cockpit.data.duckdb_store import (
     PREVIOUS_PRICE_MANIFEST,
     PRICE_MANIFEST,
     PRICE_PARQUET,
-    migrate_price_store,
+    migrate_price_store_locked,
     price_id_column,
     price_manifest_path,
     price_manifest_payload,
     price_months,
+    price_store_writer,
     read_price_manifest,
+    require_price_dates,
     write_price_part,
 )
 from etf_cockpit.data.providers import ProviderResult
@@ -229,31 +231,43 @@ def commit_price_import(
     whole store. Only a month whose bytes change gets a new part; the manifest group write (metadata, previous
     manifest, manifest) is the commit point. A single-file store at ``clean_path`` is first migrated (once).
     ``clean_path`` returns the manifest; ``previous_snapshot_path`` the previous manifest; ``raw_path`` the source
-    file copy, else the new or revised bars; ``checksum`` the store digest.
+    file copy, else ``result.data`` as received; ``checksum`` the store digest. One writer at a time
+    (``price_store_writer``); a row without a valid date raises ``ValueError`` before anything is written.
     """
 
     if not result.ok or result.data is None:
         raise ValueError("Cannot commit a provider result that did not load data.")
 
     incoming = result.data  # read only: no copy
-    migrate_price_store(clean_path, compatibility_path)
+    require_price_dates(incoming["date"])
+    with price_store_writer(compatibility_path):
+        return _commit_locked(result, incoming, clean_path, compatibility_path, raw_dir, snapshots_dir, replace_ids)
+
+
+def _commit_locked(
+    result: ProviderResult, incoming: pd.DataFrame, clean_path: Path, compatibility_path: Path, raw_dir: Path,
+    snapshots_dir: Path, replace_ids: Collection[str] | None,
+) -> PriceImportCommit:
+    migrate_price_store_locked(clean_path, compatibility_path)
     manifest_path = price_manifest_path(compatibility_path)
     current = read_price_manifest(compatibility_path)
     generation = (json.loads(current)["generation"] if current else 0) + 1
     now = datetime.now(timezone.utc)
     # C1: only a download that asked for actions is action evidence; a local file never is.
     claimed = incoming if result.provider_name in _ACTION_DOWNLOAD_PROVIDERS else incoming.assign(actions_evidenced=False)
-    months, changed = _commit_months(
+    months = _commit_months(
         claimed, json.loads(current)["months"] if current else {}, manifest_path.parent, generation, now, replace_ids,
     )
-    manifest = price_manifest_payload(generation, months)
+    manifest = price_manifest_payload(
+        generation, months, columns=stamp_price_availability(None, claimed.iloc[0:0], retrieved_at=now).columns,
+    )
     checksum, rows = json.loads(manifest)["digest"], json.loads(manifest)["rows"]
     metadata = dataclasses.replace(result.metadata, checksum=checksum) if result.metadata else None
     timestamp = now.strftime("%Y%m%dT%H%M%S%fZ")
     raw_dir.mkdir(parents=True, exist_ok=True)
     snapshots_dir.mkdir(parents=True, exist_ok=True)
 
-    raw_path = _store_raw_import(result, changed, raw_dir, timestamp)
+    raw_path = _store_raw_import(result, incoming, raw_dir, timestamp)
     previous_path = manifest_path.with_name(PREVIOUS_PRICE_MANIFEST) if current else None
 
     metadata_path = snapshots_dir / f"{timestamp}_{checksum[:12]}_prices_metadata.json"
@@ -296,12 +310,14 @@ def commit_price_import(
 def _commit_months(
     incoming: pd.DataFrame, stored: dict[str, dict], directory: Path, generation: int, now: datetime,
     replace_ids: Collection[str] | None,
-) -> tuple[dict[str, dict], pd.DataFrame]:
-    """The new manifest months and the new or revised bars; holds the incoming rows plus one month at a time.
+) -> dict[str, dict]:
+    """The new manifest months; holds the incoming rows plus one month at a time.
 
     Months from the first changed one on are visited in order, carrying the last bar per instrument of the old and
-    the new store (``stored_before``/``incoming_before``); an untouched month there is read for those bars only.
-    Before that month both stores are equal: a bar needed from there is read back month by month.
+    the new store (``stored_before``/``incoming_before``); an untouched month there is read for those bars only, unless
+    the carried bars of its instruments differ (a revised or new earlier bar changes their first session return): then
+    it is restamped like a touched month. Before the first changed month both stores are equal: a bar needed from
+    there is read back month by month.
     """
 
     id_column = price_id_column(incoming.columns)
@@ -317,14 +333,14 @@ def _commit_months(
     earlier = sorted(months, reverse=True)
     old_last = new_last = None
     searched: set[str] = set()
-    changed: list[pd.DataFrame] = []
     for month in sorted(month for month in set(stored) | set(by_month) if first is not None and month >= first):
         entry = stored.get(month)
         if month not in touched:  # delta: unchanged month, only its last bars
-            last = _last_bars(pq.read_table(directory / entry["file"], columns=[id_column, "date", "adjusted_close"])
-                              .to_pandas(), id_column)
-            old_last, new_last, months[month] = _later(old_last, last), _later(new_last, last), entry
-            continue
+            bars = pq.read_table(directory / entry["file"], columns=[id_column, "date", "adjusted_close"]).to_pandas()
+            if _same_bars(old_last, new_last, set(bars[id_column].astype(str))):
+                last = _last_bars(bars, id_column)
+                old_last, new_last, months[month] = _later(old_last, last), _later(new_last, last), entry
+                continue
         old = pd.read_parquet(directory / entry["file"]) if entry else None
         rows = by_month.get(month)
         new = incoming.iloc[rows] if rows is not None else incoming.iloc[0:0]
@@ -345,8 +361,20 @@ def _commit_months(
         if stamped.empty:
             continue
         months[month] = write_price_part(directory, month, generation, stamped, unchanged=entry)
-        changed.append(stamped[stamped["ingested_at"].eq(pd.Timestamp(now)).to_numpy()])
-    return months, (pd.concat(changed, ignore_index=True) if changed else incoming.iloc[0:0])
+    return months
+
+
+def _same_bars(old: pd.DataFrame | None, new: pd.DataFrame | None, ids: set[str]) -> bool:
+    """Whether the carried last bars of ``ids`` (session and adjusted close) are equal in the old and the new store."""
+
+    def of(bars: pd.DataFrame | None) -> pd.DataFrame:
+        if bars is None:
+            return pd.DataFrame({"id": [], "date": [], "adjusted_close": []})
+        return bars[bars["id"].isin(ids)].sort_values("id").reset_index(drop=True)
+
+    left, right = of(old), of(new)
+    return (left["id"].tolist() == right["id"].tolist() and left["date"].tolist() == right["date"].tolist()
+            and not _differs(left["adjusted_close"], right["adjusted_close"], rtol=0.0).any())
 
 
 def _last_bars(frame: pd.DataFrame | None, id_column: str) -> pd.DataFrame | None:
@@ -413,10 +441,11 @@ def rollback_latest_price_import(
     if not previous_path.is_file():
         raise FileNotFoundError("No previous clean price snapshot is available to roll back.")
 
-    with publication_scope(publish_guard):
+    with publication_scope(publish_guard), price_store_writer(compatibility_path):
         current = read_price_manifest(compatibility_path)
         previous = json.loads(previous_path.read_bytes())
-        manifest = price_manifest_payload(json.loads(current)["generation"] + 1, previous["months"])
+        manifest = price_manifest_payload(json.loads(current)["generation"] + 1, previous["months"],
+                                          columns=previous.get("columns"))
         checksum, rows = json.loads(manifest)["digest"], json.loads(manifest)["rows"]
         timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
         snapshots_dir.mkdir(parents=True, exist_ok=True)

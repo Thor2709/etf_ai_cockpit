@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from datetime import date, datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -125,7 +126,7 @@ def test_both_commit_modes_store_the_rows_and_stamps_of_todays_commit(monkeypatc
     assert {("I00", date(2026, 3, 2)), ("I01", date(2026, 1, 1))} <= set(zip(revised["etf_id"], revised["date"]))
 
 
-def test_a_delta_of_one_new_day_rewrites_only_its_month_and_reads_no_other_month(monkeypatch, tmp_path):
+def test_a_delta_of_one_new_day_rewrites_only_its_month_and_reads_only_the_month_before(monkeypatch, tmp_path):
     base = _bars(_IDS, _DAYS)
     delta = _bars(_IDS[:5], [_NEW_DAY])
     expected = _todays_store(_todays_stored(base, _T0, tmp_path / "stored.parquet"), pd.concat([base, delta]), _T1,
@@ -234,3 +235,265 @@ def test_an_existing_month_store_counts_as_the_store_for_sample_initialisation(m
     monkeypatch.setattr(duckdb_store, "read_price_csv", lambda *_args, **_kwargs: pytest.fail("sample data read"))
 
     duckdb_store.initialise_store(SimpleNamespace(data=SimpleNamespace(allow_synthetic_sample_data=False)))
+
+
+def test_the_index_equals_the_facts_of_the_whole_frame(monkeypatch, tmp_path):
+    frame = _bars(_IDS[:4], _DAYS)
+    frame.loc[frame["etf_id"].eq("I01") & frame["date"].lt("2025-12-01"), "currency"] = "USD"
+    frame.loc[frame["etf_id"].eq("I02") & frame["date"].eq("2026-01-05"), "currency"] = None
+    _commit(monkeypatch, tmp_path, frame, _T0)
+    as_of = date(2026, 1, 15)
+
+    index = duckdb_store.price_store_index(_paths(tmp_path)["compatibility_path"], as_of=as_of)
+
+    full = _load(tmp_path)
+    sessions = pd.to_datetime(full["date"])
+    expected = full.assign(session=sessions, known=sessions.where(sessions <= pd.Timestamp(as_of))).groupby(
+        ["etf_id", "currency"], dropna=False).agg(first=("session", "min"), last=("session", "max"),
+                                                  rows=("session", "size"), last_as_of=("known", "max")).reset_index()
+    pd.testing.assert_frame_equal(index, expected, check_dtype=False)
+
+
+def test_reads_return_rows_in_instrument_and_date_order(monkeypatch, tmp_path):
+    _commit(monkeypatch, tmp_path, _bars(_IDS[:3], _DAYS), _T0)
+
+    for filters in ({}, {"etf_ids": ["I00", "I02"], "start": date(2025, 11, 15)}, {"columns": ["date", "etf_id"]}):
+        frame = _load(tmp_path, **filters)
+        ordered = frame.sort_values(["etf_id", "date"], kind="stable")
+        assert frame.index.equals(ordered.index), filters
+    assert len(_manifest(tmp_path)["months"]) > 1
+
+
+def test_a_reader_with_an_outdated_manifest_reads_the_current_one(monkeypatch, tmp_path):
+    base = _bars(_IDS[:2], _DAYS)
+    _commit(monkeypatch, tmp_path, base, _T0)
+    store = _paths(tmp_path)["compatibility_path"]
+    outdated = duckdb_store.price_manifest_path(store).read_bytes()
+    for factor in (1.01, 1.02):  # two commits: the parts of the outdated manifest are removed
+        _commit(monkeypatch, tmp_path, base.assign(close=base["close"] * factor), _T1)
+    directory = duckdb_store.price_manifest_path(store).parent
+    assert not all((directory / entry["file"]).is_file() for entry in json.loads(outdated)["months"].values())
+    current, index = _load(tmp_path), duckdb_store.price_store_index(store)
+    real = duckdb_store.read_price_manifest
+
+    for read, expected in ((lambda: _load(tmp_path), current), (lambda: duckdb_store.price_store_index(store), index)):
+        calls: list[Path] = []
+        monkeypatch.setattr(duckdb_store, "read_price_manifest",
+                            lambda path: calls.append(path) or (outdated if len(calls) == 1 else real(path)))
+        pd.testing.assert_frame_equal(read(), expected)
+        assert len(calls) == 2
+
+
+@pytest.mark.parametrize("change", ["revised", "back-filled"])
+def test_an_earlier_change_restamps_the_next_session_in_a_month_the_delta_does_not_touch(monkeypatch, tmp_path, change):
+    base = _bars(["A"], pd.DatetimeIndex(["2026-01-29", "2026-01-30", "2026-02-02", "2026-02-03"])).assign(adjusted_close=1.0)
+    if change == "revised":
+        delta = base[base["date"].eq("2026-01-30")].assign(adjusted_close=1.1)
+        merged = pd.concat([base[~base["date"].eq("2026-01-30")], delta], ignore_index=True)
+    else:
+        delta = _bars(["A"], pd.DatetimeIndex(["2026-01-31"])).assign(adjusted_close=1.1)
+        merged = pd.concat([base, delta], ignore_index=True)
+    expected = _todays_store(_todays_stored(base, _T0, tmp_path / "stored.parquet"), merged, _T1,
+                             tmp_path / "today.parquet")
+    _commit(monkeypatch, tmp_path, base, _T0)
+
+    _commit(monkeypatch, tmp_path, delta, _T1, replace_ids=())
+
+    actual = _sorted(_load(tmp_path))
+    pd.testing.assert_frame_equal(actual, _sorted(expected))
+    assert actual.loc[actual["date"].eq(date(2026, 2, 2)), "known_at"].tolist() == [pd.Timestamp(_T1)]
+
+
+def test_a_row_without_a_date_is_refused_before_anything_is_written(monkeypatch, tmp_path):
+    frame = _bars(_IDS[:2], _DAYS[:5])
+    frame.loc[3, "date"] = pd.NaT
+    directory = tmp_path / "validated" / "prices_daily"
+
+    with pytest.raises(ValueError, match="1 price rows have no valid date"):
+        _commit(monkeypatch, tmp_path, frame, _T0)
+    assert not directory.exists()
+
+    legacy = tmp_path / "validated" / "prices_daily.parquet"
+    legacy.parent.mkdir(parents=True)
+    frame.to_parquet(legacy, index=False)
+    with pytest.raises(ValueError, match="1 price rows have no valid date"):
+        duckdb_store.migrate_price_store(legacy, legacy)
+    assert not list(directory.glob("*.parquet")) and not (directory / "manifest.json").exists()
+    assert not (directory / ".migration").exists()
+
+
+def test_a_second_writer_waits_until_the_first_is_done(monkeypatch, tmp_path):
+    base = _bars(_IDS[:2], _DAYS)
+    _commit(monkeypatch, tmp_path, base, _T0)
+    before = _manifest(tmp_path)
+    done = threading.Event()
+
+    def second() -> None:
+        _commit(monkeypatch, tmp_path, base.assign(close=base["close"] * 1.02), _T1)
+        done.set()
+
+    with duckdb_store.price_store_writer(_paths(tmp_path)["compatibility_path"]):
+        writer = threading.Thread(target=second)
+        writer.start()
+        assert not done.wait(1.0)
+        assert _manifest(tmp_path) == before
+    writer.join(30)
+    assert done.is_set()
+    assert _manifest(tmp_path)["generation"] == before["generation"] + 1
+
+
+def test_parts_with_different_columns_read_as_one_frame(monkeypatch, tmp_path):
+    _commit(monkeypatch, tmp_path, _bars(_IDS[:2], _DAYS).drop(columns="capital_gains"), _T0)
+    _commit(monkeypatch, tmp_path, _bars(_IDS[:2], [_NEW_DAY]), _T1, replace_ids=())  # brings capital_gains
+
+    full = _load(tmp_path)
+    columns = ["etf_id", "date", "capital_gains"]
+
+    assert full.loc[full["date"].eq(_NEW_DAY.date()), "capital_gains"].tolist() == [0.0, 0.0]
+    assert full.loc[full["date"].lt(_NEW_DAY.date()), "capital_gains"].isna().all()
+    pd.testing.assert_frame_equal(_load(tmp_path, columns=columns), full[columns])
+    old = _load(tmp_path, columns=columns, end=date(2025, 12, 31))
+    assert list(old.columns) == columns and old["capital_gains"].isna().all() and len(old)
+
+
+def test_an_empty_store_keeps_its_columns(monkeypatch, tmp_path):
+    empty = _bars(_IDS[:1], _DAYS).iloc[0:0]
+    expected = import_pipeline.stamp_price_availability(None, empty, retrieved_at=_T0)
+
+    _commit(monkeypatch, tmp_path, empty, _T0)
+
+    assert list(_load(tmp_path).columns) == list(expected.columns)
+
+
+def test_the_raw_copy_holds_the_incoming_rows(monkeypatch, tmp_path):
+    _commit(monkeypatch, tmp_path, _bars(_IDS[:2], _DAYS), _T0)
+    delta = _bars(_IDS[:2], [_NEW_DAY])
+
+    commit = _commit(monkeypatch, tmp_path, delta, _T1, replace_ids=())
+
+    pd.testing.assert_frame_equal(pd.read_parquet(commit.raw_path), delta)
+
+
+def test_the_month_store_wins_over_a_legacy_file_beside_it(monkeypatch, tmp_path):
+    legacy = tmp_path / "validated" / "prices_daily.parquet"
+    legacy.parent.mkdir(parents=True)
+    import_pipeline.stamp_price_availability(None, _bars(_IDS[:2], _DAYS), retrieved_at=_T0).to_parquet(legacy, index=False)
+    assert duckdb_store.migrate_price_store(legacy, legacy)
+    migrated = duckdb_store.load_prices(legacy)
+    _bars(_IDS[:2], _DAYS).assign(close=1.0).to_parquet(legacy, index=False)  # an older writer leaves the file
+
+    pd.testing.assert_frame_equal(duckdb_store.load_prices(legacy), migrated)
+
+
+def test_a_migration_stopped_before_its_manifest_is_rebuilt_on_the_next_run(monkeypatch, tmp_path):
+    legacy = tmp_path / "validated" / "prices_daily.parquet"
+    legacy.parent.mkdir(parents=True)
+    import_pipeline.stamp_price_availability(None, _bars(_IDS, _DAYS), retrieved_at=_T0).to_parquet(legacy, index=False)
+    before = duckdb_store.load_prices(legacy)
+    real = duckdb_store.atomic_write_bytes
+
+    def crash(path, *args, **kwargs):
+        if Path(path).name == "manifest.json":
+            raise RuntimeError("stopped before the manifest")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(duckdb_store, "atomic_write_bytes", crash)
+    with pytest.raises(RuntimeError, match="stopped"):
+        duckdb_store.migrate_price_store(legacy, legacy)
+    monkeypatch.setattr(duckdb_store, "atomic_write_bytes", real)
+
+    assert duckdb_store.migrate_price_store(legacy, legacy)
+    directory = tmp_path / "validated" / "prices_daily"
+    pd.testing.assert_frame_equal(_sorted(duckdb_store.load_prices(legacy)), _sorted(before))
+    assert not (directory / ".migration").exists()
+    assert {path.name for path in directory.glob("*.parquet")} == {
+        entry["file"] for entry in _manifest(tmp_path)["months"].values()}
+
+
+def test_an_empty_id_list_reads_no_part_and_keeps_the_columns(monkeypatch, tmp_path):
+    _commit(monkeypatch, tmp_path, _bars(_IDS[:2], _DAYS), _T0)
+    full = _load(tmp_path)
+    monkeypatch.setattr(duckdb_store.pq, "read_table", lambda *_a, **_k: pytest.fail("a part was read"))
+
+    empty = _load(tmp_path, etf_ids=[])
+
+    assert empty.empty and list(empty.columns) == list(full.columns)
+    assert list(_load(tmp_path, etf_ids=[], columns=["etf_id", "close"]).columns) == ["etf_id", "close"]
+
+
+def test_stored_columns_are_the_union_over_the_parts_without_reading_rows(monkeypatch, tmp_path):
+    _commit(monkeypatch, tmp_path, _bars(_IDS[:2], _DAYS).drop(columns="capital_gains"), _T0)
+    _commit(monkeypatch, tmp_path, _bars(_IDS[:2], [_NEW_DAY]), _T1, replace_ids=())
+    store = _paths(tmp_path)["compatibility_path"]
+    full = _load(tmp_path)
+    monkeypatch.setattr(duckdb_store.pq, "read_table", lambda *_a, **_k: pytest.fail("rows were read"))
+
+    assert sorted(duckdb_store.stored_price_columns(store)) == sorted(full.columns)
+    missing = tmp_path / "none" / "prices.parquet"
+    with pytest.raises(FileNotFoundError):
+        duckdb_store.stored_price_columns(missing)
+    assert not missing.parent.exists()
+
+
+def test_a_store_exists_as_a_month_store_or_a_legacy_file_and_the_check_creates_nothing(monkeypatch, tmp_path):
+    store = _paths(tmp_path)["compatibility_path"]
+    assert not duckdb_store.price_store_exists(store)
+    assert not store.parent.exists()
+    store.parent.mkdir(parents=True)
+    _bars(_IDS[:1], _DAYS[:3]).to_parquet(store, index=False)
+    assert duckdb_store.price_store_exists(store)
+    store.unlink()
+    _commit(monkeypatch, tmp_path, _bars(_IDS[:1], _DAYS[:3]), _T0)
+    assert duckdb_store.price_store_exists(store)
+
+
+def test_a_forced_sample_replaces_an_existing_month_store(monkeypatch, tmp_path):
+    _commit(monkeypatch, tmp_path, _bars(_IDS[:2], _DAYS), _T0)
+    store = _paths(tmp_path)["compatibility_path"]
+    sample = tmp_path / "sample_prices.csv"
+    recent = pd.bdate_range(end=pd.Timestamp.today().normalize() - pd.offsets.BDay(1), periods=300)
+    _bars(["SAMPLE"], recent).assign(source="sample").to_csv(sample, index=False)
+    monkeypatch.setattr(duckdb_store, "PRICE_PARQUET", store)
+    monkeypatch.setattr(duckdb_store, "ensure_sample_files", lambda *_args, **_kwargs: (sample, None))
+    for name, path in _paths(tmp_path).items():
+        monkeypatch.setitem(import_pipeline.commit_price_import.__kwdefaults__, name, path)
+
+    duckdb_store.initialise_store(SimpleNamespace(data=SimpleNamespace(allow_synthetic_sample_data=True)),
+                                  force_sample=True)
+
+    assert sorted(duckdb_store.load_prices(store)["etf_id"].unique()) == ["SAMPLE"]
+    assert not store.is_file()  # through the month store, never a legacy file beside it
+
+
+@pytest.mark.parametrize("utc_dates", [False, True], ids=["naive-dates", "utc-dates"])
+def test_migration_keeps_every_stamp_and_heals_only_what_the_whole_store_commit_healed(tmp_path, utc_dates):
+    stamped = _bars(_IDS[:3], _DAYS)
+    at = pd.Timestamp("2026-03-03 22:00", tz="UTC")
+    stamped["ingested_at"] = at
+    stamped["known_at"] = at
+    stamped["available_at"] = (stamped["date"].dt.tz_localize("UTC") + pd.Timedelta(hours=23)).where(
+        stamped["etf_id"].ne("I00"), at)  # (a) fully stamped, available at two different rules
+    stamped.loc[stamped["etf_id"].eq("I01"), "known_at"] = pd.NaT  # (b) ingested_at without known_at
+    unstamped = _bars(_IDS[3:5], _DAYS)  # (c) no stamp columns
+    stamps = ["ingested_at", "known_at", "available_at"]
+    for name, frame in {"stamped": stamped, "unstamped": unstamped}.items():
+        if utc_dates:
+            frame["date"] = frame["date"].dt.tz_localize("UTC")
+        legacy = tmp_path / name / "prices_daily.parquet"
+        legacy.parent.mkdir(parents=True)
+        frame.to_parquet(legacy, index=False)
+        # The pre-change rule: the next whole-store commit kept each unchanged row's stamps (stamp(stored, merged)).
+        naive = frame.assign(date=pd.to_datetime(frame["date"]).dt.tz_localize(None))
+        old = import_pipeline.stamp_price_availability(naive, naive, retrieved_at=_T1)
+
+        assert duckdb_store.migrate_price_store(legacy, legacy)
+        legacy.unlink()
+
+        migrated = duckdb_store.load_prices(legacy)
+        order = ["etf_id", "date"]
+        old = old.assign(date=old["date"].dt.date).sort_values(order, kind="stable").reset_index(drop=True)
+        migrated = migrated.sort_values(order, kind="stable").reset_index(drop=True)
+        for column in stamps:
+            expected = pd.to_datetime(old[column], utc=True)
+            actual = pd.to_datetime(migrated[column], utc=True) if column in migrated else pd.Series(pd.NaT, index=migrated.index)
+            pd.testing.assert_series_equal(actual, expected, check_names=False, check_dtype=False)

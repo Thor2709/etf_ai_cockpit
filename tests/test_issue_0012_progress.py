@@ -1599,16 +1599,22 @@ def test_sample_publication_scope_serialises_cancel_and_rejects_clean_store_writ
 def test_rollback_publication_scope_serialises_cancel_and_rejects_later_restore(tmp_path, monkeypatch) -> None:
     state = _state()
     action_id = state.begin_activity("Rollback prices", "Restoring prices").action_id
+    from etf_cockpit.data.providers import ProviderResult
+
     snapshots = tmp_path / "snapshots"
-    snapshots.mkdir()
+    store = tmp_path / "validated" / "prices.parquet"
     frame = pd.DataFrame({"date": ["2026-08-08"], "etf_id": ["VWCE"], "adjusted_close": [100.0]})
-    snapshot_path = snapshots / "001_previous_prices.parquet"
-    frame.to_parquet(snapshot_path, index=False)
+    for close in (100.0, 101.0):  # a previous generation to restore
+        import_pipeline_module.commit_price_import(
+            ProviderResult("test", "prices", "ok", "t", frame.assign(adjusted_close=close)),
+            clean_path=tmp_path / "clean" / "prices.parquet", compatibility_path=store,
+            raw_dir=tmp_path / "raw", snapshots_dir=snapshots,
+        )
     entered = threading.Event()
     release = threading.Event()
     cancelled = threading.Event()
     writes = 0
-    original_write = import_pipeline_module._write_price_stores_atomically
+    original_write = import_pipeline_module.atomic_write_group
 
     def blocking_write(*args, **kwargs):
         nonlocal writes
@@ -1617,12 +1623,12 @@ def test_rollback_publication_scope_serialises_cancel_and_rejects_later_restore(
         assert release.wait(_WAIT_S)
         return original_write(*args, **kwargs)
 
-    monkeypatch.setattr(import_pipeline_module, "_write_price_stores_atomically", blocking_write)
+    monkeypatch.setattr(import_pipeline_module, "atomic_write_group", blocking_write)
 
     def restore() -> None:
         import_pipeline_module.rollback_latest_price_import(
             clean_path=tmp_path / "clean" / "prices.parquet",
-            compatibility_path=tmp_path / "validated" / "prices.parquet",
+            compatibility_path=store,
             snapshots_dir=snapshots,
             publish_guard=lambda: state.activity_publication(action_id),
         )

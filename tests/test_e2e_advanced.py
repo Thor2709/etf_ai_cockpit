@@ -225,7 +225,8 @@ def test_source_dashboard_refresh_analyse_score_and_export_journey(tmp_path: Pat
 
     assert events == ["refresh", "analyse", "score:/signals", "report/export"]
     assert sorted(offline_calls) == ["etf_e1", "stock_fundamentals"]  # the patch targets are the ones the refresh really calls
-    assert (tmp_path / "clean" / "prices.parquet").is_file()
+    from etf_cockpit.data.duckdb_store import load_prices
+    assert not load_prices(tmp_path / "clean" / "prices_compat.parquet").empty  # the refresh committed to the store
     report_path = next((tmp_path / "reports").glob("yfinance_trade_candidate_analysis_*.csv"))
     scores = pd.read_csv(report_path)
     assert scores["instrument_id"].tolist() == ["SYNTH"]

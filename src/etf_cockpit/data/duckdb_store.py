@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from datetime import date
 from io import BytesIO
 from pathlib import Path
@@ -11,10 +12,12 @@ import shutil
 import numpy as np
 import pandas as pd
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from etf_cockpit.core.atomic_io import AtomicWriteRequest, atomic_write_group, read_atomic_group, wait_for_atomic_group
 from etf_cockpit.core.config import AppConfig, load_config
+from etf_cockpit.core.file_guard import persistent_file_guard
 from etf_cockpit.core.paths import FEATURES_DIR, PORTFOLIOS_DIR, VALIDATED_DIR
 from etf_cockpit.core.workflow import PublicationScopeFactory, publication_scope
 from etf_cockpit.core.versioning import current_settings_revision
@@ -29,6 +32,8 @@ SYNTHETIC_DISABLED_REASON = "no price data; synthetic sample data disabled"
 SYNTHETIC_PRICE_SOURCES = frozenset({"synthetic_sample", "sample_generator"})
 PRICE_MANIFEST = "manifest.json"
 PREVIOUS_PRICE_MANIFEST = "manifest.previous.json"
+PRICE_WRITER_GUARD = "writer.guard"
+PRICE_WRITER_WAIT_SECONDS = 900.0  # a first migration of the whole store takes minutes
 
 
 def price_manifest_path(path: Path = PRICE_PARQUET) -> Path:
@@ -52,12 +57,16 @@ def read_price_manifest(path: Path = PRICE_PARQUET) -> bytes | None:
     return manifest.read_bytes()
 
 
-def price_manifest_payload(generation: int, months: Mapping[str, Mapping[str, object]]) -> bytes:
+def price_manifest_payload(
+    generation: int, months: Mapping[str, Mapping[str, object]], *, columns: Sequence[str] | None = None,
+) -> bytes:
+    """``columns``: kept in the manifest of an empty store only, where no part carries the schema."""
+
     ordered = dict(sorted(months.items()))
     digest = hashlib.sha256("".join(f"{month} {entry['sha256']}\n" for month, entry in ordered.items()).encode("ascii"))
     return json.dumps(
         {"generation": generation, "digest": digest.hexdigest(), "rows": sum(int(entry["rows"]) for entry in ordered.values()),
-         "months": ordered},
+         "months": ordered, **({"columns": list(columns)} if columns is not None and not ordered else {})},
         indent=2, sort_keys=True,
     ).encode("utf-8")
 
@@ -73,9 +82,27 @@ def price_months(dates: pd.Series) -> np.ndarray:
     """``YYYY-MM`` of each date."""
 
     stamps = pd.to_datetime(dates)
-    keys = (stamps.dt.year * 100 + stamps.dt.month).to_numpy()
-    names = {key: f"{int(key) // 100:04d}-{int(key) % 100:02d}" for key in pd.unique(keys)}
-    return np.array([names[key] for key in keys], dtype=object) if len(keys) else np.array([], dtype=object)
+    codes, keys = pd.factorize(stamps.dt.year * 100 + stamps.dt.month, use_na_sentinel=False)
+    names = np.array([f"{int(key) // 100:04d}-{int(key) % 100:02d}" for key in keys], dtype=object)
+    return names[codes]
+
+
+def require_price_dates(dates: pd.Series) -> None:
+    """A row without a valid date cannot be stored: raise before anything is written."""
+
+    missing = int(pd.to_datetime(dates, errors="coerce").isna().sum())
+    if missing:
+        raise ValueError(f"{missing} price rows have no valid date; rows without a date cannot be stored.")
+
+
+@contextmanager
+def price_store_writer(path: Path = PRICE_PARQUET) -> Iterator[None]:
+    """The one writer of the month store of ``path`` (commit, rollback, migration), across processes; a second one
+    waits up to ``PRICE_WRITER_WAIT_SECONDS`` and then fails with ``TimeoutError``."""
+
+    with persistent_file_guard(price_manifest_path(path).parent / PRICE_WRITER_GUARD,
+                               timeout_seconds=PRICE_WRITER_WAIT_SECONDS):
+        yield
 
 
 def write_price_part(
@@ -85,6 +112,8 @@ def write_price_part(
 
     part = frame.copy(deep=False)  # only the date column is replaced
     part["date"] = pd.to_datetime(part["date"])
+    if part["date"].dt.tz is not None:  # one session type in every part: the session date, without a zone
+        part["date"] = part["date"].dt.tz_localize(None)
     part = part.sort_values([price_id_column(part.columns), "date"], kind="stable").reset_index(drop=True)
     payload = parquet_payload(part)
     digest = hashlib.sha256(payload).hexdigest()
@@ -100,12 +129,25 @@ def migrate_price_store(source: Path, path: Path = PRICE_PARQUET) -> bool:
 
     Streamed: one row group of ``source`` at a time is split into per-month spill files, then one month at a time is
     written as its part. The manifest is written last. False when the month store exists or ``source`` does not.
+    Rows without a valid date raise ``ValueError`` before anything is written.
     """
+
+    if price_manifest_path(path).is_file() or not source.is_file():
+        return False
+    with price_store_writer(path):
+        return migrate_price_store_locked(source, path)
+
+
+def migrate_price_store_locked(source: Path, path: Path) -> bool:
+    """``migrate_price_store`` for a caller that holds ``price_store_writer(path)``."""
 
     manifest = price_manifest_path(path)
     if manifest.is_file() or not source.is_file():
         return False
     directory = manifest.parent
+    with pq.ParquetFile(source) as parquet:
+        for index in range(parquet.num_row_groups):
+            require_price_dates(parquet.read_row_group(index, columns=["date"]).column("date").to_pandas())
     spill = directory / ".migration"
     shutil.rmtree(spill, ignore_errors=True)  # a crashed earlier run
     spill.mkdir(parents=True)
@@ -122,26 +164,57 @@ def migrate_price_store(source: Path, path: Path = PRICE_PARQUET) -> bool:
     finally:
         for writer in writers.values():
             writer.close()
-    parts = {month: write_price_part(directory, month, 1, pd.read_parquet(spill / f"{month}.parquet"))
-             for month in sorted(writers)}
-    atomic_write_bytes(manifest, price_manifest_payload(1, parts), lambda candidate: json.loads(candidate.read_bytes()))
+    # The one stamp the next whole-store commit gave an unchanged row: a ``known_at`` gap takes ``ingested_at`` (C1).
+    # Every other stamp stays as stored, and a row without stamps stays unstamped: a delta commit later leaves the
+    # months it does not touch as they are.
+    parts = {}
+    for month in sorted(writers):
+        part = pd.read_parquet(spill / f"{month}.parquet")
+        if "ingested_at" in part:
+            ingested = pd.to_datetime(part["ingested_at"], errors="coerce", utc=True)
+            known = pd.to_datetime(part.get("known_at"), errors="coerce", utc=True)
+            if known is None or (known.isna() & ingested.notna()).any():
+                part["known_at"] = ingested if known is None else known.fillna(ingested)
+        parts[month] = write_price_part(directory, month, 1, part)
+    atomic_write_bytes(manifest, price_manifest_payload(1, parts, columns=pq.read_schema(source).names),
+                       lambda candidate: json.loads(candidate.read_bytes()))
     shutil.rmtree(spill, ignore_errors=True)
     return True
 
 
 def _read_price_months(
-    path: Path, manifest: bytes, columns: list[str] | None, filters: list[tuple] | None,
+    path: Path, manifest: bytes, columns: Sequence[str] | None, etf_ids: Collection[str] | None,
     start: date | None, end: date | None,
 ) -> pd.DataFrame:
-    """Exactly the parts the manifest lists, skipping months outside ``start``..``end``."""
+    """Exactly the parts the manifest lists, skipping months outside ``start``..``end``, in (instrument, date) order.
+    A part without a requested column gives nulls there."""
 
     directory = price_manifest_path(path).parent
     months = json.loads(manifest)["months"]
     selected = [entry for month, entry in sorted(months.items())
                 if (start is None or month >= f"{start:%Y-%m}") and (end is None or month <= f"{end:%Y-%m}")]
     selected = selected or list(months.values())[:1]  # no month in range: an empty read of one part keeps the schema
-    tables = [pq.read_table(directory / entry["file"], columns=columns, filters=filters) for entry in selected]
-    return pa.concat_tables(tables, promote_options="permissive").to_pandas()
+    files = [directory / entry["file"] for entry in selected]
+    schemas = [pq.read_schema(file) for file in files]
+    names = list(dict.fromkeys(name for schema in schemas for name in schema.names))
+    id_column = price_id_column(names)
+    filters = [
+        *([(id_column, "in", sorted(map(str, etf_ids)))] if etf_ids is not None else []),
+        *([("date", ">=", pd.Timestamp(start))] if start is not None else []),
+        *([("date", "<=", pd.Timestamp(end))] if end is not None else []),
+    ] or None
+    wanted = None if columns is None else list(dict.fromkeys([*columns, id_column, "date"]))  # the order keys
+    tables = [pq.read_table(file, filters=filters,
+                            columns=None if wanted is None else [name for name in wanted if name in schema.names])
+              for file, schema in zip(files, schemas)]
+    table = pa.concat_tables(tables, promote_options="permissive")
+    if len(tables) > 1:  # each part is in (instrument, date) order; the months are not
+        table = table.take(pc.sort_indices(table, sort_keys=[(id_column, "ascending"), ("date", "ascending")]))
+    frame = table.to_pandas()
+    for name in columns or ():
+        if name not in frame.columns:
+            frame[name] = None
+    return frame
 
 
 def _unavailable_prices() -> pd.DataFrame:
@@ -207,7 +280,7 @@ def initialise_store(
     )
     if not price_csv.exists():
         return
-    stored = PRICE_PARQUET.exists() or price_manifest_path(PRICE_PARQUET).is_file()
+    stored = price_store_exists(PRICE_PARQUET)
     if (force_sample and cfg.data.allow_synthetic_sample_data) or not stored:
         prices = _without_synthetic(read_price_csv(price_csv), cfg)
         if prices.empty:
@@ -217,7 +290,14 @@ def initialise_store(
             blocked = ", ".join(sorted(report.blocked_etfs))
             raise ValueError(f"Sample data unexpectedly blocked for: {blocked}")
         with publication_scope(publish_guard):
-            write_prices(prices)
+            if price_manifest_path(PRICE_PARQUET).is_file():  # readers prefer the month store: replace it there
+                from etf_cockpit.data.import_pipeline import commit_price_import
+                from etf_cockpit.data.providers import ProviderResult
+
+                commit_price_import(ProviderResult("sample", "prices", "ok", "Forced sample prices.", prices),
+                                    compatibility_path=PRICE_PARQUET)
+            else:
+                write_prices(prices)
 
 
 def write_prices(prices: pd.DataFrame, path: Path = PRICE_PARQUET) -> None:
@@ -232,11 +312,81 @@ def write_prices(prices: pd.DataFrame, path: Path = PRICE_PARQUET) -> None:
     atomic_write_bytes(path, parquet_payload(frame), validate_parquet_file)
 
 
+def price_store_exists(path: Path = PRICE_PARQUET) -> bool:
+    """Whether prices are stored at ``path``: its month store or a legacy single file. Creates nothing."""
+
+    return price_manifest_path(path).is_file() or path.is_file()
+
+
 def price_store_digest(path: Path = PRICE_PARQUET) -> str | None:
     """The committed month store's digest (opaque; it changes with every commit that changes a part), or None."""
 
     manifest = read_price_manifest(path)
     return None if manifest is None else str(json.loads(manifest)["digest"])
+
+
+def stored_price_columns(path: Path = PRICE_PARQUET) -> list[str]:
+    """Column names of the stored prices at ``path``, without reading rows: the union over the parts of its month
+    store (an empty store: the columns its manifest keeps), else the single file's. ``FileNotFoundError(path)`` when
+    nothing is stored; creates nothing."""
+
+    manifest = read_price_manifest(path)
+    if manifest is None:
+        if not path.exists():
+            raise FileNotFoundError(path)
+        wait_for_atomic_group(path)
+        return pq.read_schema(path).names
+    directory = price_manifest_path(path).parent
+    try:
+        payload = json.loads(manifest)
+        schemas = [pq.read_schema(directory / entry["file"]) for entry in payload["months"].values()]
+    except FileNotFoundError:  # a newer commit removed a listed part: the current manifest lists its parts
+        payload = json.loads(read_price_manifest(path))
+        schemas = [pq.read_schema(directory / entry["file"]) for entry in payload["months"].values()]
+    return list(dict.fromkeys(name for schema in schemas for name in schema.names)) or list(payload.get("columns", ()))
+
+
+def price_store_index(path: Path = PRICE_PARQUET, *, as_of: date | None = None) -> pd.DataFrame:
+    """One row per stored (instrument, currency label): ``etf_id`` (the instrument id), ``currency`` (NaN when missing),
+    ``first`` and ``last`` session (midnight timestamps), ``rows``; with ``as_of`` also ``last_as_of``, the last session
+    on or before it (NaT if none). Streamed one record batch at a time from the month store of ``path``, else from the
+    single file ``path``; empty without a store. A part that a newer commit removed restarts the read once."""
+
+    try:
+        return _price_store_index(path, as_of)
+    except FileNotFoundError:  # a newer commit removed a listed part: the current manifest lists its parts
+        return _price_store_index(path, as_of)
+
+
+def _price_store_index(path: Path, as_of: date | None) -> pd.DataFrame:
+    manifest = read_price_manifest(path)
+    if manifest is not None:
+        directory = price_manifest_path(path).parent
+        files = [directory / entry["file"] for _, entry in sorted(json.loads(manifest)["months"].items())]
+    else:
+        files = [path] if path.is_file() else []
+    facts = {"first": ("first", "min"), "last": ("last", "max"), "rows": ("rows", "sum"),
+             **({"last_as_of": ("last_as_of", "max")} if as_of is not None else {})}
+    index = pd.DataFrame(columns=["etf_id", "currency", *facts]).set_index(["etf_id", "currency"])
+    for file in files:
+        with pq.ParquetFile(file) as parquet:
+            names = parquet.schema_arrow.names
+            id_column = price_id_column(names)
+            for batch in parquet.iter_batches(columns=[id_column, "date", *(["currency"] if "currency" in names else [])]):
+                part = batch.to_pandas()
+                sessions = pd.to_datetime(part["date"], errors="coerce")
+                if sessions.dt.tz is not None:
+                    sessions = sessions.dt.tz_localize(None)
+                sessions = sessions.dt.normalize()
+                rows = pd.DataFrame({
+                    "etf_id": part[id_column].astype(str), "currency": part.get("currency", np.nan),
+                    "first": sessions, "last": sessions, "rows": 1,
+                    **({"last_as_of": sessions.where(sessions <= pd.Timestamp(as_of))} if as_of is not None else {}),
+                })
+                grouped = rows.groupby(["etf_id", "currency"], dropna=False, sort=False).agg(**facts)
+                index = grouped if index.empty else pd.concat([index, grouped]).groupby(
+                    level=["etf_id", "currency"], dropna=False, sort=False).agg(**facts)
+    return index.sort_index().reset_index()
 
 
 def load_prices(
@@ -259,26 +409,25 @@ def load_prices(
             manifest = read_price_manifest(path)
             if manifest is None and not path.exists():
                 return _unavailable_prices()
-    if manifest is None:
+    read = None if columns is None else list(dict.fromkeys([*columns, *(["source"] if path == PRICE_PARQUET else [])]))
+    if manifest is not None and not json.loads(manifest)["months"] or etf_ids is not None and not etf_ids:
+        # A committed empty store (its manifest keeps the columns) or no instrument asked for: no part is read.
+        frame = pd.DataFrame(columns=list(columns) if columns is not None else stored_price_columns(path))
+    elif manifest is None:
         wait_for_atomic_group(path)
         names = pq.read_schema(path).names
+        filters = [
+            *([(price_id_column(names), "in", sorted(map(str, etf_ids)))] if etf_ids is not None else []),
+            *([("date", ">=", pd.Timestamp(start))] if start is not None else []),
+            *([("date", "<=", pd.Timestamp(end))] if end is not None else []),
+        ] or None
+        frame = pd.read_parquet(path, columns=None if read is None else [name for name in read if name in names],
+                                filters=filters)
     else:
-        first = next(iter(json.loads(manifest)["months"].values()), None)
-        if first is None:  # a committed empty store
-            return _unavailable_prices() if path == PRICE_PARQUET else pd.DataFrame(columns=list(columns or ()))
-        names = pq.read_schema(price_manifest_path(path).parent / first["file"]).names
-    read = None if columns is None else list(dict.fromkeys(
-        [*columns, *(["source"] if path == PRICE_PARQUET and "source" in names else [])]
-    ))
-    filters = [
-        *([(price_id_column(names), "in", sorted(map(str, etf_ids)))] if etf_ids is not None else []),
-        *([("date", ">=", pd.Timestamp(start))] if start is not None else []),
-        *([("date", "<=", pd.Timestamp(end))] if end is not None else []),
-    ] or None
-    if manifest is None:
-        frame = pd.read_parquet(path, columns=read, filters=filters)
-    else:
-        frame = _read_price_months(path, manifest, read, filters, start, end)
+        try:
+            frame = _read_price_months(path, manifest, read, etf_ids, start, end)
+        except FileNotFoundError:  # a newer commit removed a listed part: the current manifest lists its parts
+            frame = _read_price_months(path, read_price_manifest(path), read, etf_ids, start, end)
     if path == PRICE_PARQUET:
         frame = _without_synthetic(frame, config)
         if frame.empty:

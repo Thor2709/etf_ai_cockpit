@@ -242,7 +242,10 @@ def test_k05_4_a_missing_filing_date_never_wins_over_a_dated_row() -> None:
         assert _latest_per_period(pd.DataFrame(rows))["value"].tolist() == [2.0]
 
 
-def test_k05_5_a_rollback_keeps_the_stamps_of_the_restored_bars(tmp_path) -> None:
+def test_k05_5_a_rollback_keeps_the_stamps_of_the_restored_bars(tmp_path, monkeypatch) -> None:
+    from etf_cockpit.data.duckdb_store import load_prices
+    from etf_cockpit.data.providers import ProviderResult
+
     def bars(closes: tuple[float, ...]) -> pd.DataFrame:
         days = [date(2026, 1, 1), date(2026, 1, 2), date(2026, 1, 5)]
         return pd.DataFrame({
@@ -250,21 +253,28 @@ def test_k05_5_a_rollback_keeps_the_stamps_of_the_restored_bars(tmp_path) -> Non
             "adjusted_close": closes, "volume": 1000.0, "currency": "USD", "source": "test", "is_adjusted": True,
         })
 
+    def commit_at(at: datetime, closes: tuple[float, ...]) -> None:
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return at
+
+        monkeypatch.setattr(import_pipeline, "datetime", Clock)
+        import_pipeline.commit_price_import(ProviderResult("test", "prices", "ok", "t", bars(closes)), **paths)
+
     retrieved = datetime(2026, 1, 5, 12, 0, tzinfo=timezone.utc)
-    restored = import_pipeline.stamp_price_availability(None, bars((100.0, 101.0, 102.0)), retrieved_at=retrieved)
-    current = import_pipeline.stamp_price_availability(restored, bars((100.0, 101.0, 105.0)), retrieved_at=datetime(2026, 2, 1, tzinfo=timezone.utc))
-    snapshots = tmp_path / "snapshots"
-    snapshots.mkdir()
-    restored.to_parquet(snapshots / "001_previous_prices.parquet", index=False)
-    clean = tmp_path / "clean" / "prices.parquet"
-    clean.parent.mkdir()
-    current.to_parquet(clean, index=False)
+    store = tmp_path / "validated" / "prices.parquet"
+    paths = {"clean_path": tmp_path / "clean" / "prices.parquet", "compatibility_path": store,
+             "raw_dir": tmp_path / "raw", "snapshots_dir": tmp_path / "snapshots"}
+    commit_at(retrieved, (100.0, 101.0, 102.0))
+    restored = load_prices(store)
+    commit_at(datetime(2026, 2, 1, tzinfo=timezone.utc), (100.0, 101.0, 105.0))
 
     import_pipeline.rollback_latest_price_import(
-        clean_path=clean, compatibility_path=tmp_path / "validated" / "prices.parquet", snapshots_dir=snapshots
+        clean_path=paths["clean_path"], compatibility_path=store, snapshots_dir=paths["snapshots_dir"]
     )
 
-    stored = pd.read_parquet(clean)
+    stored = load_prices(store)
     assert stored["close"].tolist() == [100.0, 101.0, 102.0]
     assert stored["available_at"].map(pd.Timestamp).tolist() == restored["available_at"].map(pd.Timestamp).tolist()
     assert stored["available_at"].map(pd.Timestamp).max() <= pd.Timestamp(retrieved)
