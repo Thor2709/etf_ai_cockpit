@@ -279,14 +279,18 @@ def backfill_score_history(
     # (`or None`: load_prices cannot filter on an empty id list.) From the store two reads of one generation: here the
     # columns that the membership, the sessions and the FX choice read; every column only for the ids a session can keep
     # (below: score_as_of reads no other row). The whole read of 4,260 ids peaked above 5 GB (2026-12-11).
+    # The first read also takes every integer and bool column: Arrow gives them int64 and bool only when the rows read
+    # hold no null (else float64 and object), so their dtype is the whole read's only when read over the same rows.
     store = duckdb_store.PRICE_PARQUET
-    names = duckdb_store.stored_price_columns(store) if prices is None and duckdb_store.price_store_exists(store) else None
+    schema = duckdb_store.stored_price_schema(store) if prices is None and duckdb_store.price_store_exists(store) else None
+    names = None if schema is None else schema.names
+    flipping = [] if schema is None else [item.name for item in schema if pa.types.is_integer(item.type) or pa.types.is_boolean(item.type)]
     digest = None if names is None else duckdb_store.price_store_digest(store)
     if names is None:
         frame = load_prices(config=config, etf_ids=config.universe.enabled_ids or None) if prices is None else prices.copy()
     else:
         frame = load_prices(config=config, etf_ids=config.universe.enabled_ids or None,
-                            columns=[name for name in (*OBSERVED_TRADING_COLUMNS, "currency") if name in names])
+                            columns=[name for name in dict.fromkeys((*OBSERVED_TRADING_COLUMNS, "currency", *flipping)) if name in names])
     if frame.empty or not {"etf_id", "date", "adjusted_close"}.issubset(names or frame.columns):
         return BackfillResult("unavailable", None, reason="No stored price history to score.")
     frame["date"] = _as_dates(frame["date"])
@@ -400,10 +404,15 @@ def backfill_score_history(
         keep = {key for gone in dropped for key in enabled_ids if key not in gone} or set(enabled_ids)  # none: the whole read
     if names is not None and keep:
         first = frame.loc[frame["etf_id"].astype(str).isin(keep).to_numpy(), ["etf_id", "date"]]
+        dtypes = frame.dtypes  # the whole read's dtypes: the first read covers its rows
         del frame
         frame = load_prices(config=config, etf_ids=sorted(keep))
         frame["date"] = _as_dates(frame["date"])
+        for name in flipping:  # int64 -> float64 and bool -> object give the whole read's values (Arrow's own conversion)
+            if frame[name].dtype != dtypes[name]:
+                frame[name] = frame[name].astype(dtypes[name])
         if (duckdb_store.price_store_digest(store) != digest or len(frame) != len(first)
+                or any(frame[name].dtype != dtype for name, dtype in dtypes.items())
                 or not (frame["etf_id"].to_numpy() == first["etf_id"].to_numpy()).all()
                 or not (frame["date"].to_numpy() == first["date"].to_numpy()).all()):
             raise RuntimeError("The price store changed between the score run's two reads; run it again.")

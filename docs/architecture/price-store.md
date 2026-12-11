@@ -545,8 +545,11 @@ Two behaviours of the refresh follow from the delta commit:
     `load_inputs`; feature vintage read 471 MB, 4 s; read of the enabled ids
     with the configuration 5,227 MB, 42 s; `known_prices` for the challengers
     5,630 MB, 24 s. The score run reads the store twice (one generation): a few
-    columns of every enabled id, then every column of the ids its sessions can
-    keep; forward run of 2026-12-08: 6,244 MB, 268 s (before: above its limit of
+    columns and every integer and bool column of every enabled id, then every
+    column of the ids its sessions can keep, cast to the first read's dtypes
+    (Arrow gives int64 and bool only when the rows read hold no null, else
+    float64 and object), so the run sees the dtypes and values of one whole read;
+    a dtype that still differs stops the run. Forward run of 2026-12-08: 6,244 MB, 268 s (before: above its limit of
     6,798 MB, after 48 s). With the shared session dates, compact digest codes
     and the vectorised score cutoff it stopped at 6,233 MB in the score stage,
     when the machine fell below 2 GB free. A second read in batches of 100 ids
