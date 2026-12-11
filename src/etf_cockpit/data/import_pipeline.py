@@ -12,6 +12,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
 import pyarrow.parquet as pq
 
 from etf_cockpit.core.atomic_io import (
@@ -30,7 +31,9 @@ from etf_cockpit.data.duckdb_store import (
     price_id_column,
     price_manifest_path,
     price_manifest_payload,
+    price_manifest_schema,
     price_months,
+    price_store_schema,
     price_store_writer,
     read_price_manifest,
     require_price_dates,
@@ -231,7 +234,9 @@ def commit_price_import(
     the stored rows of the instruments in ``replace_ids`` are replaced by their incoming rows, other incoming rows
     upsert by (instrument, session) and every other stored row stays. Stamps as ``stamp_price_availability`` over the
     whole store. Only a month whose bytes change gets a new part; the manifest group write (metadata, previous
-    manifest, manifest) is the commit point. A single-file store at ``clean_path`` is first migrated (once).
+    manifest, manifest) is the commit point. A commit that changes no part writes only its raw copy and metadata
+    record: no new generation, nothing deleted. The manifest records the one store schema (``price_store_schema``
+    of the stored, the incoming and the written schemas). A single-file store at ``clean_path`` is first migrated (once).
     ``clean_path`` returns the manifest; ``previous_snapshot_path`` the previous manifest; ``raw_path`` the source
     file copy, else ``result.data`` as received; ``checksum`` the store digest. One writer at a time
     (``price_store_writer``); a row without a valid date raises ``ValueError`` before anything is written.
@@ -257,12 +262,19 @@ def _commit_locked(
     now = datetime.now(timezone.utc)
     # C1: only a download that asked for actions is action evidence; a local file never is.
     claimed = incoming if result.provider_name in _ACTION_DOWNLOAD_PROVIDERS else incoming.assign(actions_evidenced=False)
-    months = _commit_months(
-        claimed, json.loads(current)["months"] if current else {}, manifest_path.parent, generation, now, replace_ids,
-    )
-    manifest = price_manifest_payload(
-        generation, months, columns=stamp_price_availability(None, claimed.iloc[0:0], retrieved_at=now).columns,
-    )
+    stored = json.loads(current)["months"] if current else {}
+    months = _commit_months(claimed, stored, manifest_path.parent, generation, now, replace_ids)
+    changed = current is None or months != stored  # no part changed: no new generation, the rollback target stays
+    if changed:
+        written = [entry for month, entry in months.items() if stored.get(month) != entry]
+        schema = price_store_schema(
+            *([price_manifest_schema(current)] if current else []),
+            pa.Schema.from_pandas(stamp_price_availability(None, claimed.iloc[0:0], retrieved_at=now), preserve_index=False),
+            *(pq.read_schema(manifest_path.parent / entry["file"]) for entry in written),
+        )
+        manifest = price_manifest_payload(generation, months, schema=schema)
+    else:
+        generation, manifest = generation - 1, current
     checksum, rows = json.loads(manifest)["digest"], json.loads(manifest)["rows"]
     metadata = dataclasses.replace(result.metadata, checksum=checksum) if result.metadata else None
     timestamp = now.strftime("%Y%m%dT%H%M%S%fZ")
@@ -270,7 +282,8 @@ def _commit_locked(
     snapshots_dir.mkdir(parents=True, exist_ok=True)
 
     raw_path = _store_raw_import(result, incoming, raw_dir, timestamp)
-    previous_path = manifest_path.with_name(PREVIOUS_PRICE_MANIFEST) if current else None
+    previous_path = manifest_path.with_name(PREVIOUS_PRICE_MANIFEST)
+    previous_path = previous_path if (current if changed else previous_path.is_file()) else None
 
     metadata_path = snapshots_dir / f"{timestamp}_{checksum[:12]}_prices_metadata.json"
     metadata_payload = json.dumps(
@@ -291,13 +304,16 @@ def _commit_locked(
         indent=2,
         sort_keys=True,
     ).encode("utf-8")
-    # Metadata and manifest are one atomic group: prices are never visible without their metadata.
-    atomic_write_group((
-        AtomicWriteRequest(metadata_path, metadata_payload, _json_validator),
-        *((AtomicWriteRequest(previous_path, current, _json_validator),) if previous_path else ()),
-        AtomicWriteRequest(manifest_path, manifest, _json_validator),
-    ))
-    _remove_unreferenced_parts(manifest_path.parent)
+    if not changed:  # the run keeps its metadata record; the manifests and every part stay as they are
+        atomic_write_bytes(metadata_path, metadata_payload, _json_validator)
+    else:
+        # Metadata and manifest are one atomic group: prices are never visible without their metadata.
+        atomic_write_group((
+            AtomicWriteRequest(metadata_path, metadata_payload, _json_validator),
+            *((AtomicWriteRequest(previous_path, current, _json_validator),) if previous_path else ()),
+            AtomicWriteRequest(manifest_path, manifest, _json_validator),
+        ))
+        _remove_unreferenced_parts(manifest_path.parent)
     return PriceImportCommit(
         raw_path=raw_path,
         clean_path=manifest_path,
@@ -447,7 +463,7 @@ def rollback_latest_price_import(
         current = read_price_manifest(compatibility_path)
         previous = json.loads(previous_path.read_bytes())
         manifest = price_manifest_payload(json.loads(current)["generation"] + 1, previous["months"],
-                                          columns=previous.get("columns"))
+                                          schema=price_manifest_schema(previous_path.read_bytes()))
         checksum, rows = json.loads(manifest)["digest"], json.loads(manifest)["rows"]
         timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
         snapshots_dir.mkdir(parents=True, exist_ok=True)

@@ -928,6 +928,33 @@ def test_changed_store_fetches_instead_of_committing_the_staged_batch(monkeypatc
     assert final.loc[final.etf_id.eq("LIVE") & final.date.eq(_TODAY), "close"].tolist() == [104]
 
 
+def test_a_blocked_batch_is_bound_to_the_store_its_index_was_read_from(monkeypatch, tmp_path):
+    floor = years_before(_TODAY, 5)
+    stored = pd.concat([_price_frame("LIVE", [_bar(floor), _bar(date(2026, 10, 30))]),
+                        _price_frame("LATE", [_bar(floor), _bar(date(2026, 10, 16))])], ignore_index=True)
+    window = pd.concat([_price_frame("LIVE", [_bar(date(2026, 10, 30)), _bar(_TODAY)]),
+                        _price_frame("LATE", [_bar(date(2026, 10, 16)), _bar(date(2026, 10, 19))])], ignore_index=True)
+    real_validate = data_service.validate_prices
+    clean_path = _prepare(monkeypatch, tmp_path, _FakeProvider(("LIVE", "LATE"), [_result(window)]), stored)
+    store = _store(clean_path)
+    indexed: list[str | None] = []
+
+    def validate_after_another_commit(*args, **kwargs):
+        indexed.append(price_store_digest(store))  # nothing was committed since the index was read
+        other = load_prices(store, etf_ids=["LIVE"])
+        data_service.commit_price_import(_result(other.assign(close=other["close"] + 1)), replace_ids=())
+        return real_validate(*args, **kwargs)
+
+    monkeypatch.setattr(data_service, "validate_prices", validate_after_another_commit)
+    message = DataService(config=None).refresh_yfinance_data(
+        include_reference_data=False, include_fundamentals=False, incremental=True,
+    )
+
+    assert message.startswith("Yahoo Finance prices fetched but not committed because validation blocked them: LATE")
+    staged = pd.read_parquet(tmp_path / "data" / "staging" / f"prices_{_TODAY.isoformat()}.parquet")
+    assert staged.attrs["staging"]["store_sha256"] == indexed[0] != price_store_digest(store)
+
+
 def test_incremental_refresh_hashes_no_price_frame(monkeypatch, tmp_path):
     """The nightly shape (quarantine, then a stale instrument kept): no price frame is hashed; the commit records the
     store digest."""

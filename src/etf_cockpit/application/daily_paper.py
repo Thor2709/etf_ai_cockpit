@@ -46,7 +46,7 @@ from etf_cockpit.application.score_backfill import CALENDAR_INSTRUMENT_ID, backf
 from etf_cockpit.core.config import load_config
 from etf_cockpit.core.session_log import redact_text
 from etf_cockpit.core.settings_bundle import load_settings_bundle
-from etf_cockpit.data import sp500_capture
+from etf_cockpit.data import duckdb_store, sp500_capture
 from etf_cockpit.data.duckdb_store import load_prices
 from etf_cockpit.data.score_history_backfill import FORWARD_PROVENANCE, STORE_PROVENANCES, load_backfill_score_history
 from etf_cockpit.data.trade_candidate_analysis import load_candidate_price_snapshot
@@ -207,8 +207,10 @@ def _build_as_of(config: Any) -> date:
     ids = set(config.universe.enabled_ids)
     if not ids:  # no stored row and no candidate counts
         return date.today()
-    # Enabled ids and the columns of the schema check below; the date is the only value read.
-    prices = load_prices(config=config, columns=sorted(REQUIRED_PRICE_COLUMNS), etf_ids=ids)
+    # Enabled ids and the stored columns of the schema check below; the date is the only value read.
+    store = duckdb_store.PRICE_PARQUET
+    names = set(duckdb_store.stored_price_columns(store)) if duckdb_store.price_store_exists(store) else REQUIRED_PRICE_COLUMNS
+    prices = load_prices(config=config, columns=sorted(REQUIRED_PRICE_COLUMNS & names), etf_ids=ids)
     candidates = load_candidate_price_snapshot()
     if not candidates.empty and {"etf_id", "date"}.issubset(candidates.columns):
         existing = set(prices.get("etf_id", pd.Series(dtype=str)).astype(str))

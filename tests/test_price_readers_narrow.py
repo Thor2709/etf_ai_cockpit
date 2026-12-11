@@ -125,6 +125,30 @@ def test_features_read_the_feature_columns_of_the_month_store_only(monkeypatch, 
     pd.testing.assert_frame_equal(windows[0], windows[1])
 
 
+def test_a_store_without_volume_gives_the_features_a_nan_volume_and_the_build_date_today(monkeypatch, tmp_path) -> None:
+    from etf_cockpit.application import daily_paper
+
+    config = load_config()
+    frame = _prices(config).drop(columns="volume")
+    month = _commit(tmp_path / "store", frame)
+    legacy = tmp_path / "legacy" / "prices_daily.parquet"
+    duckdb_store.write_prices(frame, legacy)
+    windows: list[pd.DataFrame] = []
+
+    def capture(_context, _as_of, window):
+        windows.append(window)
+        raise _Stop
+
+    monkeypatch.setattr(feature_service, "_calculation_window", capture)
+    monkeypatch.setattr(daily_paper, "load_candidate_price_snapshot", pd.DataFrame)
+    for path in (month, legacy):
+        monkeypatch.setattr(duckdb_store, "PRICE_PARQUET", path)
+        with pytest.raises(_Stop):
+            feature_service.FeatureService(config).compute_features(AS_OF, None, publish=False)
+        assert windows[-1]["volume"].dtype == "float64" and windows[-1]["volume"].isna().all(), path
+        assert daily_paper._build_as_of(config) == date.today(), path  # volume is a required price column
+
+
 def test_a_cached_backtest_reads_no_month_after_its_as_of_date(monkeypatch, tmp_path) -> None:
     config = load_config()
     compat = _commit(tmp_path / "store", _prices(config))
@@ -187,8 +211,10 @@ def test_constituent_metrics_read_the_month_store_for_the_target_stocks_only(mon
     directory.mkdir(parents=True)
     parts = {month: duckdb_store.write_price_part(directory, month, 1, rows)
              for month, rows in stored.groupby(duckdb_store.price_months(stored["date"]))}
+    schema = duckdb_store.price_store_schema(*(duckdb_store.pq.read_schema(directory / entry["file"]) for entry in parts.values()))
     duckdb_store.atomic_write_bytes(
-        duckdb_store.price_manifest_path(path), duckdb_store.price_manifest_payload(1, parts), lambda candidate: json.loads(candidate.read_bytes())
+        duckdb_store.price_manifest_path(path), duckdb_store.price_manifest_payload(1, parts, schema=schema),
+        lambda candidate: json.loads(candidate.read_bytes()),
     )
     seen: list[dict] = []
     _spy(monkeypatch, stocks, seen)

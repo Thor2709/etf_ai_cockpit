@@ -138,12 +138,13 @@ def test_three_rapid_price_imports_keep_unique_audit_and_snapshot_files(tmp_path
     assert first.raw_path.exists() and first.clean_path.exists()  # clean_path: the month store's manifest
     assert first.metadata_path.exists()
     assert first.previous_snapshot_path is None
-    assert commits[1].previous_snapshot_path is not None and commits[1].previous_snapshot_path.exists()
+    # An equal import changes no part: no new generation and no previous manifest, only its own audit files.
+    assert commits[1].previous_snapshot_path is None and commits[1].checksum == first.checksum
 
     commits.append(commit_price_import(result, **kwargs))
     assert len({commit.raw_path for commit in commits}) == 3
     assert len({commit.metadata_path for commit in commits}) == 3
-    assert all(commit.previous_snapshot_path.name == "manifest.previous.json" for commit in commits[1:])
+    assert all(commit.metadata_path.exists() and commit.previous_snapshot_path is None for commit in commits[1:])
 
 
 def test_price_import_rollback_restores_previous_snapshot(tmp_path) -> None:

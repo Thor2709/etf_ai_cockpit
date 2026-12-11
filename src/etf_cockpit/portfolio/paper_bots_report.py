@@ -151,6 +151,7 @@ def build_track_report(
     if not book.usable:
         base["reason"] = book.error or "No benchmark sessions are available."
         return base
+    book.preload(str(item["instrument_id"]) for item in records if item.get("instrument_id"))  # the instruments it prices
     frame, check = book.benchmark_check(cutoff)
     through = max((day for day in book.sessions if day < cutoff.date()), default=None)
     by_bot: dict[str, list[dict[str, Any]]] = {}

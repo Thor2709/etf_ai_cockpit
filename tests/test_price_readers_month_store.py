@@ -94,9 +94,22 @@ def test_a_duplicate_session_of_an_instrument_that_is_asked_for_fails_closed(tmp
     book = execution.PriceBook.from_root(tmp_path)
 
     assert book.usable  # the benchmark is clean
-    with pytest.raises(ValueError, match="AAA: Price history has duplicate instrument sessions"):
-        book.bar("AAA", _DAYS[0].date())
+    assert book.bar("AAA", _DAYS[0].date()) is None and book.last_bar("AAA", _DAYS[4].date()) is None
+    assert book.error == "Price history has duplicate instrument sessions." and not book.usable  # as the whole book did
     assert not execution.PriceBook.from_root(tmp_path, eager=True).usable
+
+
+def test_the_paper_readers_create_no_sample_store_on_an_empty_default_root(monkeypatch, tmp_path: Path) -> None:
+    from etf_cockpit.portfolio import paper_bots_readiness as readiness
+
+    monkeypatch.setattr(duckdb_store, "PRICE_PARQUET", tmp_path / execution.PRICE_FILE_RELATIVE)
+    monkeypatch.setattr(duckdb_store, "initialise_store", lambda *_a, **_k: pytest.fail("a sample store was created"))
+
+    book = execution.PriceBook.from_root(tmp_path)
+    inputs = readiness.load_benchmark_inputs(tmp_path)
+
+    assert book.error == "Price history unavailable: FileNotFoundError." and not book.usable
+    assert inputs.prices.empty and inputs.unavailable["prices"].startswith("FileNotFoundError")
 
 
 def test_known_prices_reads_the_month_store_up_to_the_cutoff(monkeypatch, tmp_path: Path) -> None:

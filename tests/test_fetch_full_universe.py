@@ -258,6 +258,7 @@ def test_promote_is_only_writer_and_failure_mid_promotion_is_atomic(tmp_path, mo
     assert report["promotion"] == "not_requested"
     assert not (root / "data").exists()
     fetch.fetch_full_universe(replace(options, promote=True, resume=True), provider_factory=NoFetch)
+    _commit(root, _prices(root).iloc[0:0], replace_ids={"B"})  # the next promotion changes a part: it reaches its commit point
     before = _store_bytes(root)
     real_replace = atomic_io.os.replace
     replaced = []
@@ -280,6 +281,21 @@ def test_promote_is_only_writer_and_failure_mid_promotion_is_atomic(tmp_path, mo
     # that the price commit writes before its commit point are new.
     assert {name: after.get(name) for name in before} == before
     assert json.loads((root / "staging/report.json").read_text())["promotion"] == "failed"
+
+
+def test_promotion_writes_the_fx_group_with_its_precondition_before_the_price_commit(tmp_path, monkeypatch):
+    root = _root(tmp_path / "root")
+    order = []
+    real_group, real_commit = fetch.atomic_write_group, fetch.commit_price_import
+    monkeypatch.setattr(fetch, "atomic_write_group", lambda requests, **kwargs: order.append(
+        ("fx", "precondition" in kwargs)) or real_group(requests, **kwargs))
+    monkeypatch.setattr(fetch, "commit_price_import", lambda *args, **kwargs: order.append(
+        ("prices", None)) or real_commit(*args, **kwargs))
+
+    report = fetch.fetch_full_universe(_options(root, promote=True), provider_factory=FakeProvider)
+
+    assert report["promotion"] == "committed"
+    assert order == [("fx", True), ("prices", None)]
 
 
 def test_resume_skips_covered_staging_and_canonical_but_refetches_gaps(tmp_path):

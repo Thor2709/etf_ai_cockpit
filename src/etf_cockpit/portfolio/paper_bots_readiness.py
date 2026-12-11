@@ -30,7 +30,7 @@ import yaml
 
 from etf_cockpit.core.paths import CODE_CONFIG_DIR, CONFIG_DIR, ROOT
 from etf_cockpit.core.config import load_config
-from etf_cockpit.data.duckdb_store import SYNTHETIC_PRICE_SOURCES, load_prices
+from etf_cockpit.data.duckdb_store import SYNTHETIC_PRICE_SOURCES, load_prices, price_store_exists
 from etf_cockpit.data.fx_data import EurRateBook, load_fx_rates, major_currency
 from etf_cockpit.data.import_pipeline import RECONSTRUCTED_PIT, _aware_utc, reconstructed_price_availability
 from etf_cockpit.data.replay_membership import (
@@ -202,10 +202,11 @@ def load_benchmark_inputs(root: Path) -> ReadinessInputs:
     """
 
     inputs = ReadinessInputs()
+    path = Path(root) / PRICES_RELATIVE_PATH
     try:
-        inputs.prices = load_prices(
-            Path(root) / PRICES_RELATIVE_PATH, columns=["etf_id", "date"], etf_ids=[CALENDAR_INSTRUMENT_ID]
-        )
+        if not price_store_exists(path):  # never the sample store that load_prices can create on the default path
+            raise FileNotFoundError(path)
+        inputs.prices = load_prices(path, columns=["etf_id", "date"], etf_ids=[CALENDAR_INSTRUMENT_ID])
     except Exception as exc:
         inputs.unavailable["prices"] = f"{type(exc).__name__}: {str(exc)[:160]}"
     return inputs

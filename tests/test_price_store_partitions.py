@@ -497,3 +497,112 @@ def test_migration_keeps_every_stamp_and_heals_only_what_the_whole_store_commit_
             expected = pd.to_datetime(old[column], utc=True)
             actual = pd.to_datetime(migrated[column], utc=True) if column in migrated else pd.Series(pd.NaT, index=migrated.index)
             pd.testing.assert_series_equal(actual, expected, check_names=False, check_dtype=False)
+
+
+def test_a_month_rewritten_without_stamps_reads_together_with_a_stamped_month(monkeypatch, tmp_path):
+    october = _bars(["X"], pd.bdate_range("2026-10-01", "2026-10-30"))  # no stamp columns: migrated unstamped
+    paths = _paths(tmp_path)
+    paths["clean_path"].parent.mkdir(parents=True)
+    october.to_parquet(paths["clean_path"], index=False)
+    _commit(monkeypatch, tmp_path, _bars(["X"], pd.bdate_range("2026-11-02", "2026-11-30")), _T0, replace_ids=())
+    rows = _load(tmp_path)
+    scaled = rows.assign(adjusted_close=rows["adjusted_close"] * 0.99).drop(columns=["ingested_at", "known_at", "available_at"])
+
+    _commit(monkeypatch, tmp_path, scaled, _T1, replace_ids=["X"])
+
+    after = _load(tmp_path)
+    assert len(after) == len(rows) and str(after["known_at"].dtype) == "datetime64[ns, UTC]"
+    assert after.loc[after["date"].lt(date(2026, 11, 1)), "known_at"].isna().all()
+
+
+def test_a_date_bounded_read_has_the_dtypes_of_the_full_read(monkeypatch, tmp_path):
+    january = _bars(_IDS[:2], pd.bdate_range("2026-01-02", "2026-01-30"))
+    _commit(monkeypatch, tmp_path, january.assign(volume=january["volume"].astype("int64")), _T0)
+    _commit(monkeypatch, tmp_path, _bars(_IDS[:2], pd.bdate_range("2026-02-02", "2026-02-27")), _T1, replace_ids=())
+
+    full = _load(tmp_path)
+    bounded = _load(tmp_path, end=date(2026, 1, 31))
+
+    assert full["volume"].dtype == "float64"
+    pd.testing.assert_frame_equal(bounded, full[full["date"].le(date(2026, 1, 31))].reset_index(drop=True))
+
+
+def test_a_commit_that_changes_no_part_keeps_the_generation_and_the_rollback(monkeypatch, tmp_path):
+    base = _bars(_IDS[:2], _DAYS)
+    _commit(monkeypatch, tmp_path, base, _T0)
+    first = _load(tmp_path)
+    changed = base.assign(close=base["close"] * 1.02)
+    _commit(monkeypatch, tmp_path, changed, _T1)
+    directory = tmp_path / "validated" / "prices_daily"
+    manifest, previous = _manifest(tmp_path), (directory / "manifest.previous.json").read_bytes()
+    later = datetime(2026, 3, 5, 22, 0, tzinfo=timezone.utc)
+
+    for frame, mode in ((changed.iloc[0:0], {"replace_ids": ()}), (changed, {}),
+                        (changed[changed["date"].ge("2026-03-01")], {"replace_ids": ()})):
+        commit = _commit(monkeypatch, tmp_path, frame, later, **mode)
+        assert _manifest(tmp_path) == manifest and (directory / "manifest.previous.json").read_bytes() == previous
+        assert commit.checksum == manifest["digest"] and commit.rows == manifest["rows"]
+        assert json.loads(commit.metadata_path.read_text(encoding="utf-8"))["checksum"] == manifest["digest"]
+
+    import_pipeline.rollback_latest_price_import(**{k: v for k, v in _paths(tmp_path).items() if k != "raw_dir"})
+    pd.testing.assert_frame_equal(_load(tmp_path), first)
+
+
+def test_a_default_read_without_a_matching_row_is_empty_with_the_store_columns(monkeypatch, tmp_path):
+    _commit(monkeypatch, tmp_path, _bars(_IDS[:2], _DAYS), _T0)
+    monkeypatch.setattr(duckdb_store, "PRICE_PARQUET", _paths(tmp_path)["compatibility_path"])
+    config = SimpleNamespace(data=SimpleNamespace(allow_synthetic_sample_data=False))
+    full = duckdb_store.load_prices(config=config)
+    columns = ["etf_id", "date", "known_at"]
+
+    for filters in ({"etf_ids": ["NEW"]}, {"etf_ids": []}, {"start": date(2027, 1, 1)}):
+        narrow = duckdb_store.load_prices(config=config, columns=columns, **filters)
+        whole = duckdb_store.load_prices(config=config, **filters)
+        assert narrow.empty and list(narrow.columns) == columns and "status" not in narrow.attrs, filters
+        assert whole.empty and whole.dtypes.equals(full.dtypes), filters
+
+
+def test_a_single_instrument_read_skips_the_row_groups_of_other_instruments(monkeypatch, tmp_path):
+    import pyarrow.dataset as ds
+
+    ids = [f"S{number:04d}" for number in range(1500)]
+    _commit(monkeypatch, tmp_path, _bars(ids, pd.bdate_range("2026-01-02", "2026-01-30")), _T0)
+    part = tmp_path / "validated" / "prices_daily" / _manifest(tmp_path)["months"]["2026-01"]["file"]
+    groups = pq.ParquetFile(part).metadata.num_row_groups
+    assert groups > 1
+    full = _load(tmp_path)
+    real, filters = ds.dataset, []
+
+    class Spy:
+        def __init__(self, dataset):
+            self.dataset = dataset
+
+        def to_table(self, **kwargs):
+            filters.append(kwargs.get("filter"))
+            return self.dataset.to_table(**kwargs)
+
+    monkeypatch.setattr(ds, "dataset", lambda *args, **kwargs: Spy(real(*args, **kwargs)))
+    one = _load(tmp_path, etf_ids=[ids[700]])
+    monkeypatch.setattr(ds, "dataset", real)
+
+    pd.testing.assert_frame_equal(one, full[full["etf_id"].eq(ids[700])].reset_index(drop=True))
+    fragment = next(ds.dataset(part, format="parquet").get_fragments())
+    read = [group.id for piece in fragment.split_by_row_group(filters[0]) for group in piece.row_groups]
+    assert 0 < len(read) < groups
+
+
+def test_a_spill_left_after_the_manifest_is_removed_by_the_next_migration_call_or_commit(monkeypatch, tmp_path):
+    legacy = tmp_path / "validated" / "prices_daily.parquet"
+    legacy.parent.mkdir(parents=True)
+    _bars(_IDS[:2], _DAYS).to_parquet(legacy, index=False)
+    assert duckdb_store.migrate_price_store(legacy, legacy)
+    spill = tmp_path / "validated" / "prices_daily" / ".migration"
+
+    spill.mkdir()
+    (spill / "2026-01.parquet").write_bytes(b"a crash after the manifest write")
+    assert duckdb_store.migrate_price_store(legacy, legacy) is False
+    assert not spill.exists()
+    spill.mkdir()
+    (spill / "2026-01.parquet").write_bytes(b"a crash after the manifest write")
+    _commit(monkeypatch, tmp_path, _bars(_IDS[:2], [_NEW_DAY]), _T1, replace_ids=())
+    assert not spill.exists()

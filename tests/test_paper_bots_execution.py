@@ -489,6 +489,29 @@ def test_bars_after_the_run_cutoff_change_nothing(monkeypatch, tmp_path: Path) -
     assert [(key(i), i["fill_price"], i["quantity"]) for i in left] == [(key(i), i["fill_price"], i["quantity"]) for i in right]
 
 
+def test_a_nightly_run_reads_its_instruments_in_one_store_read_and_equals_the_eager_book(monkeypatch, tmp_path: Path) -> None:
+    real = execution.load_prices
+    results = {}
+    for name in ("lazy", "eager"):
+        root = tmp_path / name
+        stored = _ready(monkeypatch, root)._frame.drop(columns="_instrument")
+        stored["known_at"] = stored["date"].dt.tz_localize("UTC") + pd.Timedelta(hours=23)  # known at the session close
+        path = root / execution.PRICE_FILE_RELATIVE
+        path.parent.mkdir(parents=True)
+        stored.to_parquet(path, index=False)
+        book = execution.PriceBook.from_root(root, eager=name == "eager")
+        reads: list = []
+        monkeypatch.setattr(execution, "load_prices", lambda *args, **kwargs: reads.append(kwargs.get("etf_ids")) or real(*args, **kwargs))
+        run = _execute(root, book)
+        monkeypatch.setattr(execution, "load_prices", real)
+        assert run.status == "available", (run.reason, run.warnings)
+        results[name] = sorted((item["bot_family"], str(item["instrument_id"]), item["status"], str(item.get("session")),
+                                str(item.get("fill_price")), str(item.get("quantity"))) for item in _records(root))
+        if name == "lazy":
+            assert len(reads) == 1 and {"AAA", "BBB"} <= set(reads[0]), reads
+    assert results["lazy"] and results["lazy"] == results["eager"]
+
+
 def _record_month(
     monkeypatch, root: Path, history: list[dict], board: pd.DataFrame, now: datetime, config_path: Path | None = None
 ) -> paper_bots.PaperBotRunResult:

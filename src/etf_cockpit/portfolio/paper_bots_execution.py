@@ -19,14 +19,14 @@ import json
 import math
 from pathlib import Path
 import re
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
 import pandas as pd
 import yaml
 
 from etf_cockpit.core.config import load_config
 from etf_cockpit.core.paths import CONFIG_DIR, ROOT
-from etf_cockpit.data.duckdb_store import load_prices
+from etf_cockpit.data.duckdb_store import load_prices, price_store_exists
 from etf_cockpit.data.fx_data import build_fx_rate_snapshot, fx_cross_rate, load_fx_rates
 from etf_cockpit.data.import_pipeline import reconstructed_price_availability
 from etf_cockpit.data.local_storage import (
@@ -145,13 +145,13 @@ class PriceBook:
     ``observations`` are the session-opens rows (SDD C7). When they are given, a forward fill takes its open only from
     them; ``None`` keeps the daily-bar open (the replay track and explicit in-memory books).
 
-    ``instrument_rows`` (``from_root``): ``frame`` holds the benchmark only; any other instrument is read, checked and
-    turned into bar dicts the first time a bar, a last bar or its action bars are asked for.
+    ``instrument_rows`` (``from_root``): ``frame`` holds the benchmark only; the rows of a list of instruments are read
+    in one call by ``preload``, or for one instrument the first time a bar, a last bar or its action bars are asked for.
     """
 
     def __init__(
         self, frame: pd.DataFrame | None, *, known_at: datetime | None, benchmark_id: str = "VWCE", error: str | None = None,
-        observations: pd.DataFrame | None = None, instrument_rows: Callable[[str], pd.DataFrame] | None = None,
+        observations: pd.DataFrame | None = None, instrument_rows: Callable[[list[str]], pd.DataFrame] | None = None,
     ) -> None:
         self.known_at = known_at.astimezone(timezone.utc) if isinstance(known_at, datetime) and known_at.tzinfo else None
         self.benchmark_id = benchmark_id
@@ -172,7 +172,7 @@ class PriceBook:
         self._bars: dict[str, dict[date, dict[str, Any]]] = {}
         self._dates: dict[str, list[date]] = {}
         self._frame = pd.DataFrame()
-        self._rows_of: Callable[[str], pd.DataFrame] | None = None
+        self._rows_of: Callable[[list[str]], pd.DataFrame] | None = None
         self._per_bar_knowledge = isinstance(frame, pd.DataFrame) and "known_at" in frame.columns
         basis = frame["pit_basis"].dropna().unique() if isinstance(frame, pd.DataFrame) and "pit_basis" in frame.columns else ()
         self.pit_basis: str | None = str(basis[0]) if len(basis) == 1 else None
@@ -219,14 +219,23 @@ class PriceBook:
     def _load(self, instrument: str) -> None:
         """Index ``instrument`` on its first use; an instrument nobody asks for is never read."""
 
-        if self._rows_of is None or instrument in self._dates:
+        self.preload([instrument])
+
+    def preload(self, instruments: Iterable[str]) -> None:
+        """Index the ``instruments`` not indexed yet with one store read; a caller that knows its set calls it first.
+
+        Unusable rows (a duplicate session) set ``error`` as the whole-store book did; those instruments get no bar."""
+
+        wanted = sorted({str(item).upper() for item in instruments} - set(self._dates))
+        if self._rows_of is None or not wanted:
             return
-        rows = self._rows_of(instrument)
+        rows = self._rows_of(wanted)
         data, problem = (None, None) if rows.empty else self._prepared(rows)
+        for instrument in wanted:
+            self._bars[instrument], self._dates[instrument] = {}, []
         if problem is not None:
-            raise ValueError(f"{instrument}: {problem}")
-        self._bars[instrument], self._dates[instrument] = {}, []
-        if data is not None:
+            self.error = self.error or problem
+        elif data is not None:
             self._index(data)
 
     @classmethod
@@ -243,6 +252,8 @@ class PriceBook:
         path = Path(root) / PRICE_FILE_RELATIVE
         opens = Path(root) / SESSION_OPENS_RELATIVE
         try:
+            if not price_store_exists(path):  # never the sample store that load_prices can create on the default path
+                raise FileNotFoundError(path)
             frame = load_prices(path, etf_ids=None if eager else [benchmark_id.upper()])
             observations = (pd.read_parquet(opens) if opens.is_file() else pd.DataFrame()) if with_observations else None
         except (OSError, ValueError) as exc:
@@ -252,7 +263,7 @@ class PriceBook:
         stamp = reconstructed_price_availability if reconstructed else (lambda rows: rows)
         return cls(
             stamp(frame), known_at=None, benchmark_id=benchmark_id, observations=observations,
-            instrument_rows=None if eager else (lambda instrument: stamp(load_prices(path, etf_ids=[instrument]))),
+            instrument_rows=None if eager else (lambda instruments: stamp(load_prices(path, etf_ids=instruments))),
         )
 
     @property
@@ -604,6 +615,7 @@ def _run(
             if prepare is not None:
                 prepare(store, bots_config, config_hash, book, warnings)
             decisions = _load_decisions(store, track, cutoff, warnings)
+            book.preload(_priced_instruments(track, decisions))  # one store read instead of one per instrument
             frame, check = book.benchmark_check(cutoff)
             context = _Context(
                 track, root, cutoff, config, bots_config, config_hash, exec_hash, book, policy, policy_evidence, store, frame, check, warnings,
@@ -705,6 +717,20 @@ def _load_decisions(
     for items in grouped.values():
         items.sort(key=lambda item: (item["_decided_at"], item["decision_id"]))
     return grouped
+
+
+def _priced_instruments(track: Track, decisions: Mapping[str, list[dict[str, Any]]]) -> set[str]:
+    """The instruments a run prices: every decision target and every instrument of each bot ledger's fills (which
+    include the held positions); the benchmark is read with the book."""
+
+    ids: set[str] = set()
+    for bot_id, items in decisions.items():
+        ids.update(key for item in items for key in item["targets"] if key != "cash_weight")
+        ledger = PaperLedger(track.ledger_root, account_id=account_id_for(bot_id))
+        if ledger.path.is_file():
+            ids.update(str(event["payload"]["instrument_id"]) for event in ledger._read_events()
+                       if event["event_type"] == "fill_recorded")
+    return ids
 
 
 def account_id_for(bot_id: str) -> str:

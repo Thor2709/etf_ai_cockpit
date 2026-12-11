@@ -287,12 +287,13 @@ def _price_starts(index: pd.DataFrame, delta: pd.DataFrame, replace_ids: set[str
 
 
 def _stage_prices(path: Path, data: pd.DataFrame, *, fetched_at: str, missing_ids: Sequence[str], start_date: date,
-                  incremental: bool, replace_ids: set[str]) -> None:
-    """The blocked batch: the delta the refresh would commit, with the instruments it replaces, bound to the store."""
+                  incremental: bool, replace_ids: set[str], store_digest: str) -> None:
+    """The blocked batch: the delta the refresh would commit, with the instruments it replaces, bound to the store
+    digest of the index it was validated with."""
 
     frame = data.copy()
     frame.attrs["staging"] = {
-        "fetched_at": fetched_at, "missing_ids": list(missing_ids), "store_sha256": _price_store_digest(),
+        "fetched_at": fetched_at, "missing_ids": list(missing_ids), "store_sha256": store_digest,
         "start_date": start_date.isoformat(), "incremental": incremental, "replace_ids": sorted(replace_ids),
     }
     atomic_write_bytes(path, _parquet_bytes(frame), _parquet_validator(len(frame)))
@@ -796,13 +797,14 @@ class DataService:
         # Merge-with-stored and commit are one critical section: two concurrent partial refreshes
         # must not both start from the same stored snapshot and overwrite each other's rows.
         with _PRICE_REFRESH_LOCK:
-            if price_store_digest(store) != digest:  # another commit since the index was read
+            if (latest_digest := price_store_digest(store)) != digest:  # another commit since the index was read
+                digest = latest_digest  # read before the index: a later commit can only make the binding older
                 index = price_store_index(store, as_of=end_date)
             stored_ids = set(index["etf_id"])
             replace_ids: set[str] = set()
             if staged is not None:
                 # The batch extends only the store it was built on: check and merge it under the lock.
-                unchanged = staged.attrs["staging"]["store_sha256"] == _price_store_digest()
+                unchanged = staged.attrs["staging"]["store_sha256"] == (digest or "")
                 staged_result = _staged_price_result(staged, expected_ids, stored_ids) if unchanged else None
                 if staged_result is None:
                     staged = None
@@ -907,7 +909,7 @@ class DataService:
                 result = dataclasses.replace(result, data=data)
                 partial_missing = tuple(sorted(set(partial_missing) | set(new_stale)))
                 messages.append("New instrument with only stale bars, not committed: " + ", ".join(new_stale) + ".")
-                if result.data.empty:
+                if result.data.empty and incremental_window_start is None:  # incremental: an empty delta changes nothing
                     block_issues.append("ALL: No price rows remain to commit.")
             if stale_kept:
                 # A tolerated instrument commits exactly its stored rows: its fetched rows leave the delta.
@@ -919,6 +921,7 @@ class DataService:
                     _stage_prices(
                         staging_path, result.data, fetched_at=fetched_at, missing_ids=partial_missing,
                         start_date=start_date, incremental=incremental_window_start is not None, replace_ids=replace_ids,
+                        store_digest=digest or "",
                     )
                 except (OSError, ValueError) as exc:
                     messages.append(f"staging failed: {type(exc).__name__}: {exc}")

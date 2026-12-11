@@ -118,6 +118,8 @@ def test_build_as_of_reads_the_enabled_ids_and_the_required_columns_only(monkeyp
         return frame if kwargs.get("columns") is None else frame[list(kwargs["columns"])]
 
     monkeypatch.setattr(daily_paper, "load_prices", load)
+    monkeypatch.setattr(duckdb_store, "price_store_exists", lambda _path: True)
+    monkeypatch.setattr(duckdb_store, "stored_price_columns", lambda _path: list(stored.columns))
     monkeypatch.setattr(daily_paper, "load_candidate_price_snapshot", lambda: pd.DataFrame())
     config = SimpleNamespace(universe=SimpleNamespace(enabled_ids=["A", "B"]))
 

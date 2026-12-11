@@ -490,8 +490,8 @@ def promote_staging(options: FetchOptions, rows: list[dict], items: list[FetchIt
     """One serial merge and durable publication.
 
     Prices are one delta commit through ``commit_price_import``: the staged rows upsert by (instrument, session) and
-    every other stored row stays. FX, its raw evidence, previous snapshot and metadata share one transaction after it;
-    its optimistic precondition also detects writers outside this CLI's guard.
+    every other stored row stays. FX, its raw evidence, previous snapshot and metadata share one transaction before
+    it; its optimistic precondition also detects writers outside this CLI's guard.
     """
     start, end = options.window()
     root = options.root
@@ -571,13 +571,17 @@ def promote_staging(options: FetchOptions, rows: list[dict], items: list[FetchIt
                 if (path.read_bytes() if path.exists() else None) != original:
                     raise ValueError("canonical store changed before promotion")
 
+        # FX first, under its precondition: a changed FX file or universe stops the promotion before anything is public.
+        # If the price commit then fails, the FX rows stay written and the prices unchanged; the staged files stay, so
+        # a rerun with --resume --promote commits the prices (the FX rows upsert again to the same values).
+        atomic_write_group(extra, precondition=precondition)  # an empty group checks nothing: then check here
         if prices is not None:
-            precondition()
+            if not extra:
+                precondition()
             # A delta (replace_ids empty): the staged rows upsert by (instrument, session), every other stored row stays.
             commit_price_import(prices, clean_path=clean_path, compatibility_path=prices_path,
                                 raw_dir=_destination(root, "data/raw/prices"),
                                 snapshots_dir=_destination(root, "data/snapshots/prices"), replace_ids=())
-        atomic_write_group(extra, precondition=precondition)
 
 
 def fetch_full_universe(options: FetchOptions, *, provider_factory=ProviderChain) -> dict:
