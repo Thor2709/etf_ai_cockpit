@@ -374,7 +374,12 @@ def run_daily_paper(
                 details["rescore"] = _call("rescore", lambda: _rescore(session))
                 _call("publish", lambda: _publish(session))
             except _StageFailure as exc:
-                failure = failure or exc
+                if failure is None:
+                    failure = exc
+                else:  # the first failure names the run; a later one still reaches the log
+                    details[f"{exc.stage}_error"] = exc.reason
+                    if exc.traceback_text:
+                        details[f"{exc.stage}_traceback"] = exc.traceback_text
             if failure is not None:
                 if failure.traceback_text:
                     details["traceback"] = failure.traceback_text

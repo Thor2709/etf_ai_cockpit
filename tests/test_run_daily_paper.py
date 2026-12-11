@@ -499,3 +499,16 @@ def test_nightly_refresh_skips_reference_data_only_with_fundamentals(monkeypatch
     daily_paper._refresh(tmp_path, incremental=True, include_fundamentals=include_fundamentals)
 
     assert calls[0]["include_reference_data"] is include_fundamentals
+
+
+def test_a_refresh_failure_after_a_readiness_failure_is_reported_too(monkeypatch, tmp_path: Path) -> None:
+    # 2026-12-10: the readiness failure was reported and the refresh failure that left the prices stale was lost.
+    events: list[str] = []
+    _wire_pipeline(monkeypatch, events, passed=False)
+    monkeypatch.setattr(daily_paper, "_refresh", lambda _root: (_ for _ in ()).throw(RuntimeError("no data: VWCE")))
+
+    result = daily_paper.run_daily_paper(tmp_path, now=_NOW)
+
+    assert result.stage == "readiness"
+    assert result.details["refresh_error"] == "RuntimeError: no data: VWCE"
+    assert "RuntimeError: no data: VWCE" in result.details["refresh_traceback"]
