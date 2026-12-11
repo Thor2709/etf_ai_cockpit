@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import re
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import pandas as pd
 
@@ -142,6 +144,25 @@ class YFinanceProvider(DataProvider, PriceProvider):
 
         if self.session is None:
             self.session = _new_session()
+        _PACER.start_run()
+        # Yahoo's quote answers only symbols it knows: the others get no history call.
+        quotes, unknown = _fetch_quotes(self.session, list(dict.fromkeys(symbol_map.values())))
+        _seed_tz_cache(quotes)
+
+        def download(yahoo_symbol: str) -> pd.DataFrame:
+            frame = self._download_one(
+                symbol=yahoo_symbol,
+                etf_id=yahoo_symbol,
+                start_date=start_date,
+                end_date=end_date,
+                require_actions=True,
+                quote_currency=(quotes.get(yahoo_symbol) or {}).get("currency"),
+            )
+            if frame.empty and _PACER.exhausted:
+                # yf.download hides the refused request as an empty frame: a failure, never "no rows".
+                raise YahooRateLimited(f"Yahoo blocked this IP {_PACER.max_blocks} times in this run")
+            return frame
+
         retrieval_root = self.retrieval_root
         retriever = BatchRetriever[pd.DataFrame](
             provider=self.name,
@@ -150,9 +171,7 @@ class YFinanceProvider(DataProvider, PriceProvider):
             max_retries=0,
             adjusted=False,
             adapter_version="yfinance-download-v3-per-row-actions-evidenced",
-            # 2026-11-21: 1,000 symbols on one shared session with 4 workers ran at 932/min with no 429s;
-            # the cap keeps a margin under that.
-            limiter=provider_rate_limiter(self.name, max_calls_per_window=600, window_seconds=60.0),
+            # The session's pacer bounds every Yahoo HTTP call (_PACER); 4 workers reach its 8 calls/s.
             workers=4,
             encode=encode_frame,
             decode=decode_frame,
@@ -162,20 +181,17 @@ class YFinanceProvider(DataProvider, PriceProvider):
             retry_cooldown_seconds=self.retry_cooldown_seconds,
         )
         retrieval = retriever.retrieve(
-            list(dict.fromkeys(symbol_map.values())),
+            [symbol for symbol in dict.fromkeys(symbol_map.values()) if symbol not in unknown],
             start=start_date,
             end=end_date,
-            downloader=lambda yahoo_symbol: self._download_one(
-                symbol=yahoo_symbol,
-                etf_id=yahoo_symbol,
-                start_date=start_date,
-                end_date=end_date,
-                require_actions=True,
-            ),
+            downloader=download,
         )
         values: dict[str, pd.DataFrame] = {}
         errors: list[str] = []
         for etf_id, yahoo_symbol in symbol_map.items():
+            if yahoo_symbol in unknown:
+                errors.append(f"{etf_id}/{yahoo_symbol}: unknown to Yahoo quote")
+                continue
             item = retrieval.symbols[yahoo_symbol]
             if item.status == "unavailable":
                 errors.append(f"{etf_id}/{yahoo_symbol}: no rows returned")
@@ -364,7 +380,7 @@ class YFinanceProvider(DataProvider, PriceProvider):
         return {symbol: symbol for symbol in symbols if symbol}
 
     def _download_one(self, *, symbol: str, etf_id: str, start_date: date, end_date: date,
-                      require_actions: bool = False) -> pd.DataFrame:
+                      require_actions: bool = False, quote_currency: str | None = None) -> pd.DataFrame:
         yf = _import_yfinance()
         frame = yf.download(
             symbol,
@@ -416,7 +432,7 @@ class YFinanceProvider(DataProvider, PriceProvider):
             raise ValueError("Adjusted close is missing or non-positive.")
         if not require_actions:
             out = out.dropna(subset=["open", "high", "low", "close", "adjusted_close"])
-        major_currency = _major_currency_for_minor_quote(yf, symbol, session=self.session)
+        major_currency = _major_currency_for_minor_quote(yf, symbol, session=self.session, quote_currency=quote_currency)
         if major_currency is not None:
             for column in ("open", "high", "low", "close", "adjusted_close", "dividends", "capital_gains"):
                 out[column] = out[column] / 100.0
@@ -535,13 +551,126 @@ def _quote_summary(ticker: Any, symbol: str) -> dict[str, object]:
         return {}
 
 
+class YahooRateLimited(RuntimeError):
+    """Yahoo refused this IP too often in one run; the call was not sent."""
+
+
+class YahooPacer:
+    """Spaces every Yahoo HTTP call of the process at ``rate`` calls/s, for all threads.
+
+    Measured 2026-12-11: Yahoo allows about 9.2 calls/s per IP over all endpoints and answers HTTP 429
+    for 60-70 s when the budget is spent. A block stops every call for ``pause_seconds`` and lowers the
+    rate by 1 call/s (floor 1). After ``max_blocks`` blocks in a run no call is sent any more.
+    """
+
+    def __init__(self, rate: float = 8.0, *, pause_seconds: float = 70.0, max_blocks: int = 4,
+                 clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep) -> None:
+        self.start_rate, self.pause_seconds, self.max_blocks = rate, pause_seconds, max_blocks
+        self.clock, self.sleep = clock, sleep
+        self._lock = threading.Lock()
+        self._next = self._block_start = self._pause_until = float("-inf")
+        self.start_run()
+
+    def start_run(self) -> None:
+        """New rate and block count; a pause still running from an earlier run is kept."""
+        with self._lock:
+            self.rate, self.blocks = self.start_rate, 0
+
+    @property
+    def exhausted(self) -> bool:
+        return self.blocks >= self.max_blocks
+
+    def acquire(self) -> float:
+        """Wait for the next free slot; return the send time."""
+        while True:
+            with self._lock:
+                if self.exhausted:
+                    raise YahooRateLimited(f"Yahoo blocked this IP {self.blocks} times in this run")
+                now = self.clock()
+                wait = max(self._next, self._pause_until) - now
+                if wait <= 0:
+                    self._next = now + 1.0 / self.rate
+                    return now
+            self.sleep(wait)
+
+    def blocked(self, sent_at: float) -> None:
+        """Record an HTTP 429 for a call sent at ``sent_at``."""
+        with self._lock:
+            if sent_at <= self._block_start:
+                return  # sent before this block was seen: the same block
+            self._block_start = self.clock()
+            self._pause_until = self._block_start + self.pause_seconds
+            self.blocks += 1
+            self.rate = max(1.0, self.rate - 1.0)
+
+
+_PACER = YahooPacer()
+
+
+def _paced(session: Any, pacer: YahooPacer) -> Any:
+    """Send every request of ``session`` through ``pacer``; a 429 pauses all calls and the request is sent again."""
+    send = session.request
+
+    def request(*args: Any, **kwargs: Any) -> Any:
+        while True:
+            sent_at = pacer.acquire()
+            response = send(*args, **kwargs)
+            if getattr(response, "status_code", None) != 429:
+                return response
+            pacer.blocked(sent_at)
+
+    session.request = request  # Session.get/post call self.request
+    return session
+
+
 def _new_session() -> Any:
-    """One HTTP session for a whole refresh: ``yf.download`` otherwise opens a new connection per call."""
+    """One paced HTTP session for a whole refresh: ``yf.download`` otherwise opens a new connection per call."""
     try:
         from yfinance._http import new_session
     except Exception:  # yfinance without this helper keeps its own session per call
         return None
-    return new_session()
+    return _paced(new_session(), _PACER)
+
+
+_QUOTE_URL = "https://query1.finance.yahoo.com/v7/finance/quote"
+_QUOTE_BATCH = 500
+
+
+def _fetch_quotes(session: Any, symbols: list[str]) -> tuple[dict[str, dict], set[str]]:
+    """Yahoo v7 quotes in batches of 500: (quote per symbol, symbols unknown to Yahoo).
+
+    Only a successful batch can call a symbol unknown; a failed batch keeps all its symbols."""
+    quotes: dict[str, dict] = {}
+    unknown: set[str] = set()
+    for offset in range(0, len(symbols), _QUOTE_BATCH):
+        batch = symbols[offset:offset + _QUOTE_BATCH]
+        try:
+            data = _import_yfinance().data.YfData(session=session)
+            answer = data.get_raw_json(_QUOTE_URL, params={"symbols": ",".join(batch), "formatted": "false"}, timeout=30)
+            answer = answer["quoteResponse"]
+            if answer.get("error") or not isinstance(answer.get("result"), list):
+                raise ValueError("bad quote payload")
+            found = {str(quote["symbol"]).upper(): quote for quote in answer["result"]}
+        except Exception:
+            continue
+        for symbol in batch:
+            if symbol.upper() in found:
+                quotes[symbol] = found[symbol.upper()]
+            else:
+                unknown.add(symbol)
+    return quotes, unknown
+
+
+def _seed_tz_cache(quotes: dict[str, dict]) -> None:
+    """Store the quote's time zone where yfinance has none, so the history call needs no time-zone request."""
+    try:
+        cache = _import_yfinance().cache.get_tz_cache()
+        for quote in quotes.values():
+            symbol, tz = str(quote.get("symbol") or "").upper(), quote.get("exchangeTimezoneName")
+            if symbol and tz and cache.lookup(symbol) is None:
+                cache.store(symbol, tz)
+    except Exception:
+        return  # only a saving: yfinance looks the time zone up itself
 
 
 def _import_yfinance():
@@ -664,8 +793,13 @@ def _single_or_mixed(series: pd.Series | None) -> str | None:
 _MINOR_UNIT_SUFFIXES = (".L", ".IL", ".TA", ".JO")
 
 
-def _major_currency_for_minor_quote(yf: Any, symbol: str, *, session: Any = None) -> str | None:
-    if not str(symbol).upper().endswith(_MINOR_UNIT_SUFFIXES) or not hasattr(yf, "Ticker"):
+def _major_currency_for_minor_quote(yf: Any, symbol: str, *, session: Any = None,
+                                    quote_currency: str | None = None) -> str | None:
+    if not str(symbol).upper().endswith(_MINOR_UNIT_SUFFIXES):
+        return None
+    if quote_currency is not None:  # from the batch quote: no extra request
+        return MINOR_UNIT_MAJOR_CURRENCY.get(str(quote_currency))
+    if not hasattr(yf, "Ticker"):
         return None
     try:
         currency = yf.Ticker(symbol, **({"session": session} if session is not None else {})).fast_info["currency"]

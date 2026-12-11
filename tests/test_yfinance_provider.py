@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+import threading
 from datetime import date
 from types import SimpleNamespace
 
@@ -247,3 +248,198 @@ def test_yfinance_scales_pence_and_labels_the_result_as_pounds(monkeypatch) -> N
     assert result.ok
     assert result.data is not None
     assert result.data.iloc[0][["close", "dividends", "currency"]].tolist() == [50.0, 0.25, "GBP"]
+
+
+def _bar(close: float = 10.2) -> pd.DataFrame:
+    return pd.DataFrame(
+        {"Open": [close], "High": [close], "Low": [close], "Close": [close], "Adj Close": [close],
+         "Dividends": [0.0], "Stock Splits": [0.0]},
+        index=pd.to_datetime(["2026-06-26"]),
+    )
+
+
+class _TzCache:
+    def __init__(self, entries: dict[str, str]) -> None:
+        self.entries = dict(entries)
+
+    def lookup(self, symbol: str) -> str | None:
+        return self.entries.get(symbol)
+
+    def store(self, symbol: str, tz: str) -> None:
+        self.entries[symbol] = tz
+
+
+def _yahoo_with_quotes(download, quotes: list[dict] | None, *, tz_cache: _TzCache | None = None, **extra) -> SimpleNamespace:
+    """A yfinance stub whose v7 quote call answers ``quotes``; ``None`` makes every quote batch fail."""
+    asked: list[str] = []
+
+    class YfData:
+        def __init__(self, session=None) -> None:
+            pass
+
+        def get_raw_json(self, url, params=None, timeout=30):
+            asked.append(params["symbols"])
+            if quotes is None:
+                raise RuntimeError("HTTP 500")
+            return {"quoteResponse": {"result": quotes, "error": None}}
+
+    return SimpleNamespace(download=download, data=SimpleNamespace(YfData=YfData),
+                           cache=SimpleNamespace(get_tz_cache=lambda: tz_cache or _TzCache({})), asked=asked, **extra)
+
+
+def test_quoted_dead_symbol_gets_no_history_call_and_is_reported(monkeypatch) -> None:
+    calls: list[str] = []
+    yahoo = _yahoo_with_quotes(lambda symbol, **kwargs: calls.append(symbol) or _bar(), [{"symbol": "LIVE.DE"}])
+    monkeypatch.setitem(sys.modules, "yfinance", yahoo)
+    provider = YFinanceProvider(ProviderSection(symbols_map={"LIVE": "LIVE.DE", "DEAD": "DEAD.DE"}), retry_cooldown_seconds=0)
+
+    result = provider.fetch_prices([], date(2026, 6, 1), date(2026, 6, 30))
+
+    assert yahoo.asked == ["LIVE.DE,DEAD.DE"]
+    assert calls == ["LIVE.DE"]
+    assert "DEAD/DEAD.DE: unknown to Yahoo quote" in result.message
+    assert "Partial refresh rejected" in result.message
+    assert result.data["etf_id"].unique().tolist() == ["LIVE"]
+
+
+def test_failed_quote_batch_downloads_all_its_symbols(monkeypatch) -> None:
+    calls: list[str] = []
+    yahoo = _yahoo_with_quotes(lambda symbol, **kwargs: calls.append(symbol) or _bar(), None)
+    monkeypatch.setitem(sys.modules, "yfinance", yahoo)
+    provider = YFinanceProvider(ProviderSection(symbols_map={"A": "A.DE", "B": "B.DE"}))
+
+    result = provider.fetch_prices([], date(2026, 6, 1), date(2026, 6, 30))
+
+    assert yahoo.asked == ["A.DE,B.DE"]
+    assert sorted(calls) == ["A.DE", "B.DE"]
+    assert result.ok
+
+
+def test_quote_seeds_a_missing_time_zone_and_keeps_an_existing_one(monkeypatch) -> None:
+    cache = _TzCache({"OLD.DE": "Europe/Berlin"})
+    quotes = [{"symbol": "NEW.PA", "exchangeTimezoneName": "Europe/Paris"},
+              {"symbol": "OLD.DE", "exchangeTimezoneName": "America/New_York"}]
+    monkeypatch.setitem(sys.modules, "yfinance", _yahoo_with_quotes(lambda symbol, **kwargs: _bar(), quotes, tz_cache=cache))
+    provider = YFinanceProvider(ProviderSection(symbols_map={"NEW": "NEW.PA", "OLD": "OLD.DE"}))
+
+    assert provider.fetch_prices([], date(2026, 6, 1), date(2026, 6, 30)).ok
+    assert cache.entries == {"OLD.DE": "Europe/Berlin", "NEW.PA": "Europe/Paris"}
+
+
+def test_quote_currency_scales_pence_without_a_fast_info_call(monkeypatch) -> None:
+    pence = pd.DataFrame(
+        {"Open": [4900.0], "High": [5100.0], "Low": [4800.0], "Close": [5000.0],
+         "Adj Close": [5000.0], "Dividends": [25.0], "Stock Splits": [0.0]},
+        index=pd.to_datetime(["2026-06-25"]),
+    )
+    tickers: list[str] = []
+    yahoo = _yahoo_with_quotes(lambda symbol, **kwargs: pence, [{"symbol": "UK.L", "currency": "GBp"}],
+                               Ticker=lambda symbol, **kwargs: tickers.append(symbol))
+    monkeypatch.setitem(sys.modules, "yfinance", yahoo)
+    provider = YFinanceProvider(ProviderSection(symbols_map={"UK": "UK.L"}), instrument_metadata={"UK": {"currency": "GBp"}})
+
+    result = provider.fetch_prices(["UK"], date(2026, 6, 1), date(2026, 6, 30))
+
+    assert result.ok, result.message
+    assert result.data.iloc[0][["close", "dividends", "currency"]].tolist() == [50.0, 0.25, "GBP"]
+    assert tickers == []
+
+
+class _FakeClock:
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.sleeps: list[float] = []
+        self._lock = threading.Lock()
+
+    def __call__(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        with self._lock:
+            self.sleeps.append(seconds)
+            self.now += seconds
+
+
+class _FakeHttp:
+    """Answers HTTP 429 for each URL in ``blocked`` (as often as listed), else 200; records clock time per send."""
+
+    def __init__(self, clock: _FakeClock, blocked: list[str]) -> None:
+        self.clock, self.blocked, self.sent = clock, list(blocked), []
+
+    def request(self, method: str, url: str, **kwargs):
+        self.sent.append((url, self.clock()))
+        if url in self.blocked:
+            self.blocked.remove(url)
+            return SimpleNamespace(status_code=429)
+        return SimpleNamespace(status_code=200)
+
+    def get(self, url: str, **kwargs):
+        return self.request("GET", url, **kwargs)
+
+
+def test_pacer_spaces_calls_at_its_rate_across_threads() -> None:
+    from etf_cockpit.data import yfinance_provider as yp
+
+    clock = _FakeClock()
+    http = yp._paced(_FakeHttp(clock, []), yp.YahooPacer(8.0, clock=clock, sleep=clock.sleep))
+    threads = [threading.Thread(target=lambda: [http.get(f"u{i}") for i in range(5)]) for _ in range(3)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    times = sorted(sent for _, sent in http.sent)
+    assert len(times) == 15
+    assert min(b - a for a, b in zip(times, times[1:])) >= 1 / 8 - 1e-9
+
+
+def test_one_429_pauses_every_thread_lowers_the_rate_and_resends_the_call() -> None:
+    from etf_cockpit.data import yfinance_provider as yp
+
+    clock = _FakeClock()
+    pacer = yp.YahooPacer(8.0, clock=clock, sleep=clock.sleep)
+    fake = _FakeHttp(clock, ["A"])
+    http = yp._paced(fake, pacer)
+    in_flight = pacer.acquire()  # a call of another thread, sent before the block, that also gets a 429
+
+    assert http.get("A").status_code == 200
+    pacer.blocked(in_flight)  # the same block: no second pause, no second rate step
+    other_thread: list[float] = []
+    worker = threading.Thread(target=lambda: other_thread.append(pacer.acquire()))
+    worker.start()
+    worker.join()
+
+    assert [url for url, _ in fake.sent] == ["A", "A"]
+    assert fake.sent[1][1] >= fake.sent[0][1] + 70.0
+    assert other_thread[0] >= fake.sent[0][1] + 70.0
+    assert pacer.rate == 7.0 and pacer.blocks == 1
+
+
+def test_four_blocks_fail_the_remaining_symbols_instead_of_empty(monkeypatch) -> None:
+    from etf_cockpit.data import yfinance_provider as yp
+
+    clock = _FakeClock()
+    pacer = yp.YahooPacer(8.0, clock=clock, sleep=clock.sleep)
+    fake = _FakeHttp(clock, ["history"] * 99)
+    monkeypatch.setattr(yp, "_PACER", pacer)
+
+    def download(symbol: str, session, **kwargs):
+        try:  # yfinance hides every request error behind an empty frame
+            session.get("history")
+        except Exception:
+            return pd.DataFrame()
+        return _bar()
+
+    monkeypatch.setitem(sys.modules, "yfinance", SimpleNamespace(download=download))
+    provider = YFinanceProvider(ProviderSection(symbols_map={"A": "A.DE", "B": "B.DE", "C": "C.DE"}),
+                                session=yp._paced(fake, pacer), retry_cooldown_seconds=0)
+
+    result = provider.fetch_prices([], date(2026, 6, 1), date(2026, 6, 30))
+
+    assert result.status == "error" and result.data is None
+    for etf_id in ("A", "B", "C"):
+        assert f"{etf_id}/{etf_id}.DE: YahooRateLimited" in result.message
+    assert "no rows returned" not in result.message
+    # 4 workers share the pacer: calls in flight when a block starts count as that block, not as new ones.
+    assert pacer.blocks == 4 and pacer.rate == 4.0
+    assert 4 <= len(fake.sent) <= 4 * 4  # at most one call per worker per block, none after the 4th
