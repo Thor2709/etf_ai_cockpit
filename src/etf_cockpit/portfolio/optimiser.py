@@ -17,7 +17,8 @@ import numpy as np
 import pandas as pd
 
 from etf_cockpit.portfolio.optimiser_skfolio import SKFOLIO_METHODS, SkfolioUnavailable, solve_skfolio
-from etf_cockpit.portfolio.robust_risk import _covariance_estimators, _out_of_sample_selection, _psd_repair, _return_matrix, ledoit_wolf_covariance
+from etf_cockpit.portfolio.robust_risk import _covariance_estimators, _out_of_sample_selection, _psd_repair, _return_matrix, expected_shortfall, ledoit_wolf_covariance
+from etf_cockpit.validation.inference import circular_block_index
 
 OPTIMISER_MODEL_VERSION = "portfolio-optimiser.v3"
 METHODS = (
@@ -127,6 +128,12 @@ class PortfolioOptimiser:
         current_weights: Mapping[str, float] | pd.Series | None = None,
         expected_returns: Mapping[str, float] | pd.Series | None = None,
     ) -> OptimiserSolution:
+        """Solve one method.  Turnover is the full L1 distance to ``current_weights``.
+
+        Every holding must be in the universe and a turnover limit needs the holdings: both fail closed
+        (``unavailable``).  Without a limit, ``None`` holdings solve and the reported turnover is ``None``.
+        """
+
         requested = str(method).strip().lower()
         alias_warnings: tuple[str, ...] = ()
         if requested in METHOD_ALIASES:
@@ -151,12 +158,18 @@ class PortfolioOptimiser:
             )
         try:
             self._validate_inputs()
+            # L07: unknown holdings are not zero holdings, and a holding outside the universe is not dropped.
+            if current_weights is None and constraints.turnover_limit is not None:
+                raise _MethodUnavailable("current_weights_required_for_turnover_limit", "a turnover limit needs the current holdings")
+            outside = sorted(str(key) for key, value in dict({} if current_weights is None else current_weights).items() if str(key) not in self.ids and abs(float(value)) > 1e-12)
+            if outside:
+                raise _MethodUnavailable("current_weights_outside_universe", f"holdings outside the optimiser universe: {', '.join(outside)}", {"detail": outside})
             if requested in SKFOLIO_METHODS:
                 solution = self._solve_skfolio(requested, constraints, current_weights)
                 return replace(solution, warnings=(*ignored, *solution.warnings))
             if requested not in METHODS:
                 raise ValueError(f"unsupported optimiser method: {requested}")
-            current = _normalise_series(current_weights, self.ids, default=0.0)
+            current = None if current_weights is None else _normalise_series(current_weights, self.ids, default=0.0)
             current_for_fallback = current
             if requested == "robust_mean_risk" and expected_returns is not None:
                 try:
@@ -359,8 +372,8 @@ class PortfolioOptimiser:
         samples: list[np.ndarray] = []
         base_vector = base.weights.reindex(self.ids).to_numpy(float)
         for _ in range(count):
-            starts = generator.integers(0, observations - block + 1, size=blocks)
-            index = np.concatenate([np.arange(start, start + block) for start in starts])[:observations]
+            starts = generator.integers(0, observations, size=blocks)
+            index = circular_block_index(starts, observations, block)
             resampled = PortfolioOptimiser(self.returns.iloc[index].reset_index(drop=True), seed=self.seed, covariance_shrinkage=self.covariance_shrinkage)
             solution = resampled.solve(method, constraints=constraints, current_weights=current_weights)
             if solution.status != "success" or not solution.feasible:
@@ -368,7 +381,7 @@ class PortfolioOptimiser:
             vector = solution.weights.reindex(self.ids).to_numpy(float)
             samples.append(vector)
             shifts.append(0.5 * float(np.abs(vector - base_vector).sum()))
-        if len(shifts) < max(2, count // 2):
+        if len(shifts) < max(2, math.ceil(count / 2)):
             return {"status": "unavailable", "reason_code": "insufficient_successful_resamples", "method": base.method, "successful_resamples": len(shifts), "rejected_resamples": count - len(shifts), "repetitions": count}
         return {
             "status": "available",
@@ -396,6 +409,8 @@ class PortfolioOptimiser:
         return {
             "method": str(method),
             "shock": float(shock),
+            "shocked_asset": self.ids[0] if self.ids else None,
+            "basis": "first_asset_only",
             "base_status": base.status,
             "shocked_status": shocked.status,
             "max_abs_weight_change": float(movement.abs().max()) if not movement.empty else 0.0,
@@ -575,6 +590,8 @@ def _validate_constraints(constraints: OptimiserConstraints) -> None:
 
 
 def _normalise_series(values: Mapping[str, float] | pd.Series | None, ids: list[str], default: float | None) -> pd.Series:
+    """Values on the universe ids; a missing id is 0.  ``solve`` rejects holdings outside the universe before this."""
+
     if values is None:
         if default is None:
             return pd.Series(dtype=float)
@@ -722,18 +739,30 @@ def _maximum_ratio(score: np.ndarray, covariance: pd.DataFrame, constraints: Opt
     return pd.Series(_certified_minimum(value, gradient, rows, best.x, len(ids)), index=ids)
 
 
-def _equal_risk_contribution(covariance: pd.DataFrame, constraints: OptimiserConstraints, ids: list[str]) -> pd.Series:
-    weights = np.ones(len(ids), dtype=float) / len(ids)
-    matrix = covariance.reindex(index=ids, columns=ids).to_numpy(float)
-    for _ in range(500):
-        marginal = matrix @ weights
-        risk = weights * marginal
-        target = max(float(risk.sum()), 1e-12) / len(ids)
-        updated = weights * np.sqrt(target / np.maximum(risk, 1e-12))
-        updated = updated / max(float(updated.sum()), 1e-12)
-        if float(np.max(np.abs(updated - weights))) < 1e-10:
+def _equal_risk_weights(matrix: np.ndarray) -> np.ndarray:
+    """Equal risk contributions: w = y / sum(y), y = argmin 0.5 y'Cy - (1/n) sum(log y) (strictly convex, y > 0)."""
+
+    n = len(matrix)
+    y = 1.0 / np.sqrt(np.diag(matrix))
+    for _ in range(100):
+        gradient = matrix @ y - 1.0 / (n * y)
+        if float(np.max(np.abs(gradient) * y)) < 1e-13:
             break
-        weights = 0.5 * weights + 0.5 * updated
+        step = np.linalg.solve(matrix + np.diag(1.0 / (n * y * y)), gradient)
+        scale = 1.0
+        while np.any(y - scale * step <= 0.0):
+            scale *= 0.5
+        y = y - scale * step
+    weights = y / y.sum()
+    shares = weights * (matrix @ weights)
+    if not np.isfinite(weights).all() or float(np.max(np.abs(shares / shares.sum() - 1.0 / n))) > 1e-8:
+        raise np.linalg.LinAlgError("equal risk contribution did not converge")
+    return weights
+
+
+def _equal_risk_contribution(covariance: pd.DataFrame, constraints: OptimiserConstraints, ids: list[str]) -> pd.Series:
+    matrix = covariance.reindex(index=ids, columns=ids).to_numpy(float)
+    weights = _equal_risk_weights(matrix)
     return _project_weights(pd.Series(weights * (1.0 - constraints.cash_weight), index=ids), constraints, ids, None)
 
 
@@ -786,11 +815,6 @@ def _cvar_tail_size(observations: int, alpha: float = CVAR_ALPHA) -> int:
     return int(math.ceil(float(alpha) * int(observations) - 1e-12))
 
 
-def _tail_mean(portfolio: np.ndarray, alpha: float = CVAR_ALPHA) -> float:
-    size = max(_cvar_tail_size(len(portfolio), alpha), 1)
-    return float(np.sort(portfolio)[:size].mean())
-
-
 def _cvar(returns: pd.DataFrame, constraints: OptimiserConstraints, ids: list[str], current: pd.Series | None = None) -> pd.Series:
     held = _held(current, ids)
     _require_feasible(constraints, ids, held)
@@ -812,12 +836,12 @@ def _cvar(returns: pd.DataFrame, constraints: OptimiserConstraints, ids: list[st
     from scipy import sparse
     from scipy.optimize import linprog  # lazy; scipy ships with scikit-learn, a base dependency
 
-    # min z + sum(u) / tail_size subject to u_t >= -r_t.w - z, u >= 0: the mean of the tail_size worst losses.
+    # min z + sum(u) / (alpha T) subject to u_t >= -r_t.w - z, u >= 0: the exact expected shortfall at alpha (Rockafellar-Uryasev).
     # With a turnover limit the columns t (cost 0) and the rows t_i >= |w_i - held_i|, sum(t) <= limit join the problem.
     observations, count = matrix.shape
     turnover = constraints.turnover_limit is not None and held is not None
     extra = count if turnover else 0
-    cost = np.concatenate([np.zeros(count), [1.0], np.full(observations, 1.0 / tail_size), np.zeros(extra)])
+    cost = np.concatenate([np.zeros(count), [1.0], np.full(observations, 1.0 / (CVAR_ALPHA * observations)), np.zeros(extra)])
     tail_rows = sparse.hstack([sparse.csr_matrix(-matrix), sparse.csr_matrix(-np.ones((observations, 1))), -sparse.identity(observations), sparse.csr_matrix((observations, extra))])
     masks = _group_masks(constraints, ids)
     group_rows = [sparse.hstack([sparse.csr_matrix(members.astype(float)), sparse.csr_matrix((1, 1 + observations + extra))]) for members, _ in masks]
@@ -1013,7 +1037,7 @@ def _objective(
         portfolio = returns.reindex(columns=covariance.index).to_numpy(float) @ vector
         if _cvar_tail_size(len(portfolio)) < MIN_CVAR_TAIL_OBSERVATIONS:
             return None, "cvar_daily_loss_5pct"
-        return float(-_tail_mean(portfolio)), "cvar_daily_loss_5pct"
+        return float(-expected_shortfall(portfolio, CVAR_ALPHA)), "cvar_daily_loss_5pct"
     if method == "maximum_diversification":
         volatility = np.sqrt(np.maximum(np.diag(matrix), 0.0))
         denominator = math.sqrt(variance)

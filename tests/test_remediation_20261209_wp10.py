@@ -1,4 +1,4 @@
-"""Remediation burst 2026-12-09, lane WP10: optimiser tasks T-D17, T-E07, T-F01a, T-F01b."""
+"""Remediation burst 2026-12-09, lane WP10: optimiser tasks T-D17, T-E07, T-F01a, T-F01b, T-F02, T-F03b, T-E12, T-L07a, T-L07b."""
 
 from __future__ import annotations
 
@@ -285,3 +285,163 @@ def test_F02_3_unavailable_and_constrained_cases() -> None:
     assert capped.objective == pytest.approx(0.244613, abs=1e-5)
     moved = _robust([0.10, 0.05], matrix, constraints=OptimiserConstraints(turnover_limit=0.2), current_weights=pd.Series([0.5, 0.5], index=["A0", "A1"]))
     assert moved.weights.to_numpy() == pytest.approx([0.6, 0.4], abs=1e-5)
+
+
+# ----- T-F03b: CVaR on the exact tail mass ------------------------------------------------------------------
+
+def _tail_returns(rows: int) -> pd.DataFrame:
+    x = np.zeros(rows)
+    x[:5] = -0.1
+    return pd.DataFrame({"X": x, "Y": x - 0.001}, index=pd.bdate_range("2024-01-01", periods=rows))
+
+
+def test_F03_4_cvar_objective_is_the_exact_tail_mass_value() -> None:
+    solution = _plain(_tail_returns(101)).solve("cvar")
+    assert optimiser_module.OPTIMISER_MODEL_VERSION == "portfolio-optimiser.v3"
+    assert solution.status == "success"
+    assert solution.weights.to_numpy() == pytest.approx([1.0, 0.0], abs=1e-6)
+    assert solution.objective == pytest.approx(0.0990099, abs=1e-7)
+    assert solution.diagnostics["objective_name"] == "cvar_daily_loss_5pct"
+
+
+def test_F03_5_cvar_guard_of_five_tail_observations_is_unchanged() -> None:
+    rng = np.random.default_rng(3)
+
+    def frame(rows: int) -> pd.DataFrame:
+        return pd.DataFrame(rng.normal(0.0, 0.01, size=(rows, 2)), columns=["X", "Y"], index=pd.bdate_range("2024-01-01", periods=rows))
+
+    short = _plain(frame(80)).solve("cvar")
+    assert short.status == "unavailable" and short.diagnostics["reason_code"] == "insufficient_tail_sample"
+    assert _plain(frame(81)).solve("cvar").status == "success"
+
+
+# ----- T-E12: stability needs at least half of the resamples (rounded up); circular block draw ---------------
+
+def _stability_with_successes(monkeypatch: pytest.MonkeyPatch, successes: int, repetitions: int) -> dict[str, object]:
+    monkeypatch.undo()  # the helper runs several times in one test: wrap the real solve each time
+    real = PortfolioOptimiser.solve
+    calls = {"count": 0}
+
+    def solve(self, method, **kwargs):
+        solution = real(self, method, **kwargs)
+        calls["count"] += 1
+        # call 1 is the base solution; the resamples are calls 2 ...
+        if calls["count"] >= 2 and calls["count"] - 1 > successes:
+            return optimiser_module.replace(solution, status="unavailable")
+        return solution
+
+    monkeypatch.setattr(PortfolioOptimiser, "solve", solve)
+    return _plain(_square_wave_returns([1.0, 2.0, 3.0])).weight_stability("equal_weight", repetitions=repetitions)
+
+
+def test_E12_1_stability_needs_at_least_half_of_the_resamples_rounded_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    four = _stability_with_successes(monkeypatch, 4, 9)
+    assert four["status"] == "unavailable" and four["reason_code"] == "insufficient_successful_resamples"
+    assert _stability_with_successes(monkeypatch, 5, 9)["status"] == "available"
+    two = _stability_with_successes(monkeypatch, 2, 5)
+    assert two["status"] == "unavailable" and two["reason_code"] == "insufficient_successful_resamples"
+    assert _stability_with_successes(monkeypatch, 3, 5)["status"] == "available"
+
+
+def test_E12_2_stability_draws_circular_blocks(monkeypatch: pytest.MonkeyPatch) -> None:
+    from etf_cockpit.validation.inference import circular_block_index
+
+    seen: list[tuple[np.ndarray, int, int]] = []
+
+    def spy(starts, n, block):
+        seen.append((np.asarray(starts).copy(), n, block))
+        return circular_block_index(starts, n, block)
+
+    monkeypatch.setattr(optimiser_module, "circular_block_index", spy, raising=False)
+    returns = _square_wave_returns([1.0, 2.0, 3.0])
+    result = _plain(returns).weight_stability("equal_weight", repetitions=9, block_size=10)
+    assert result["status"] == "available"
+    assert len(seen) == 9
+    observations = len(returns)
+    assert all(n == observations and block == 10 for _, n, block in seen)
+    starts = np.concatenate([item[0] for item in seen])
+    assert starts.min() >= 0 and starts.max() < observations
+    assert starts.max() > observations - 10
+
+
+# ----- T-L07a: holdings contract ---------------------------------------------------------------------------
+
+def test_L07_1_missing_holdings_with_a_turnover_limit_fail_closed() -> None:
+    optimiser = _plain(_square_wave_returns([1.0, 2.0, 3.0]))
+    limited = optimiser.solve("minimum_variance", constraints=OptimiserConstraints(turnover_limit=0.2), current_weights=None)
+    assert limited.status == "unavailable"
+    assert limited.diagnostics["reason_code"] == "current_weights_required_for_turnover_limit"
+    free = optimiser.solve("minimum_variance", current_weights=None)
+    assert free.status == "success"
+    assert free.weights.to_numpy() == pytest.approx([36 / 49, 9 / 49, 4 / 49], abs=1e-5)
+    assert free.diagnostics["turnover"] is None
+
+
+def test_L07_2_holdings_outside_the_universe_fail_closed() -> None:
+    returns = _square_wave_returns([1.0, 2.0]).set_axis(["A", "C"], axis=1)
+    optimiser = _plain(returns)
+    for constraints in (OptimiserConstraints(turnover_limit=0.5), OptimiserConstraints()):
+        solution = optimiser.solve("minimum_variance", constraints=constraints, current_weights={"A": 0.5, "B": 0.5})
+        assert solution.status == "unavailable"
+        assert solution.diagnostics["reason_code"] == "current_weights_outside_universe"
+        assert solution.diagnostics["detail"] == ["B"]
+    skfolio = optimiser.solve("sk_hrp", current_weights={"A": 0.5, "B": 0.5})
+    assert skfolio.status == "unavailable" and skfolio.diagnostics["reason_code"] == "current_weights_outside_universe"
+    assert optimiser.solve("minimum_variance", current_weights={"A": 0.5, "C": 0.5, "B": 0.0}).status == "success"
+
+
+def test_L07_3_holdings_inside_the_universe_report_the_full_turnover() -> None:
+    returns = _square_wave_returns([1.0, 2.0, 3.0])
+    ids = list(returns.columns)
+    solution = _plain(returns).solve("minimum_variance", constraints=OptimiserConstraints(turnover_limit=0.9), current_weights=_held([0.2, 0.3, 0.5], ids))
+    assert solution.status == "success" and solution.feasible
+    expected = float(np.abs(solution.weights.to_numpy() - np.array([0.2, 0.3, 0.5])).sum())
+    assert solution.diagnostics["turnover"] == pytest.approx(expected, abs=1e-9)
+
+
+# ----- T-L07b: equal risk contribution --------------------------------------------------------------------
+
+def _erc(vols: list[float], correlations: dict[tuple[int, int], float]) -> PortfolioOptimiser:
+    count = len(vols)
+    optimiser = _plain(_square_wave_returns([1.0] * count))
+    corr = np.eye(count)
+    for (row, column), value in correlations.items():
+        corr[row, column] = corr[column, row] = value
+    matrix = corr * np.outer(vols, vols)
+    optimiser.covariance = pd.DataFrame(matrix, index=optimiser.ids, columns=optimiser.ids)
+    return optimiser
+
+
+def test_L07_4_equal_risk_contribution_is_exact_where_the_iteration_did_not_converge() -> None:
+    optimiser = _erc([0.2, 0.2, 0.1], {(0, 1): -0.9, (0, 2): -0.9, (1, 2): 0.7})
+    solution = optimiser.solve("equal_risk_contribution")
+    assert solution.weights.to_numpy() == pytest.approx([0.378793, 0.207069, 0.414138], abs=1e-6)
+    weights = solution.weights.to_numpy()
+    shares = weights * (optimiser.covariance.to_numpy() @ weights)
+    assert shares / shares.sum() == pytest.approx([1 / 3] * 3, abs=1e-8)
+
+
+def test_L07_5_equal_risk_contribution_keeps_a_converged_case() -> None:
+    solution = _erc([0.2, 0.2, 0.1], {(0, 1): 0.5, (0, 2): -0.6, (1, 2): -0.6}).solve("equal_risk_contribution")
+    assert solution.status == "success"
+    assert solution.weights.to_numpy() == pytest.approx([0.1952398935, 0.1952398935, 0.6095202129], abs=1e-8)
+
+
+def test_L07_6_equal_risk_contribution_without_convergence_is_a_visible_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    optimiser = _erc([0.2, 0.2, 0.1], {(0, 1): 0.5, (0, 2): -0.6, (1, 2): -0.6})
+    monkeypatch.setattr(np.linalg, "solve", lambda a, b: np.zeros_like(b))
+    solution = optimiser.solve("equal_risk_contribution")
+    assert solution.status == "fallback"
+    assert any("equal risk contribution did not converge" in warning for warning in solution.warnings)
+
+
+def test_L07_7_sensitivity_names_the_shocked_asset() -> None:
+    returns = _square_wave_returns([1.0, 2.0, 3.0])
+    optimiser = _plain(returns)
+    result = optimiser.sensitivity("minimum_variance", shock=0.1)
+    assert result["shocked_asset"] == optimiser.ids[0]
+    assert result["basis"] == "first_asset_only"
+    shocked = returns.copy()
+    shocked.iloc[:, 0] = shocked.iloc[:, 0] * 1.1
+    movement = _plain(shocked).solve("minimum_variance").weights - optimiser.solve("minimum_variance").weights
+    assert result["max_abs_weight_change"] == pytest.approx(float(movement.abs().max()), abs=1e-9)

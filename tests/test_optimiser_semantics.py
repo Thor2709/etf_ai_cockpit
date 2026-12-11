@@ -265,7 +265,9 @@ def test_skfolio_hrp_unsupported_constraints_fail_before_the_package_is_imported
 ) -> None:
     # A blocked package proves the reason is decided before any import of skfolio.
     monkeypatch.setitem(sys.modules, "skfolio", None)
-    solution = PortfolioOptimiser(_returns(rows=120, assets=3)).solve("sk_hrp", constraints=constraints)
+    # T-L07a (AUD-033.b): a turnover limit needs the holdings, so the call passes them; the unsupported-constraint reason still comes first.
+    holdings = {"E0": 1 / 3, "E1": 1 / 3, "E2": 1 / 3}
+    solution = PortfolioOptimiser(_returns(rows=120, assets=3)).solve("sk_hrp", constraints=constraints, current_weights=holdings)
     assert solution.status == "unavailable" and solution.weights.empty and not solution.feasible
     assert solution.diagnostics["reason_code"] == f"constraint_unsupported:{name}"
     assert solution.execution_allowed is False
