@@ -113,9 +113,9 @@ class FeatureService:
             names = duckdb_store.stored_price_columns(store) if duckdb_store.price_store_exists(store) else _FEATURE_PRICE_COLUMNS
             source = load_prices(config=self.config, columns=[name for name in _FEATURE_PRICE_COLUMNS if name in names])
         # T-J11b (X-18): only the columns that the features, the EUR basis, the FX gate and the cache binding read.
-        frame = source[[name for name in _FEATURE_PRICE_COLUMNS if name in source.columns]].copy()
+        frame = source[[name for name in _FEATURE_PRICE_COLUMNS if name in source.columns]]  # the selection is a copy
         if "volume" not in frame.columns:
-            frame["volume"] = float("nan")
+            frame = frame.assign(volume=float("nan"))
         context = reference_context if reference_context is not None else self.reference_context
         effective_as_of = as_of_date
         if effective_as_of is None:

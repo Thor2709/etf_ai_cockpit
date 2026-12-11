@@ -228,6 +228,9 @@ def _score_engine_hash() -> str:
     return digest.hexdigest()
 
 
+_PRICE_READ_BATCH_IDS = 100  # ids per read of the score run's full price columns
+
+
 def backfill_score_history(
     root: Path,
     start: date,
@@ -401,7 +404,12 @@ def backfill_score_history(
     if names is not None and keep:
         first = frame.loc[frame["etf_id"].astype(str).isin(keep).to_numpy(), ["etf_id", "date"]]
         del frame
-        frame = load_prices(config=config, etf_ids=sorted(keep))
+        # In batches of sorted ids: a batch reads only the row groups (10,000 rows in id order) of its ids. Each batch is in
+        # (instrument, date) order and the batches follow each other in id order, so the joined rows are the one read's rows.
+        ids = sorted(set(first["etf_id"].astype(str)))
+        parts = [load_prices(config=config, etf_ids=ids[n:n + _PRICE_READ_BATCH_IDS]) for n in range(0, len(ids), _PRICE_READ_BATCH_IDS)]
+        frame = parts[0] if len(parts) == 1 else pd.concat(parts, ignore_index=True) if parts else load_prices(config=config, etf_ids=sorted(keep))
+        del parts
         frame["date"] = _as_dates(frame["date"])
         if (duckdb_store.price_store_digest(store) != digest or len(frame) != len(first)
                 or not (frame["etf_id"].to_numpy() == first["etf_id"].to_numpy()).all()

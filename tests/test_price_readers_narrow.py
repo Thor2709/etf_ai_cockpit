@@ -106,9 +106,10 @@ def _eur_stocks(config) -> list[str]:
             and item.instrument_type == "stock"]
 
 
+@pytest.mark.parametrize("batch", [100, 2])  # 2: the rows of several id batches joined
 @pytest.mark.parametrize("forward", [False, True])
 def test_backfill_reads_every_column_only_for_the_ids_a_session_can_keep_and_scores_as_the_whole_read(
-    monkeypatch, tmp_path, forward
+    monkeypatch, tmp_path, forward, batch
 ) -> None:
     from datetime import datetime, timezone
 
@@ -129,11 +130,13 @@ def test_backfill_reads_every_column_only_for_the_ids_a_session_can_keep_and_sco
         tmp_path / "whole", start, end, prices=duckdb_store.load_prices(config=hist, etf_ids=hist.universe.enabled_ids), **run)
     seen: list[dict] = []
     _spy(monkeypatch, score_backfill, seen)
+    monkeypatch.setattr(score_backfill, "_PRICE_READ_BATCH_IDS", batch)
     narrow = score_backfill.backfill_score_history(tmp_path / "narrow", start, end, **run)
 
     assert whole.status == narrow.status == "available"
     wide = [item for item in seen if item.get("columns") is None]
-    assert len(wide) == 1 and unlisted not in wide[0]["etf_ids"] and "VWCE" in wide[0]["etf_ids"]
+    read = [key for item in wide for key in item["etf_ids"]]
+    assert len(wide) == -(-len(read) // batch) and read == sorted(read) and unlisted not in read and "VWCE" in read
     for load in (backfill_store.load_backfill_score_history, backfill_store.load_backfill_eligibility):
         pd.testing.assert_frame_equal(load(tmp_path / "narrow", backfill_store.STORE_PROVENANCES),
                                       load(tmp_path / "whole", backfill_store.STORE_PROVENANCES))
@@ -316,3 +319,130 @@ def test_constituent_metrics_read_the_month_store_for_the_target_stocks_only(mon
     assert not path.exists()
     pd.testing.assert_frame_equal(month.reset_index(drop=True), single.reset_index(drop=True))
     assert seen and all(item["etf_ids"] == sorted(ISINS) for item in seen)
+
+
+def _old_cutoff_mask(prices: pd.DataFrame, cutoffs_by_id: dict, default_cutoff, decision_time) -> pd.Series:
+    """The per-row cutoff of build_universe_simple_scores before 2026-12-11 (the reference)."""
+
+    dates = pd.to_datetime(prices["date"], errors="coerce", utc=True)
+    cutoffs = prices["etf_id"].astype(str).map(lambda key: cutoffs_by_id.get(key, default_cutoff))
+    known = dates.notna() & pd.Series(
+        [day is not None and (cutoff is None or day <= cutoff) for day, cutoff in zip(dates.dt.date, cutoffs)],
+        index=prices.index,
+    )
+    if decision_time is not None:
+        known &= dates <= pd.to_datetime(decision_time, utc=True)
+    return known
+
+
+@pytest.mark.parametrize("decision_time", [None, "2022-06-30T14:00:00+00:00"])
+def test_the_score_price_cutoff_admits_the_rows_of_the_per_row_rule(monkeypatch, decision_time) -> None:
+    from types import SimpleNamespace
+
+    from etf_cockpit.signals import simple_scores
+
+    config = load_config()
+    ts = pd.Timestamp  # objects, as the store reader gives them (a text column would be parsed in one inferred format)
+    stamps = [
+        date(2022, 6, 29), date(2022, 6, 30), date(2022, 7, 1), ts("2022-06-30T23:30:00-05:00"), ts("2022-06-30T00:30:00+02:00"),
+        ts("2022-06-30T13:59:59+00:00"), ts("2022-06-30T14:00:00+00:00"), ts("2022-06-30T14:00:01+00:00"), ts("2022-06-30T23:59:59"),
+        ts("1969-12-31T23:59:59+00:00"), ts("1969-12-31T23:59:59-03:00"), date(2261, 12, 31),
+    ]
+    ids = ["AAA", "BBB", "NONE", "NOSIGNAL"]  # NONE: a signal without a usable date; NOSIGNAL: the default cutoff
+    prices = pd.DataFrame([{"etf_id": key, "date": stamp, "adjusted_close": 1.0 + n, "close": 1.0, "currency": "EUR"}
+                           for n, (key, stamp) in enumerate((key, stamp) for key in ids for stamp in stamps)],
+                          index=pd.RangeIndex(1000, 1000 + len(ids) * len(stamps)))
+    prices.loc[[1003, 1020], "etf_id"] = None  # an id that is missing
+    unparsed = pd.DataFrame({"etf_id": "NONE", "date": ["not a date", None], "adjusted_close": 1.0, "close": 1.0, "currency": "EUR"},
+                            index=[5000, 5001])  # no cutoff for NONE: an unparsed date is dropped, not compared
+    prices = pd.concat([prices, unparsed])
+    signals = [SimpleNamespace(etf_id="AAA", signal_date="2022-06-30"), SimpleNamespace(etf_id="BBB", signal_date="2022-06-29"),
+               SimpleNamespace(etf_id="NONE", signal_date="garbage"), SimpleNamespace(etf_id="AAA", signal_date="2023-01-01")]
+    seen: list[pd.DataFrame] = []
+
+    def capture(frame):
+        seen.append(frame)
+        raise _Stop
+
+    monkeypatch.setattr(simple_scores, "_latest_price_lookup", capture)
+    with pytest.raises(_Stop):
+        simple_scores.build_universe_simple_scores(config, signals, pd.DataFrame(), prices, decision_time=decision_time)
+
+    mask = _old_cutoff_mask(prices, {"AAA": date(2022, 6, 30), "BBB": date(2022, 6, 29), "NONE": None}, date(2022, 6, 30),
+                            decision_time)
+    expected = simple_scores.with_as_traded_factors(prices).loc[mask].copy()
+    assert 0 < len(expected) < len(prices)
+    pd.testing.assert_frame_equal(seen[0], expected)
+
+    # An unparsed date of an id with a cutoff fails as the per-row comparison of NaT with a date failed.
+    broken = pd.concat([prices, unparsed.assign(etf_id="AAA")], ignore_index=True)
+    with pytest.raises(TypeError):
+        _old_cutoff_mask(broken, {"AAA": date(2022, 6, 30)}, None, None)
+    with pytest.raises(TypeError):
+        simple_scores.build_universe_simple_scores(config, signals, pd.DataFrame(), broken, decision_time=decision_time)
+
+
+def test_the_frame_digest_holds_the_whole_column_codes_in_the_smallest_integer(monkeypatch) -> None:
+    from etf_cockpit.data import provenance
+
+    frame = pd.DataFrame({"etf_id": ["A", "B", "a,b", 'q"t'] * 3, "date": [date(2022, 1, day) for day in (3, 4, 5)] * 4,
+                          "close": [1.5, 2.0, float("nan"), 3.25] * 3, "volume": list(range(12)), "flag": [True, False] * 6})
+    held: list = []
+    real = provenance._chunk_spec
+
+    def spy(values, whole, start, stop):
+        if whole is not None:
+            held.append(whole[0].dtype)
+        spec = real(values, whole, start, stop)
+        assert spec[0] != "c" or spec[1].dtype == "int64"  # the kernel still gets int64 codes
+        return spec
+
+    monkeypatch.setattr(provenance, "_chunk_spec", spy)
+    digest = provenance.sha256_dataframe(frame)
+
+    assert held and all(dtype == "uint8" for dtype in held)
+    stable = frame.copy()
+    for column in stable.columns:
+        stable[column] = stable[column].astype(str)
+    import hashlib
+    assert digest == hashlib.sha256(stable.sort_index(axis=1).to_csv(index=False).encode("utf-8")).hexdigest()
+
+
+def test_price_validation_holds_one_date_object_per_session(monkeypatch) -> None:
+    from etf_cockpit.data import validation
+
+    config = load_config()
+    prices = _prices(config)
+    seen: list[pd.DataFrame] = []
+    real = validation.metadata_from_frame
+
+    def spy(frame, **kwargs):
+        seen.append(frame)
+        return real(frame, **kwargs)
+
+    monkeypatch.setattr(validation, "metadata_from_frame", spy)
+    validation.validate_prices(prices, as_of_date=AS_OF, config=config)
+
+    values = seen[0]["date"].to_numpy()
+    assert len({id(value) for value in values}) == len(set(values)) == len(CALENDAR)
+
+
+def test_the_feature_step_copies_its_price_columns_once(monkeypatch) -> None:
+    config = load_config()
+    prices = _prices(config)
+    copies: list[int] = []
+    real_copy = pd.DataFrame.copy
+
+    def counted(self, *args, **kwargs):
+        copies.append(len(self))
+        return real_copy(self, *args, **kwargs)
+
+    def capture(_context, _as_of, frame):
+        raise _Stop
+
+    monkeypatch.setattr(feature_service, "_calculation_window", capture)
+    monkeypatch.setattr(pd.DataFrame, "copy", counted)
+    with pytest.raises(_Stop):
+        feature_service.FeatureService(config).compute_features(AS_OF, prices, publish=False)
+
+    assert copies.count(len(prices)) == 0  # the column selection is the one copy
