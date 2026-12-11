@@ -634,11 +634,17 @@ This describes the code of the branch.
 - **Thin tier (`skip_history`).** With `data.thin_tier_refresh: true` in
   `configs/settings.yaml` (default `false`; threshold `data.thin_threshold_eur`,
   default 100000) the incremental refresh gives a thin instrument its history
-  call once per 4 business days (a stable hash of its id, modulo 4, against the
-  business-day ordinal of the end date), or on any day its newest stored bar is
-  5 or more business days old (a missed run, failed call or exchange holiday
-  heals on the next run). The newest bar is then at most 3 business days old at
-  the session the nightly score evaluates, so no stale-data rule trips. Thin means a median
+  call once per 4 business days: when its slot session (a stable hash of its id,
+  modulo 4, against the business-day ordinal of the business day before the end
+  date, the newest session the call can return) is not stored yet, also on the
+  run after (a failed call is sent again). It also gets the call when its newest
+  stored bar is 4 or more sessions behind, or when the next night's paper
+  decision would find that bar more than `sizing_price_max_age_days` calendar
+  days old (`configs/paper_bots_execution_v1.yaml`). When every due call
+  succeeds, the newest bar is at most 3 business days old at the session the
+  nightly score evaluates and at most that many calendar days old at the paper
+  decision, so neither `stale_data_warning`, the score's freshness penalty nor
+  the sizing-price rule trips; a failed call can trip them for one night. Thin means a median
   traded value (close x volume in EUR at the same-session rate) below the
   threshold over the last 60 stored sessions, with at least 20 valued sessions.
   Never thin: no volume data, no EUR rate, the ids of `configs/universe.yaml`,

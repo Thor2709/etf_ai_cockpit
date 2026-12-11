@@ -1227,20 +1227,25 @@ def test_thin_tier_calls_only_known_thin_instruments_thin(monkeypatch, tmp_path)
     assert thin == {"THIN"}  # a new instrument has no stored row, so it is never a candidate
 
 
-def _thin_due_days(ids: list[str], weekdays: list[date], *, no_run=(), closed=(), failed=None):
+def _thin_due_days(ids: list[str], weekdays: list[date], *, no_run=(), closed=(), failed=None, every_night=False):
     """Run days on which each id gets its history call. ``closed``: sessions without a bar; ``failed``: (day, ids)
-    whose call fails. A successful call stores the bars up to the session before the run day."""
+    whose call fails. A successful call stores the bars up to the session before the run day. Runs on ``weekdays``
+    only, or on every night from the first to the last weekday."""
+
+    if every_night:
+        weekdays = [weekdays[0] + timedelta(days=number) for number in range((weekdays[-1] - weekdays[0]).days + 1)]
 
     sessions = [day for day in pd.bdate_range(weekdays[0] - timedelta(days=14), weekdays[-1]).date if day not in closed]
     newest = {key: sorted(day for day in sessions if day < weekdays[0])[-2] for key in ids}  # the last run's store
     fetched: dict[str, list[date]] = {key: [] for key in ids}
+    sizing_days = _sizing_days()
     ages: list[int] = []
     for day in weekdays:
         if day in no_run:
             continue
         for key in ids:
             ages.append(int(np.busday_count(newest[key], day)))
-            if data_service._thin_due(key, newest[key], day):
+            if data_service._thin_due(key, newest[key], day, sizing_days):
                 fetched[key].append(day)
                 if not (failed and day == failed[0] and key in failed[1]):
                     newest[key] = max(session for session in sessions if session < day)
@@ -1256,9 +1261,15 @@ def test_thin_instruments_are_due_once_per_four_weekdays_and_never_starve():
     weekdays = list(pd.bdate_range("2026-11-02", periods=30).date)
 
     fetched, _ages = _thin_due_days(ids, weekdays)
-    for start in range(len(weekdays) - 3):
+    for start in range(len(weekdays) - 3):  # the sizing-price term adds calls (see the night test)
         window = set(weekdays[start:start + 4])
-        assert all(len(window.intersection(days)) == 1 for days in fetched.values())
+        assert all(window.intersection(days) for days in fetched.values())
+
+    # A due call that brings no new bar is sent again on the next run, also on a weekend.
+    for day in [day for day in weekdays if day.weekday() in (0, 3, 4)][:6]:
+        fetched, _ages = _thin_due_days(ids, weekdays, failed=(day, set(ids)), every_night=True)
+        retried = [key for key, days in fetched.items() if day in days]
+        assert retried and all(day + timedelta(days=1) in fetched[key] for key in retried), day
 
     # A day without a run, an exchange holiday and a failed call: each instrument still gets a call within 5 sessions.
     fetched, ages = _thin_due_days(ids, weekdays, no_run={weekdays[7]}, closed={weekdays[11]},
@@ -1269,46 +1280,78 @@ def test_thin_instruments_are_due_once_per_four_weekdays_and_never_starve():
     assert max(ages) <= 6
 
 
-def test_thin_tier_trips_no_price_age_rule_of_the_score_on_any_night():
-    """30 nights (weekends included, one exchange holiday of the thin instruments' venue, every due call successful).
-    Each night the score evaluates S = the newest stored benchmark session, before that night's refresh."""
+def _sizing_days() -> int:
+    """The sizing-price limit of the paper bot execution (calendar days from the decision date)."""
 
-    import yaml
+    from etf_cockpit.portfolio.paper_bots_execution import load_execution_config
 
-    from etf_cockpit.core.paths import CONFIG_DIR
+    return int(load_execution_config()[1]["sizing_price_max_age_days"])
+
+
+def test_thin_tier_trips_no_price_age_rule_on_any_night():
+    """Nights 2026-11-02..2027-01-31, weekends and the year-end holidays included, every due call successful.
+    Night D (daily_paper): the paper stages first (score session S = the newest stored benchmark session before D;
+    decision date = D, the UTC date of the cutoff; sizing price = the newest bar before D), then the refresh with
+    end D, which stores the bars before D (yfinance drops bars on or after ``end``)."""
+
     from etf_cockpit.data.validation import validate_prices
     from etf_cockpit.signals.simple_scores import _data_quality_raw_and_reason
 
-    sizing_days = int(yaml.safe_load((CONFIG_DIR / "paper_bots_execution_v1.yaml").read_text(encoding="utf-8"))["sizing_price_max_age_days"])
+    sizing_days = _sizing_days()
     ids = [f"T{number}" for number in range(40)]
-    nights = [date(2026, 11, 30) + timedelta(days=number) for number in range(30)]
-    holiday = date(2026, 12, 8)  # the thin venue is closed; the benchmark trades
+    nights = [date(2026, 11, 2) + timedelta(days=number) for number in range(91)]
+    xetra_closed = {date(2026, 12, 24), date(2026, 12, 25), date(2026, 12, 31), date(2027, 1, 1)}
+    thin_closed = {date(2026, 12, 8), date(2026, 12, 25), date(2027, 1, 1)}  # the thin venue
     weekdays = list(pd.bdate_range(nights[0] - timedelta(days=500), nights[-1]).date)
-    sessions = [day for day in weekdays if day != holiday]
-    newest = {key: max(day for day in sessions if day < nights[0] - timedelta(days=1)) for key in ids}
-    benchmark = max(day for day in weekdays if day < nights[0] - timedelta(days=1))
+    benchmark_sessions = [day for day in weekdays if day not in xetra_closed]
+    thin_sessions = [day for day in weekdays if day not in thin_closed]
+    seeded = nights[0] - timedelta(days=1)  # the Sunday refresh before the first night
+    benchmark = max(day for day in benchmark_sessions if day < seeded)
+    newest = {key: max(day for day in thin_sessions if day < seeded) for key in ids}
 
     def penalty(latest: date, decision: date) -> bool:
         return "preferred freshness window" in _data_quality_raw_and_reason(
             latest_date=latest.isoformat(), rows=300.0, missing_adjusted=0.0, non_adjusted_count=0.0, warnings=[],
             decision_date=decision)[1]
 
+    scored, decisions = None, 0
     for night in nights:
-        score_session = benchmark
-        bars = pd.DataFrame([{"etf_id": key, "date": day} for key in ids
-                             for day in sessions[-400:] if day <= newest[key]])
-        bars = bars.groupby("etf_id").tail(300).assign(open=10.0, high=10.5, low=9.5, close=10.0, adjusted_close=10.0,
-                                                       volume=100.0, currency="EUR")
-        for block in (10, 5):  # the refresh default, the score backfill
-            issues = validate_prices(bars, as_of_date=score_session, block_stale_business_days=block, with_metadata=False).issues
-            assert not [issue for issue in issues if "stale" in issue.code or issue.severity == "block"], (night, issues)
-        assert not [key for key in ids if penalty(newest[key], score_session)], night
-        assert all((score_session - newest[key]).days <= sizing_days for key in ids), night
-        # The night's refresh: the benchmark daily, a thin instrument when due; history ends the day before.
-        benchmark = max(day for day in weekdays if day < night)
+        if benchmark != scored:  # a new session S: score, decide and size (else no_new_session)
+            scored, decisions = benchmark, decisions + 1
+            bars = pd.DataFrame([{"etf_id": key, "date": day} for key in ids
+                                 for day in thin_sessions[-400:] if day <= newest[key]])
+            bars = bars.groupby("etf_id").tail(300).assign(open=10.0, high=10.5, low=9.5, close=10.0,
+                                                           adjusted_close=10.0, volume=100.0, currency="EUR")
+            for block in (10, 5):  # the refresh default, the score backfill
+                issues = validate_prices(bars, as_of_date=scored, block_stale_business_days=block, with_metadata=False).issues
+                assert not [issue for issue in issues if "stale" in issue.code or issue.severity == "block"], (night, issues)
+            assert not [key for key in ids if penalty(newest[key], scored)], night
+            late = {key: (night - newest[key]).days for key in ids if (night - newest[key]).days > sizing_days}
+            assert not late, (night, scored, late)  # paper_bots_execution: (decision date - price date).days
+        # The night's refresh (end = night): the benchmark daily, a thin instrument when due.
+        benchmark = max(day for day in benchmark_sessions if day < night)
         for key in ids:
-            if data_service._thin_due(key, newest[key], night):
-                newest[key] = max(day for day in sessions if day < night)
+            if data_service._thin_due(key, newest[key], night, sizing_days):
+                newest[key] = max(day for day in thin_sessions if day < night)
+    assert decisions >= 55
+
+
+def test_thin_ids_read_in_batches_equal_one_read(monkeypatch, tmp_path):
+    days = [day.date() for day in pd.bdate_range("2026-07-01", "2026-11-06")]
+    stored = pd.concat([_tier_frame(f"I{number}", days, 10.0, 50.0 * number) for number in range(7)], ignore_index=True)
+    path = tmp_path / "prices.parquet"
+    stored.to_parquet(path, index=False)
+    monkeypatch.setattr(data_service, "CLEAN_DIR", tmp_path / "clean")
+    ids = sorted(set(stored["etf_id"]))
+
+    whole = data_service._thin_ids(path, ids, {}, date(2026, 11, 9), 2_000.0)
+    monkeypatch.setattr(data_service, "THIN_BATCH_IDS", 3)
+    calls: list[int] = []
+    load = data_service.load_prices
+    monkeypatch.setattr(data_service, "load_prices", lambda *a, **k: calls.append(len(k["etf_ids"])) or load(*a, **k))
+
+    assert data_service._thin_ids(path, ids, {}, date(2026, 11, 9), 2_000.0) == whole == {"I1", "I2", "I3"}  # I0 has no volume
+    assert calls == [3, 3, 1]
 
 
 class _TruthProvider:
@@ -1380,7 +1423,7 @@ def test_thin_tier_skips_thin_instruments_until_due_and_then_stores_the_daily_ro
     late_checked, skipped = 0, 0
     for number, day in enumerate(days, start=1):
         thin_now, thin_before = (_ordered(state[state["etf_id"].eq("THIN")]) for state in (tier[number], tier[number - 1]))
-        due = data_service._thin_due("THIN", max(thin_before["date"]), day)
+        due = data_service._thin_due("THIN", max(thin_before["date"]), day, _sizing_days())
         skipped += not due
         assert provider.calls[number - 1] == ((), provider.calls[number - 1][1], day, frozenset() if due else {"THIN"})
         assert "0 not returned" in messages[number - 1]

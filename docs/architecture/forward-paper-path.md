@@ -48,7 +48,7 @@ Night D (job 21:30 UTC = 22:30 CET); all paper stages hold the cross-process wri
         e. recorder(as_of = clock, decision_session = S, snapshot = H; slot month = month of S)
            -> decision decided_at = t_d (date d = UTC date of t_d); driver checks candidate_snapshot == H
         f. execution: fill intents for sessions F with d < F < as_of.date(); AI account
- ~21:45 g. refresh prices + FX (2.5-3.5 h)  -> stamps (C1); bars of D for tomorrow's S = D
+ ~21:45 g. refresh prices + FX (2.5-3.5 h)  -> stamps (C1); bars before D (end D is exclusive), so tomorrow's S = D-1
            g runs whatever b-f do (finally-style); a failure in b-f keeps the exit code non-zero
            No snapshot build after the refresh; h builds the one snapshot publish reads.
         g2. forecasts: parked (OD-8, forecast weight 0). The nightly runs no forecast stage; a manual run
@@ -64,12 +64,11 @@ Day F (first VWCE session after d)
 Night F+1 (as_of.date() = F+1 > F): step f books the fill at F 15:20 with that price.
 ```
 
-Lag summary: data of session S → decision on night S+1 → fill at the open of the first session after the
+Lag summary: data of session S (stored by night S+1's refresh) → decision on night S+2 → fill at the open of the first session after the
 decision date → booked on night F+1. The first night after go-live fails readiness (no prior census).
 
-The daily job runs every day. A Monday night has S = Friday, because Monday's bars arrive only with
-Monday night's refresh (step g). Saturday night already used S = Friday, so Sunday and Monday nights skip
-with `no_new_session`.
+The daily job runs every day. Night D's refresh stores the bars before D (yfinance drops bars on or after
+`end`), so Sunday night has S = Friday and Monday and Tuesday nights skip with `no_new_session`.
 
 Example: the month change on Sunday 1 November 2026.
 
@@ -234,7 +233,7 @@ No `availability_basis` column for prices: no price reader exists (it stays an F
 
 ## 7. Accepted limitations
 
-- Two-session data lag (data of S, decision on night S+1, fill on the next session after the decision date).
+- Two-session data lag (data of S, decision on night S+2, fill on the next session after the decision date).
 - B1-r records `NO_NEW_TRADE` for about 2 years after the first capture.
 - Only S&P 500 stocks and observed-trading ETFs are bot-eligible; other stocks stay `survivorship_unverified`.
 - Asian listings fill at their open with a 15:20 UTC clock after their close (the price is still known at the fill time).

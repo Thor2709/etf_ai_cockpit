@@ -116,6 +116,7 @@ FX_OVERLAP_DAYS = 14
 MAX_HISTORY_YEARS = 99  # ``years=None``: the span of yfinance's own ``period="max"``
 # Thin tier (change 7 of 2026-12-08): median traded value of the last 60 stored sessions, at least 20 valued.
 THIN_SESSIONS, THIN_MIN_SESSIONS, THIN_WINDOW_DAYS = 60, 20, 100
+THIN_BATCH_IDS = 2_000  # ids per price read: the peak memory does not grow with the universe
 # One history call per 4 sessions keeps the newest bar at most 3 business days old at the scored session (the
 # stale_data_warning limit).
 THIN_CYCLE_SESSIONS = 4
@@ -217,15 +218,20 @@ def _thin_slot(instrument_id: str) -> int:
     return int.from_bytes(hashlib.sha256(instrument_id.encode("utf-8")).digest()[:8], "big") % THIN_CYCLE_SESSIONS
 
 
-def _thin_due(instrument_id: str, newest: date, end_date: date) -> bool:
-    """A thin instrument gets its history call when the newest session the call can return (the business day before
-    ``end_date``) is a session of its slot (business-day ordinal modulo 4) and not stored yet, or when its newest stored
-    bar is 4 or more sessions behind that session: a missed run, a failed call or an exchange holiday heals on the next
-    run. A weekend run fetches the Friday slot, as the benchmark gets its Friday bar then."""
+def _thin_due(instrument_id: str, newest: date, end_date: date, sizing_days: int) -> bool:
+    """A thin instrument gets its history call when its slot session (business-day ordinal modulo 4) is the newest
+    session the call can return (the business day before ``end_date``; yfinance drops bars on or after ``end``) or the
+    one before it, and is not stored yet; or when its newest stored bar is 4 or more sessions behind the newest
+    session; or when the next night's paper decision (date ``end_date`` + 1 day) would find that bar more than
+    ``sizing_days`` calendar days old (the sizing-price rule of the paper bot execution). So a failed call is sent
+    again on the next run, and a missed run or an exchange holiday heals. A weekend run fetches the Friday slot, as
+    the benchmark gets its Friday bar then."""
 
     last = np.busday_offset(end_date, -1, roll="forward")
     lag = int(np.busday_count(newest, last))
-    return lag >= THIN_CYCLE_SESSIONS or (lag > 0 and int(np.busday_count(_BUSINESS_EPOCH, last)) % THIN_CYCLE_SESSIONS == _thin_slot(instrument_id))
+    behind = (int(np.busday_count(_BUSINESS_EPOCH, last)) - _thin_slot(instrument_id)) % THIN_CYCLE_SESSIONS
+    on_slot = behind <= 1 and np.datetime64(newest) < np.busday_offset(last, -behind)
+    return on_slot or lag >= THIN_CYCLE_SESSIONS or (end_date + timedelta(days=1) - newest).days > sizing_days
 
 
 def _thin_ids(store: Path, ids: Sequence[str], configured_currency: dict[str, str | None], end_date: date,
@@ -236,16 +242,19 @@ def _thin_ids(store: Path, ids: Sequence[str], configured_currency: dict[str, st
 
     if not ids:
         return set()
-    window = load_prices(store, columns=["etf_id", "date", "close", "adjusted_close", "volume", "currency"],
-                         etf_ids=ids, start=end_date - timedelta(days=THIN_WINDOW_DAYS), end=end_date)
-    if window.empty:
-        return set()
-    window = window.sort_values(["etf_id", "date"], kind="stable").groupby("etf_id", sort=False).tail(THIN_SESSIONS)
-    eur = eur_basis_prices(window, _read_clean_fx_store(), configured_currency=configured_currency,
-                           known_by=datetime.now(timezone.utc)).frame
-    value = (pd.to_numeric(eur["close"], errors="coerce") * pd.to_numeric(eur["volume"], errors="coerce")).dropna()
-    stats = value.groupby(eur.loc[value.index, "etf_id"].astype(str)).agg(["count", "max", "median"])
-    return set(stats.index[stats["count"].ge(THIN_MIN_SESSIONS) & stats["max"].gt(0) & stats["median"].lt(threshold)])
+    fx, known_by, thin = _read_clean_fx_store(), datetime.now(timezone.utc), set()
+    for first in range(0, len(ids), THIN_BATCH_IDS):
+        window = load_prices(store, columns=["etf_id", "date", "close", "adjusted_close", "volume", "currency"],
+                             etf_ids=ids[first:first + THIN_BATCH_IDS], start=end_date - timedelta(days=THIN_WINDOW_DAYS),
+                             end=end_date)
+        if window.empty:
+            continue
+        window = window.sort_values(["etf_id", "date"], kind="stable").groupby("etf_id", sort=False).tail(THIN_SESSIONS)
+        eur = eur_basis_prices(window, fx, configured_currency=configured_currency, known_by=known_by).frame
+        value = (pd.to_numeric(eur["close"], errors="coerce") * pd.to_numeric(eur["volume"], errors="coerce")).dropna()
+        stats = value.groupby(eur.loc[value.index, "etf_id"].astype(str)).agg(["count", "max", "median"])
+        thin |= set(stats.index[stats["count"].ge(THIN_MIN_SESSIONS) & stats["max"].gt(0) & stats["median"].lt(threshold)])
+    return thin
 
 
 def _thin_tier(store: Path, index: pd.DataFrame, config: AppConfig, end_date: date) -> tuple[set[str], set[str]]:
@@ -268,7 +277,9 @@ def _thin_tier(store: Path, index: pd.DataFrame, config: AppConfig, end_date: da
     configured = {item.id: item.currency for item in config.universe.etfs}
     thin = _thin_ids(store, sorted(set(index["etf_id"]) - excluded), configured, end_date, float(config.data.thin_threshold_eur))
     newest = _index_sessions(index, "last_as_of")
-    return thin, {key for key in thin if not _thin_due(key, newest[key], end_date)}
+    execution_config = paper_bots_execution._config_file(ROOT, "paper_bots_execution_v1.yaml", paper_bots_execution.EXECUTION_CONFIG_PATH)
+    sizing_days = int(paper_bots_execution.load_execution_config(execution_config)[1]["sizing_price_max_age_days"])
+    return thin, {key for key in thin if not _thin_due(key, newest[key], end_date, sizing_days)}
 
 
 def _stored_rows(store: Path, etf_ids: Sequence[str], start: date) -> pd.DataFrame:
