@@ -516,6 +516,22 @@ def test_a_month_rewritten_without_stamps_reads_together_with_a_stamped_month(mo
     assert after.loc[after["date"].lt(date(2026, 11, 1)), "known_at"].isna().all()
 
 
+def test_a_legacy_file_with_text_stamps_migrates_and_commits_with_the_stamps_of_the_whole_store_commit(monkeypatch, tmp_path):
+    october = _bars(["X", "Y"], pd.bdate_range("2026-10-01", "2026-10-30"))
+    october["known_at"] = (october["date"] + pd.Timedelta(hours=23)).dt.strftime("%Y-%m-%dT%H:%M:%SZ")  # an older writer's text
+    october.loc[0, "known_at"] = "not a time"
+    paths = _paths(tmp_path)
+    paths["clean_path"].parent.mkdir(parents=True)
+    october.to_parquet(paths["clean_path"], index=False)
+    expected = import_pipeline.stamp_price_availability(october, october, retrieved_at=_T0)["known_at"]  # the old rule
+
+    _commit(monkeypatch, tmp_path, _bars(["X"], pd.bdate_range("2026-11-02", "2026-11-30")), _T0, replace_ids=())
+
+    rows = _load(tmp_path, end=date(2026, 10, 31)).sort_values(["etf_id", "date"], kind="stable").reset_index(drop=True)
+    assert str(rows["known_at"].dtype) == "datetime64[ns, UTC]"
+    pd.testing.assert_series_equal(rows["known_at"], pd.to_datetime(expected, utc=True).reset_index(drop=True), check_names=False)
+
+
 def test_a_date_bounded_read_has_the_dtypes_of_the_full_read(monkeypatch, tmp_path):
     january = _bars(_IDS[:2], pd.bdate_range("2026-01-02", "2026-01-30"))
     _commit(monkeypatch, tmp_path, january.assign(volume=january["volume"].astype("int64")), _T0)

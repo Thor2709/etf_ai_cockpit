@@ -87,7 +87,8 @@ def price_store_schema(*schemas: pa.Schema) -> pa.Schema:
     def fixed(field: pa.Field) -> pa.Field:
         if field.name == "date":
             return field.with_type(pa.timestamp("ns"))
-        if field.name in _STAMP_COLUMNS and (pa.types.is_timestamp(field.type) or pa.types.is_null(field.type)):
+        if field.name in _STAMP_COLUMNS and (pa.types.is_timestamp(field.type) or pa.types.is_null(field.type)
+                                             or pa.types.is_string(field.type) or pa.types.is_large_string(field.type)):
             return field.with_type(pa.timestamp("ns", tz="UTC"))
         return field
 
@@ -212,6 +213,9 @@ def migrate_price_store_locked(source: Path, path: Path) -> bool:
     parts = {}
     for month in sorted(writers):
         part = pd.read_parquet(spill / f"{month}.parquet")
+        for column in _STAMP_COLUMNS:  # text stamps of an older writer: parsed as that commit did (import_pipeline._utc)
+            if column in part and not pd.api.types.is_datetime64_any_dtype(part[column]):
+                part[column] = pd.to_datetime(part[column], errors="coerce", utc=True)
         if "ingested_at" in part:
             ingested = pd.to_datetime(part["ingested_at"], errors="coerce", utc=True)
             known = pd.to_datetime(part.get("known_at"), errors="coerce", utc=True)

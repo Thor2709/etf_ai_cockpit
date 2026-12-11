@@ -372,7 +372,9 @@ False when the month store exists or the source file does not. The source is
 3. For each month: read its spill file, set `known_at = ingested_at` where
    `known_at` is empty and `ingested_at` is set, and write the part with
    generation 1. Every other stamp stays as stored. A row without stamps stays
-   unstamped.
+   unstamped. A stamp column stored as text by an older writer is parsed to UTC
+   first, as the next whole-store commit parsed it (unparseable text becomes
+   empty), so every part has the store's stamp type.
 4. Write the manifest last, with the store schema: the union of the source schema
    and the schemas of the written parts (`price_store_schema`). Remove the spill.
 
