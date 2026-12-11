@@ -50,11 +50,10 @@ def _oracle_attribution(
             {
                 "etf_id": valid["instrument_id"].astype(str),
                 "current_weight": valid["instrument_id"].map(held_weights).fillna(0.0),
-                "market_value_eur": valid["size_value"].map(rv._float_or_none).fillna(1.0)
-                if "size_value" in valid
-                else 1.0,
             }
         )
+        if "size_value" in valid:  # T-F06b (REAUDIT-025): the issuer capitalisation only; missing stays missing
+            allocation["issuer_market_cap_eur"] = valid["size_value"].map(rv._float_or_none).astype(float)
         features = pd.DataFrame(
             {
                 "etf_id": valid["instrument_id"].astype(str),
@@ -259,7 +258,8 @@ def test_factor_attribution_matches_the_oracle(monkeypatch) -> None:
     assert statuses == ["available", "available"]
 
 
-def test_missing_size_values_default_to_one_without_a_future_warning(monkeypatch) -> None:
+def test_missing_size_values_stay_missing_without_a_future_warning(monkeypatch) -> None:
+    # T-F06b (REAUDIT-025): a missing size was filled with 1.0 (and passed as a position value); now it stays missing
     prices = _prices(names=4)
     rows = _rows(prices, names=4).astype({"size_value": object})
     first, second = sorted(rows["decision_time"].unique())[1:3]
@@ -268,7 +268,7 @@ def test_missing_size_values_default_to_one_without_a_future_warning(monkeypatch
     values: list[list[float]] = []
 
     def capture(_prices: object, allocation: pd.DataFrame, **_kwargs: object) -> dict[str, object]:
-        values.append(allocation["market_value_eur"].tolist())
+        values.append(allocation["issuer_market_cap_eur"].tolist())
         raise ValueError("captured")
 
     monkeypatch.setattr(rv, "build_factor_risk_report", capture)
@@ -276,5 +276,6 @@ def test_missing_size_values_default_to_one_without_a_future_warning(monkeypatch
     with warnings.catch_warnings():
         warnings.simplefilter("error", FutureWarning)
         rv._factor_attribution(rows, "r", rv.ReplayInputs(pd.DataFrame(), prices, pd.DataFrame()), policy)
-    assert [1.0, 1.0, 1.0, 1.0] in values
-    assert sorted(next(item for item in values if 2.5 in item)) == [1.0, 1.0, 1.0, 2.5]
+    assert any(all(np.isnan(item) for item in values_) for values_ in values)
+    partial = next(item for item in values if 2.5 in item)
+    assert sorted(item for item in partial if not np.isnan(item)) == [2.5] and sum(np.isnan(item) for item in partial) == 3

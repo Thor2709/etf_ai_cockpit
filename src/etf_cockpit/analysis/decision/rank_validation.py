@@ -12,7 +12,7 @@ explicit ``known_at`` is no later than that cutoff.
 from __future__ import annotations
 
 from bisect import bisect_right
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -21,7 +21,7 @@ import hashlib
 import json
 import math
 from pathlib import Path
-from statistics import NormalDist, fmean, stdev
+from statistics import fmean
 import threading
 from typing import Any
 
@@ -31,6 +31,7 @@ import pandas as pd
 import yaml
 
 from etf_cockpit.core.paths import CONFIG_DIR
+from etf_cockpit.data.provenance import sha256_dataframe
 
 from etf_cockpit.features.forecast_lab import build_walk_forward_splits
 from etf_cockpit.models.monitoring import (
@@ -41,7 +42,7 @@ from etf_cockpit.models.monitoring import (
 )
 from etf_cockpit.portfolio.costs import COST_MODEL_ID
 from etf_cockpit.portfolio.factor_risk import build_factor_risk_report
-from etf_cockpit.validation.protocol import ValidationSpec, _paired_block_bootstrap
+from etf_cockpit.validation.inference import mean_inference
 
 
 _DEFAULT_POLICY_PATH = CONFIG_DIR / "decision_cutover_v1.yaml"
@@ -55,6 +56,7 @@ _FEATURE_COLUMNS = {
     "risk": "risk_score",
 }
 _REPLAY_RANKERS = {"QV", "QVM", "v3"}
+_SEALED_HOLDOUT = {"status": "sealed", "reason": "holdout_not_released"}
 _CUTOVER_CONSUMERS = {"screener", "score_history", "instrument_detail"}
 _MEMBERSHIP_COLUMNS = {
     "instrument_id",
@@ -83,6 +85,7 @@ class RankerSpec:
     version: str
     weights: Mapping[str, float] = field(default_factory=dict)
     score_column: str | None = None
+    eligibility_column: str | None = None  # a member whose value here is not true is not in this ranker's cross-section
 
 
 @dataclass(frozen=True)
@@ -134,6 +137,8 @@ class RankValidationReport:
     replay_config_hashes: Mapping[str, str]
     reason: str | None = None
     execution_allowed: bool = False
+    holdout_release: tuple[str, ...] = ()  # rankers whose holdout metrics are computed; the others are sealed (IT-046)
+    replay_rows_sha256: str = ""  # digest of all replay rows; the validation_id depends on it (REAUDIT-036)
 
 
 @dataclass(frozen=True)
@@ -498,6 +503,8 @@ def replay_rank_panel(
         score_rows: list[dict[str, object]] = []
         for item in latest.to_dict("records"):
             for ranker, spec in active_policy.rankers.items():
+                if spec.eligibility_column and not _true_flag(item.get(spec.eligibility_column)):
+                    continue  # not in the cross-section of this ranker (S-01): no score is read
                 score = (
                     _float_or_none(item.get(spec.score_column))
                     if spec.score_column
@@ -528,6 +535,11 @@ def replay_rank_panel(
                 )
             if cutoff_text in insufficient:
                 break
+        if cutoff_text not in insufficient:
+            scored = {row["ranker"] for row in score_rows}
+            empty = next((name for name, spec in active_policy.rankers.items() if spec.eligibility_column and name not in scored), None)
+            if empty is not None:  # an eligibility ranker without a member makes the date insufficient
+                insufficient[cutoff_text] = f"no_eligible_members:{empty}"
         if cutoff_text in insufficient:
             continue
         date_rows = pd.DataFrame(score_rows)
@@ -646,13 +658,16 @@ def evaluate_rank_validation(
     policy: RankValidationPolicy | None = None,
     policy_path: str | Path = _DEFAULT_POLICY_PATH,
     inputs: ReplayInputs | None = None,
+    holdout_release: Collection[str] | None = None,
 ) -> RankValidationReport:
     """Evaluate walk-forward development data and a fixed, untouched holdout.
 
     ``holdout_decision_times`` must be fixed before inspecting returns.  The
     development selector receives only expanding-window test folds from the
     shared Forecast Lab split builder; holdout outcomes are summarized
-    separately and never enter candidate selection.
+    separately and never enter candidate selection.  The holdout metrics are
+    computed for the released rankers only (default: QV, QVM, v3 and the
+    development choice); every other entry is sealed.
     """
 
     active_policy = policy or load_rank_validation_policy(policy_path)
@@ -710,8 +725,13 @@ def evaluate_rank_validation(
         name: _rank_metrics(dev_rows, name, active_policy)
         for name in rankers
     }
+    selected = _select_from_development(development)
+    release = (
+        set(holdout_release) if holdout_release is not None
+        else (_REPLAY_RANKERS & set(rankers)) | ({selected} - {None})
+    ) & set(rankers)
     holdout = {
-        name: _rank_metrics(holdout_rows, name, active_policy)
+        name: _rank_metrics(holdout_rows, name, active_policy) if name in release else dict(_SEALED_HOLDOUT)
         for name in rankers
     }
     if prices is not None:
@@ -720,6 +740,7 @@ def evaluate_rank_validation(
         holdout = {
             name: dict(metrics)
             | {"factor_attribution": _factor_attribution(holdout_rows, name, shared, active_policy)}
+            if name in release else metrics
             for name, metrics in holdout.items()
         }
         development = {
@@ -731,6 +752,7 @@ def evaluate_rank_validation(
         holdout = {
             name: dict(metrics)
             | {"factor_attribution": {"status": "unavailable", "reason": "point-in-time price history was not supplied", "factors": []}}
+            if name in release else metrics
             for name, metrics in holdout.items()
         }
         development = {
@@ -742,25 +764,30 @@ def evaluate_rank_validation(
         len(fold_dates) >= active_policy.minimum_decision_dates
         and len(available_holdout) >= active_policy.minimum_decision_dates
     )
+    evidence_items = (*development.values(), *(item for name, item in holdout.items() if name in release))
     neutralisation_sufficient = all(
         item.get("sector_neutral", {}).get("status") == "available"
         and item.get("size_neutral", {}).get("status") == "available"
-        for item in (*development.values(), *holdout.values())
+        for item in evidence_items
     )
     attribution_sufficient = all(
         item.get("factor_attribution", {}).get("status") == "available"
-        for item in (*development.values(), *holdout.values())
+        for item in evidence_items
     )
     fully_covered = replay.status == "complete" and bool(replay.pit_availability.get("complete"))
     evidence_complete = neutralisation_sufficient and attribution_sufficient and fully_covered
     # Complete evidence on too few decision dates is underpowered (report the MDE), not missing evidence.
     status = ("available" if dates_sufficient else "underpowered") if evidence_complete else "insufficient_evidence"
+    ordered = rows.sort_values(["decision_time", "ranker", "instrument_id"], kind="stable").reset_index(drop=True)
+    replay_rows_sha256 = sha256_dataframe(ordered)  # all columns: scores, outcomes, costs, comparators and windows
     validation_material = {
         "config_hashes": dict(replay.config_hashes),
         "holdout_times": list(holdout_keys),
         "development_times": sorted(fold_dates),
         "rankers": rankers,
         "replay_rows": int(len(rows)),
+        "replay_rows_sha256": replay_rows_sha256,
+        "holdout_release": sorted(release),
     }
     validation_id = "rankval_" + hashlib.sha256(_canonical_json(validation_material)).hexdigest()[:20]
     reason = {
@@ -777,6 +804,8 @@ def evaluate_rank_validation(
         pit_availability=dict(replay.pit_availability),
         replay_config_hashes=dict(replay.config_hashes),
         reason=reason,
+        holdout_release=tuple(sorted(release)),
+        replay_rows_sha256=replay_rows_sha256,
     )
 
 
@@ -795,12 +824,16 @@ def rank_validation_metrics(
 def select_challenger(report: RankValidationReport) -> str | None:
     """Choose from development walk-forward results only; the holdout is unread."""
 
-    baseline_qv = report.development.get("QV", {})
-    baseline_qvm = report.development.get("QVM", {})
+    return _select_from_development(report.development)
+
+
+def _select_from_development(development: Mapping[str, Mapping[str, object]]) -> str | None:
+    baseline_qv = development.get("QV", {})
+    baseline_qvm = development.get("QVM", {})
     if not _metric_available(baseline_qv) or not _metric_available(baseline_qvm):
         return None
     candidates = []
-    for ranker, metrics in report.development.items():
+    for ranker, metrics in development.items():
         if ranker in _REPLAY_RANKERS or not _metric_available(metrics):
             continue
         if (
@@ -809,6 +842,17 @@ def select_challenger(report: RankValidationReport) -> str | None:
         ):
             candidates.append((float(metrics["net_return_mean"]), ranker))
     return max(candidates, default=(0.0, None), key=lambda item: (item[0], item[1] or ""))[1]
+
+
+def _paired_lower(report: RankValidationReport, left: str, right: str) -> float | None:
+    """Lower one-sided 95 % bound of the mean of top_net_return(left) - top_net_return(right) on the holdout."""
+
+    first = {row["decision_time"]: row["top_net_return"] for row in report.holdout.get(left, {}).get("per_decision", [])}
+    second = {row["decision_time"]: row["top_net_return"] for row in report.holdout.get(right, {}).get("per_decision", [])}
+    if not first or set(first) != set(second) or not all(_finite(value) for value in (*first.values(), *second.values())):
+        return None
+    result = mean_inference([first[time] - second[time] for time in sorted(first)])
+    return result.lower(0.95) if result.status == "available" else None
 
 
 def promotion_decision(
@@ -835,10 +879,13 @@ def promotion_decision(
     status = "insufficient_evidence"
     reason = "holdout validation is incomplete"
     candidate_stats = candidate if _metric_available(candidate) else {}
+    paired_lower_bounds: dict[str, float | None] = {}
     if report.status == "available" and _metric_available(qv) and _metric_available(v3):
-        if float(qv["net_return_mean"]) <= float(v3["net_return_mean"]):
+        paired_lower_bounds["QV_minus_v3"] = _paired_lower(report, "QV", "v3")
+        champion_lower = paired_lower_bounds["QV_minus_v3"]
+        if champion_lower is None or champion_lower <= 0:
             status = "stay_on_v3"
-            reason = "QV did not outperform v3 on the frozen holdout net of costs"
+            reason = "QV is not shown better than v3 on the frozen holdout (paired lower 95 % bound not above 0)"
         else:
             selected = "QV"
             status = "baseline_champion"
@@ -858,16 +905,26 @@ def promotion_decision(
                     qvm,
                     active_policy,
                 )
-                if beats_baselines and t_passes and stable_periods >= active_policy.minimum_stable_subperiods:
-                    selected = str(challenger)
-                    status = "promoted"
-                    reason = "challenger beat QV and QVM net of costs and passed the t and stability gates"
-                elif not beats_baselines:
+                paired_lower_bounds.update({name: _paired_lower(report, str(challenger), name) for name in ("QV", "QVM")})
+                if not beats_baselines:
                     reason = "challenger did not beat both QV and QVM net of costs on the frozen holdout"
                 elif not t_passes:
                     reason = "challenger failed the configured multiple-testing t haircut"
-                else:
+                elif stable_periods < active_policy.minimum_stable_subperiods:
                     reason = "challenger subperiods were not stable"
+                else:
+                    reason = "challenger beat QV and QVM net of costs and passed the t and stability gates"
+                    for name in ("QV", "QVM"):  # a mean above the baseline is promoted only with a positive paired bound
+                        bound = paired_lower_bounds[name]
+                        if bound is None:
+                            reason = f"paired_inference_unavailable:{name}"
+                            break
+                        if bound <= 0:
+                            reason = f"paired_net_excess_lower_bound_not_above_zero:{name}"
+                            break
+                    else:
+                        selected = str(challenger)
+                        status = "promoted"
             elif challenger and not challenger_was_selected:
                 reason = "challenger was not selected using development-only evidence"
     selected_metrics = report.holdout.get(selected, {})
@@ -884,7 +941,7 @@ def promotion_decision(
         and incremental_ic is not None
     )
     record: dict[str, object] = {
-        "schema_version": 1,
+        "schema_version": 2,
         "validation_id": report.validation_id,
         "selected_rank": selected,
         "challenger": challenger,
@@ -895,6 +952,8 @@ def promotion_decision(
         "incremental_ic": incremental_ic,
         "holdout_decision_times": list(report.holdout_decision_times),
         "rank_authority": rank_authority,
+        "paired_lower_bounds": paired_lower_bounds,
+        "claim": "incremental_top_portfolio_net_return_against_named_rankers",
         "execution_allowed": False,
     }
     record["record_id"] = "rankpromo_" + hashlib.sha256(_canonical_json(record)).hexdigest()[:20]
@@ -1155,6 +1214,59 @@ def composite_percentile(
     return ranks.fillna(0.5).mean(axis=1).where(ranks.notna().sum(axis=1) >= need)
 
 
+VALUE_INPUTS = ("earnings_yield", "fcf_yield", "ebit_ev_yield", "pe_history_percentile", "pe_vs_peers_discount")
+
+
+def value_dependence(
+    frame: pd.DataFrame, columns: Sequence[str], *, by: str = "known_at", minimum_support: int,
+) -> dict[str, object]:
+    """How many independent inputs the ``columns`` carry: ``n_eff = k^2 / sum(R_ij^2)`` of the mean Spearman matrix.
+
+    For each ``by`` group (a decision date) the rows with every column present give one ``k x k`` Spearman matrix
+    when there are at least ``minimum_support`` of them; a group below that, or with a constant column, is not used.
+    ``R`` is the element-wise mean over the dates used (``dates_used``). Five independent inputs give 5.0.
+    """
+
+    names = list(columns)
+    matrices: list[np.ndarray] = []
+    groups = 0
+    for _, group in frame.groupby(by, sort=True):
+        groups += 1
+        complete = group[names].apply(pd.to_numeric, errors="coerce").dropna()
+        if len(complete) < minimum_support:
+            continue
+        matrix = complete.corr(method="spearman").to_numpy()
+        if np.isfinite(matrix).all():
+            matrices.append(matrix)
+    if not matrices:
+        return {"status": "unavailable", "reason": "no_date_with_enough_complete_rows", "dates_used": 0, "dates_total": groups}
+    mean = np.mean(matrices, axis=0)
+    return {
+        "status": "available", "inputs": names, "correlation": mean.tolist(),
+        "n_eff": float(len(names) ** 2 / np.sum(mean**2)), "dates_used": len(matrices), "dates_total": groups,
+        "minimum_support": minimum_support,
+    }
+
+
+def value_challengers(frame: pd.DataFrame) -> pd.DataFrame:
+    """The three predeclared value challengers (complete case: a missing needed sub-score gives NaN).
+
+    ``value_default`` is the mean of the five sub-scores; ``value_grouped`` the mean of (the mean of the three P/E
+    sub-scores, ``fcf_yield``, ``ebit_ev_yield``); ``value_no_pe_transforms`` the mean of the three yield inputs.
+    """
+
+    earnings, fcf, ebit, history, peers = (pd.to_numeric(frame[name], errors="coerce") for name in VALUE_INPUTS)
+
+    def mean_of(*parts: pd.Series) -> pd.Series:
+        return pd.concat(parts, axis=1).mean(axis=1, skipna=False)
+
+    return pd.DataFrame({
+        "value_default": mean_of(earnings, fcf, ebit, history, peers),
+        "value_grouped": mean_of(mean_of(earnings, history, peers), fcf, ebit),
+        "value_no_pe_transforms": mean_of(earnings, fcf, ebit),
+    }, index=frame.index)
+
+
 def _rank_metrics(rows: pd.DataFrame, ranker: str, policy: RankValidationPolicy) -> dict[str, object]:
     if rows.empty or not {"decision_time", "ranker", "score", "net_return"}.issubset(rows.columns):
         return {"status": "unavailable", "reason": "rank/return panel is incomplete"}
@@ -1234,7 +1346,11 @@ def _rank_metrics(rows: pd.DataFrame, ranker: str, policy: RankValidationPolicy)
     turnovers = _turnover(sample, policy.top_n)
     decile_monotone = [all(left <= right + 1e-12 for left, right in zip(path, path[1:])) for path in decile_paths]
     quintile_monotone = [all(left <= right + 1e-12 for left, right in zip(path, path[1:])) for path in quintile_paths]
-    overlap_lag = _overlap_lag(daily_frame["decision_time"].tolist(), policy.holding_period_sessions)
+    windows = _decision_windows(sample)
+    ic_times = daily_frame.loc[daily_frame["rank_ic"].notna(), "decision_time"].tolist()
+    stride, overlap_basis = _overlap_stride(ic_times, windows, policy.holding_period_sessions)
+    ic_inference = mean_inference(ic_values, stride=stride)  # one inference per series (rule E-0)
+    ic_ok = ic_inference.status == "available"
     return {
         "status": "available" if len(ic_values) >= 2 and top_values else "insufficient_evidence",
         "decision_count": len(daily),
@@ -1245,18 +1361,19 @@ def _rank_metrics(rows: pd.DataFrame, ranker: str, policy: RankValidationPolicy)
         "cash_decision_count": len(paired_cash),
         "instrument_observation_count": len(score_values),
         "rank_ic_mean": fmean(ic_values) if ic_values else None,
-        "rank_ic_t": _t_stat(ic_values, max_lag=overlap_lag),
-        "t_stat_method": "newey_west_hac" if overlap_lag > 0 else "classical_non_overlapping",
-        "t_stat_hac_lag": overlap_lag,
-        # Smallest mean IC detectable at 80% power with the t haircut: (t + z_0.8) * sd / sqrt(T).
-        "rank_ic_mde": (
-            (policy.significance_t + NormalDist().inv_cdf(0.8)) * stdev(ic_values) / math.sqrt(len(ic_values))
-            if len(ic_values) >= 2 else None
-        ),
-        # Blocks cover the holding period, counted in decisions: forward returns of the next overlap_lag decisions overlap.
-        "rank_ic_ci": _paired_block_bootstrap(
-            np.asarray(ic_values, dtype=float), ValidationSpec(horizon=overlap_lag + 1), paired_with="zero"
-        ),
+        "rank_ic_t": ic_inference.t_statistic() if ic_ok else None,
+        "t_stat_method": "ar1_adjusted_t_on_non_overlapping_decisions",
+        "t_stat_stride": stride,  # one decision in `stride` is used: the labels of the others overlap a used window
+        "overlap_basis": overlap_basis,
+        # Smallest mean IC detectable at 80% power with the t haircut, on the same error as the t value.
+        "rank_ic_mde": ic_inference.minimum_detectable_effect(power=0.8, critical=policy.significance_t) if ic_ok else None,
+        "rank_ic_ci": {
+            "status": ic_inference.status, "reason": ic_inference.reason, "mean": ic_inference.mean,
+            "standard_error": ic_inference.standard_error, "degrees_of_freedom": ic_inference.degrees_of_freedom,
+            "lower_5": ic_inference.lower(0.95) if ic_ok else None,
+            "upper_95": ic_inference.upper(0.95) if ic_ok else None,
+            "confidence_level": 0.95, "sidedness": "one_sided",
+        },
         "rank_ic_positive_fraction": sum(value > 0 for value in ic_values) / len(ic_values) if ic_values else None,
         "top_net_return_mean": fmean(top_values) if top_values else None,
         "bottom_net_return_mean": fmean(bottom_values) if bottom_values else None,
@@ -1266,7 +1383,10 @@ def _rank_metrics(rows: pd.DataFrame, ranker: str, policy: RankValidationPolicy)
         "excess_vs_benchmark": excess_benchmark,
         "excess_vs_cash": excess_cash,
         "top_minus_bottom_mean": fmean(spread_values) if spread_values else None,
-        "top_minus_bottom_t": _t_stat(spread_values, max_lag=overlap_lag),
+        "top_minus_bottom_t": _t_value(
+            spread_values, daily_frame.loc[daily_frame["top_minus_bottom"].notna(), "decision_time"].tolist(),
+            windows, policy.holding_period_sessions,
+        ),
         # A long-short spread assumes free shorting; a long-only investor cannot earn it.
         "top_minus_bottom_status": "research_only_not_investable",
         "investable_long_only": {
@@ -1330,14 +1450,14 @@ def _neutral_metrics(rows: pd.DataFrame, group_column: str, policy: RankValidati
             daily_spreads.append(fmean(group_spreads))
     if not daily_ics:
         return {"status": "unavailable", "reason": f"{group_column} neutral sample is too small"}
-    neutral_lag = _overlap_lag(daily_times, policy.holding_period_sessions)
+    windows = _decision_windows(rows)
     return {
         "status": "available",
         "decision_count": len(daily_ics),
         "rank_ic_mean": fmean(daily_ics),
-        "rank_ic_t": _t_stat(daily_ics, max_lag=neutral_lag),
+        "rank_ic_t": _t_value(daily_ics, daily_times, windows, policy.holding_period_sessions),
         "top_minus_bottom_mean": fmean(daily_spreads) if daily_spreads else None,
-        "top_minus_bottom_t": _t_stat(daily_spreads, max_lag=_overlap_lag(spread_times, policy.holding_period_sessions)),
+        "top_minus_bottom_t": _t_value(daily_spreads, spread_times, windows, policy.holding_period_sessions),
     }
 
 
@@ -1367,11 +1487,10 @@ def _factor_attribution(
             {
                 "etf_id": valid["instrument_id"].astype(str),
                 "current_weight": valid["instrument_id"].isin(selected["instrument_id"]).astype(float) / len(selected),
-                "market_value_eur": valid["size_value"].map(_float_or_none).astype(float).fillna(1.0)
-                if "size_value" in valid
-                else 1.0,
             }
         )
+        if "size_value" in valid:  # the issuer capitalisation only; a missing one stays missing, never a constant (REAUDIT-025)
+            allocation["issuer_market_cap_eur"] = valid["size_value"].map(_float_or_none).astype(float)
         features = pd.DataFrame(
             {
                 "etf_id": valid["instrument_id"].astype(str),
@@ -1425,7 +1544,13 @@ def _stable_periods(
     c_rows = {str(item["decision_time"]): item for item in challenger.get("per_decision", []) if isinstance(item, Mapping)}
     qv_rows = {str(item["decision_time"]): item for item in qv.get("per_decision", []) if isinstance(item, Mapping)}
     qvm_rows = {str(item["decision_time"]): item for item in qvm.get("per_decision", []) if isinstance(item, Mapping)}
-    common = sorted(set(c_rows) & set(qv_rows) & set(qvm_rows))
+    common = sorted(
+        item for item in set(c_rows) & set(qv_rows) & set(qvm_rows)  # a period without a portfolio return is not stable
+        if all(_finite(row.get(key)) for row, key in (
+            (c_rows[item], "top_net_return"), (c_rows[item], "top_minus_bottom"),
+            (qv_rows[item], "top_net_return"), (qvm_rows[item], "top_net_return"),
+        ))
+    )
     if len(common) < policy.subperiod_count:
         return 0
     stable = 0
@@ -1827,12 +1952,18 @@ def _empty_validation(replay: RankReplayReport, holdout: tuple[str, ...], reason
     )
 
 
+def _record_id_matches(record: Mapping[str, object]) -> bool:
+    body = {key: value for key, value in record.items() if key != "record_id"}
+    return record.get("record_id") == "rankpromo_" + hashlib.sha256(_canonical_json(body)).hexdigest()[:20]
+
+
 def _valid_promotion_record(record: Mapping[str, object] | None) -> bool:
     if not isinstance(record, Mapping):
         return False
     pit = record.get("pit_availability")
     return bool(
-        record.get("schema_version") == 1
+        record.get("schema_version") == 2
+        and _record_id_matches(record)
         and isinstance(record.get("record_id"), str)
         and bool(str(record.get("record_id")).strip())
         and isinstance(record.get("validation_id"), str)
@@ -1855,7 +1986,8 @@ def _valid_stay_on_v3_record(record: Mapping[str, object] | None) -> bool:
         return False
     pit = record.get("pit_availability")
     return bool(
-        record.get("schema_version") == 1
+        record.get("schema_version") == 2
+        and _record_id_matches(record)
         and record.get("status") == "stay_on_v3"
         and record.get("selected_rank") == "v3"
         and isinstance(record.get("record_id"), str)
@@ -1996,7 +2128,7 @@ def _bucket_means(frame: pd.DataFrame, buckets: int) -> list[float]:
 
 
 def _overlap_lag(decision_times: Sequence[object], holding_period_sessions: int) -> int:
-    """Return Newey-West truncation lag when decision dates overlap within the holding period."""
+    """Fallback without label windows: later decisions inside the holding period, by calendar days."""
     if holding_period_sessions <= 1 or len(decision_times) < 3:
         return 0
     parsed = sorted(ts for ts in (_aware_timestamp(item) for item in decision_times) if ts is not None)
@@ -2016,36 +2148,52 @@ def _overlap_lag(decision_times: Sequence[object], holding_period_sessions: int)
     return min(overlaps, max(0, holding_period_sessions - 1), len(parsed) - 2)
 
 
-def _t_stat(values: Sequence[float], *, max_lag: int = 0) -> float | None:
-    if len(values) < 2:
+def _decision_windows(rows: pd.DataFrame) -> dict[str, tuple[pd.Timestamp, pd.Timestamp]] | None:
+    """Label window of each decision time (the union over its rows); None when the frame has no window columns."""
+
+    if not {"forward_window_start", "forward_window_end"} <= set(rows.columns):
         return None
-    xs = [float(value) for value in values]
-    if not all(math.isfinite(x) for x in xs):
-        return None
-    n = len(xs)
-    mean = fmean(xs)
-    if max_lag <= 0:
-        scale = stdev(xs)
-        if not math.isfinite(scale) or scale <= 0:
-            return None
-        value = mean / (scale / math.sqrt(n))
-        return value if math.isfinite(value) else None
-    centered = [x - mean for x in xs]
-    gamma0 = sum(c * c for c in centered) / n
-    if not math.isfinite(gamma0) or gamma0 <= 0.0:
-        return None
-    lags = min(max_lag, n - 1)
-    lrv = gamma0
-    for lag in range(1, lags + 1):
-        weight = 1.0 - lag / (lags + 1)
-        cov = sum(centered[idx] * centered[idx - lag] for idx in range(lag, n)) / n
-        lrv += 2.0 * weight * cov
-    # Finite-sample adjustment n / (n - 1); guard against negative spectral density estimates.
-    adjusted = lrv * (n / (n - 1))
-    if not math.isfinite(adjusted) or adjusted <= 0.0:
-        return None
-    value = mean / math.sqrt(adjusted / n)
-    return value if math.isfinite(value) else None
+    frame = pd.DataFrame({
+        "time": rows["decision_time"].astype(str),
+        "start": pd.to_datetime(rows["forward_window_start"], errors="coerce", utc=True),
+        "end": pd.to_datetime(rows["forward_window_end"], errors="coerce", utc=True),
+    }).dropna()
+    grouped = frame.groupby("time").agg(start=("start", "min"), end=("end", "max"))
+    return {str(time): (row.start, row.end) for time, row in grouped.iterrows()}
+
+
+def _overlap_count(windows: Sequence[tuple[pd.Timestamp, pd.Timestamp]]) -> int:
+    """Largest number of later decisions whose window starts before this window ends (exact, T-D02 columns)."""
+
+    ordered = sorted(windows)
+    return max(
+        (sum(1 for later in ordered[index + 1:] if later[0] < end) for index, (_, end) in enumerate(ordered)),
+        default=0,
+    )
+
+
+def _overlap_stride(
+    times: Sequence[object],
+    windows: Mapping[str, tuple[pd.Timestamp, pd.Timestamp]] | None,
+    holding_period_sessions: int,
+) -> tuple[int, str]:
+    """Stride of the non-overlapping decisions: exact from the label windows, else the calendar approximation."""
+
+    keys = [str(item) for item in times]
+    if windows is not None and all(key in windows for key in keys):
+        return _overlap_count([windows[key] for key in keys]) + 1, "exact_windows"
+    return _overlap_lag(times, holding_period_sessions) + 1, "calendar_approximation"
+
+
+def _t_value(
+    values: Sequence[float],
+    times: Sequence[object],
+    windows: Mapping[str, tuple[pd.Timestamp, pd.Timestamp]] | None,
+    holding_period_sessions: int,
+) -> float | None:
+    stride, _ = _overlap_stride(times, windows, holding_period_sessions)
+    result = mean_inference(values, stride=stride)
+    return result.t_statistic() if result.status == "available" else None
 
 
 def _turnover(rows: pd.DataFrame, top_n: int) -> list[float]:
@@ -2722,6 +2870,8 @@ __all__ = [
     "attach_fundamental_evidence",
     "champion_monitoring_registration",
     "composite_percentile",
+    "value_challengers",
+    "value_dependence",
     "cutover_consumer_evidence",
     "decision_doc_entry",
     "fixed_terminal_holdout",

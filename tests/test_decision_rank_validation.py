@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
+import hashlib
 import json
 import math
 import os
@@ -12,6 +13,7 @@ import sys
 import numpy as np
 import pandas as pd
 
+from etf_cockpit.analysis.decision import rank_validation as rv
 from etf_cockpit.analysis.decision.rank_validation import (
     RankReplayReport,
     RankValidationReport,
@@ -248,9 +250,9 @@ def _replay(inputs):
 
 
 def _promotion_record():
-    return {
-        "schema_version": 1,
-        "record_id": "rankpromo_test",
+    # T-E14 (IT-048): a record is valid only at schema_version 2 with the record_id of its other fields.
+    body = {
+        "schema_version": 2,
         "validation_id": "rankval_test",
         "selected_rank": "balanced_challenger",
         "status": "promoted",
@@ -261,6 +263,12 @@ def _promotion_record():
         "rank_authority": True,
         "execution_allowed": False,
     }
+    return _sealed(body)
+
+
+def _sealed(body):
+    digest = hashlib.sha256(rv._canonical_json(body)).hexdigest()
+    return {**body, "record_id": "rankpromo_" + digest[:20]}
 
 
 def test_pit_replay_excludes_post_decision_data_and_keeps_delisted_members() -> None:
@@ -323,8 +331,10 @@ def test_total_loss_delisting_is_minus_one_net_of_costs() -> None:
 
 
 def test_rank_ic_and_top_minus_bottom_spread_use_net_forward_returns() -> None:
+    # T-E08 (IT-015): a t value needs at least 9 values after the stride; 12 decisions with a 1-session holding period
+    # (was 4 decisions at 2 sessions).
     rows = []
-    for day_number in range(4):
+    for day_number in range(12):
         decision_time = datetime(2024, 1, day_number + 1, tzinfo=timezone.utc).isoformat()
         for instrument_number in range(20):
             score = float(instrument_number)
@@ -343,7 +353,7 @@ def test_rank_ic_and_top_minus_bottom_spread_use_net_forward_returns() -> None:
             )
 
     metrics = rank_validation_metrics(
-        pd.DataFrame(rows), "balanced_challenger", policy=_policy()
+        pd.DataFrame(rows), "balanced_challenger", policy=replace(_policy(), holding_period_sessions=1)
     )
     assert metrics["rank_ic_mean"] == 1.0
     assert metrics["top_minus_bottom_mean"] > 0.0
@@ -429,9 +439,11 @@ def test_rank_ic_does_not_load_scipy_stats_in_a_fresh_interpreter() -> None:
 
 
 def test_promotion_rejects_challenger_below_t_haircut() -> None:
-    dates = [f"2024-01-{day:02d}T23:59:59Z" for day in range(1, 7)]
+    # T-E06 (IT-045): QV replaces v3 only with a positive paired bound, so the holdout has 12 periods with
+    # a ranker-specific wiggle around each mean (a constant difference has no variance and no bound).
+    dates = [f"2024-01-{day:02d}T23:59:59Z" for day in range(1, 13)]
 
-    def metrics(mean, ic_t, spread_t):
+    def metrics(mean, ic_t, spread_t, phase=0.0):
         return {
             "status": "available",
             "net_return_mean": mean,
@@ -441,10 +453,10 @@ def test_promotion_rejects_challenger_below_t_haircut() -> None:
             "per_decision": [
                 {
                     "decision_time": item,
-                    "top_net_return": mean,
+                    "top_net_return": mean + 0.002 * math.sin(index + phase),
                     "top_minus_bottom": 0.01,
                 }
-                for item in dates
+                for index, item in enumerate(dates)
             ],
         }
 
@@ -457,10 +469,10 @@ def test_promotion_rejects_challenger_below_t_haircut() -> None:
             "balanced_challenger": metrics(0.02, 4.0, 4.0),
         },
         holdout={
-            "QV": metrics(0.02, 2.0, 2.0),
-            "QVM": metrics(0.025, 2.0, 2.0),
-            "v3": metrics(0.01, 2.0, 2.0),
-            "balanced_challenger": metrics(0.04, 2.99, 2.5),
+            "QV": metrics(0.02, 2.0, 2.0, 1.0),
+            "QVM": metrics(0.025, 2.0, 2.0, 2.0),
+            "v3": metrics(0.01, 2.0, 2.0, 3.0),
+            "balanced_challenger": metrics(0.04, 2.99, 2.5, 4.0),
         },
         holdout_decision_times=tuple(dates),
         walk_forward_splits=pd.DataFrame(),
@@ -510,9 +522,10 @@ def test_holdout_is_untouched_by_challenger_selection() -> None:
 
 
 def test_promotion_requires_the_development_selected_challenger() -> None:
-    dates = [f"2024-02-{day:02d}T23:59:59Z" for day in range(1, 5)]
+    # T-E06 (IT-045): 12 holdout periods with a ranker-specific wiggle, so that QV beats v3 on a paired bound.
+    dates = [f"2024-02-{day:02d}T23:59:59Z" for day in range(1, 13)]
 
-    def metrics(mean):
+    def metrics(mean, phase=0.0):
         return {
             "status": "available",
             "net_return_mean": mean,
@@ -520,8 +533,8 @@ def test_promotion_requires_the_development_selected_challenger() -> None:
             "rank_ic_t": 10.0,
             "top_minus_bottom_t": 10.0,
             "per_decision": [
-                {"decision_time": item, "top_net_return": mean, "top_minus_bottom": 0.1}
-                for item in dates
+                {"decision_time": item, "top_net_return": mean + 0.001 * math.sin(index + phase), "top_minus_bottom": 0.1}
+                for index, item in enumerate(dates)
             ],
         }
 
@@ -535,10 +548,10 @@ def test_promotion_requires_the_development_selected_challenger() -> None:
             "other_challenger": metrics(0.015),
         },
         holdout={
-            "QV": metrics(0.01),
-            "QVM": metrics(0.02),
-            "v3": metrics(0.005),
-            "other_challenger": metrics(0.2),
+            "QV": metrics(0.01, 1.0),
+            "QVM": metrics(0.02, 2.0),
+            "v3": metrics(0.005, 3.0),
+            "other_challenger": metrics(0.2, 4.0),
         },
         holdout_decision_times=tuple(dates),
         walk_forward_splits=pd.DataFrame(),
@@ -740,13 +753,14 @@ def test_default_off_keeps_all_consumers_on_v3() -> None:
         assert route["rank_score"] == 0.3
         assert route["cutover_active"] is False
 
-    fallback = dict(promotion)
+    fallback = {key: value for key, value in promotion.items() if key != "record_id"}
     fallback.update(
         status="stay_on_v3",
         selected_rank="v3",
         rank_authority=False,
         reason="QV failed against v3 on holdout",
     )
+    fallback = _sealed(fallback)  # T-E14 (IT-048): the record_id follows the changed fields
     recorded = route_consumer_rank(
         "instrument_detail",
         {"v3": 0.3, "QV": 0.2},
@@ -854,9 +868,12 @@ def test_shadow_quality_value_challengers_use_known_versions_and_leave_v3_untouc
     shadow = shadowed["shadow_quality_value"]
     for part in ("development", "holdout"):  # out-of-sample dates only: walk-forward test folds and the terminal holdout
         assert set(shadow[part]) == names
-        for name in names:
-            assert math.isfinite(shadow[part][name]["rank_ic_mean"]), (part, name, shadow[part][name])
-            assert math.isfinite(shadow[part][name]["top_minus_bottom_mean"]), (part, name)
+    for name in names:
+        assert math.isfinite(shadow["development"][name]["rank_ic_mean"]), name
+        assert math.isfinite(shadow["development"][name]["top_minus_bottom_mean"]), name
+        # T-E05b (IT-046): a challenger that was not selected on development has a sealed holdout (was: metrics)
+        assert shadow["holdout"][name]["status"] == "sealed" and shadow["holdout"][name]["reason"] == "holdout_not_released", name
+        assert "rank_ic_mean" not in shadow["holdout"][name], name
     assert set(shadow["holdout_decision_times"]) <= set(times)
     assert shadow["valuation_basis"]["shareholder_yield"].startswith("filing_version_price")  # FINAL-08: the vintage is stated
     assert plain["shadow_quality_value"]["status"] == "unavailable"  # empty period store: stated, never filled

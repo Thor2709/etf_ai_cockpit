@@ -1,7 +1,8 @@
 """Remediation 2026-12-09, work package WP08: statistical validity of the validation protocol.
 
 Expected values come from the Rust oracles of the audit (``oracles/E/e_exact.rs``, ids OE-..), not
-from the code under test. Task ids: T-E01a (E01-*, E07-2), T-E03a (E03-*), T-E04 (E04-*), T-E05a (E05-*, E07-3).
+from the code under test. Task ids: T-E01a (E01-*, E07-2), T-E03a (E03-*), T-E04 (E04-*), T-E05a (E05-*, E07-3), T-L04a/b (L04-1..7),
+T-E01b (E01-7), T-L02 (L02-*), T-L03 (L03-*), T-L04c (L04-8..10).
 """
 
 from __future__ import annotations
@@ -235,6 +236,8 @@ def test_e03_4_the_basis_and_the_assumption_are_published(tmp_path) -> None:
         "observations": 18, "stride": 5, "trials": 3,
         "trial_count_basis": "registered_trials_no_dependence_discount",
         "assumption": "non_overlapping_labels_are_serially_independent",
+        # T-L03 (AUD-029.b, AUD-029.e): the exact-dict pin gets the two new basis keys; the other values are unchanged.
+        "stride_phase": 0, "annualisation": "none_ratio_per_label",
     }
 
 
@@ -287,7 +290,7 @@ def test_e04_4_the_protocol_applies_the_thresholds(tmp_path, monkeypatch) -> Non
 
     def run(root, dsr, pbo, q):
         monkeypatch.setattr(protocol, "_deflated_sharpe", lambda *args, **kwargs: dsr)
-        monkeypatch.setattr(protocol, "_pbo_probability", lambda *args, **kwargs: (pbo, None))
+        monkeypatch.setattr(protocol, "_pbo_probability", lambda *args, **kwargs: (pbo, None, None))  # T-L02 (AUD-028): a third value, the split basis
         monkeypatch.setattr(protocol, "_by_adjusted", lambda p_values: [q] * len(p_values))
         return _registered(root, scores, spec, **options)
 
@@ -672,3 +675,177 @@ def test_s02_10_minimum_detectable_effect() -> None:
     long = [*SERIES_A, *SERIES_B, 0.01, 0.02]
     assert len(long) == 26
     assert evaluate_claim({"VWCE": long, "VUSA": long})["benchmarks"]["VWCE"]["mde_basis"] == "formula"
+
+
+# ----- T-E01b: the percentile block bootstrap is gone ----------------------------------------------
+
+def test_e01_7_the_bootstrap_functions_are_deleted_and_the_version_is_v2() -> None:
+    from etf_cockpit.validation import protocol
+
+    assert not hasattr(protocol, "_paired_block_bootstrap") and not hasattr(protocol, "_bootstrap_indices")
+    assert protocol.VALIDATION_PROTOCOL_VERSION == "validation-protocol.v2"
+
+
+def test_e01_7_the_tuner_does_not_reuse_a_judgement_written_under_v1(tmp_path, monkeypatch) -> None:
+    from etf_cockpit.data.local_storage import TransactionalStore
+    from etf_cockpit.validation import optimisation
+
+    registry, defaults, dates = _tuner_setup()
+    target = _planted_target(registry)
+    _tuner_run(tmp_path, "planted", registry, defaults, dates, target=target, **_PLANTED_SHAPE)
+    with TransactionalStore(tmp_path) as store:
+        keys = {row.entity_id for row in store.list(optimisation._ENTITY_JUDGEMENT)}
+    assert len(keys) == 1
+    monkeypatch.setattr(optimisation, "VALIDATION_PROTOCOL_VERSION", "validation-protocol.v1")
+    _tuner_run(tmp_path, "planted", registry, defaults, dates, target=target, **_PLANTED_SHAPE)
+    with TransactionalStore(tmp_path) as store:
+        assert len({row.entity_id for row in store.list(optimisation._ENTITY_JUDGEMENT)}) == 2
+
+
+# ----- T-L02: CSCV purge on both sides --------------------------------------------------------------
+
+def _cscv_sets(rows: int, purge: int, embargo: int) -> list[np.ndarray]:
+    from itertools import combinations
+
+    from etf_cockpit.validation.protocol import _cscv_training_rows
+
+    blocks = np.array_split(np.arange(rows), 10)
+    return [_cscv_training_rows(blocks, chosen, purge, embargo) for chosen in combinations(range(10), 5)]
+
+
+def test_l02_1_training_rows_of_the_252_splits() -> None:
+    short = [rows for rows in _cscv_sets(120, 19, 0) if rows.size]
+    assert len(short) == 130 and min(map(len, short)) == 5
+    assert np.mean([len(rows) for rows in short]) == pytest.approx(11.69, abs=0.01)
+    long = _cscv_sets(400, 19, 0)
+    assert all(rows.size for rows in long) and len(long) == 252
+    assert min(map(len, long)) == 29 and np.mean([len(rows) for rows in long]) == pytest.approx(105.0, abs=1e-9)
+
+
+@pytest.mark.parametrize("rows", [40, 120, 400])
+@pytest.mark.parametrize("horizon", [1, 5, 20])
+@pytest.mark.parametrize("embargo", [0, 3, 30])
+def test_l02_2_no_label_links_a_training_row_and_a_test_row(rows, horizon, embargo) -> None:
+    from itertools import combinations
+
+    from etf_cockpit.validation.protocol import _cscv_training_rows
+
+    blocks = np.array_split(np.arange(rows), 10)
+    for chosen in combinations(range(10), 5):
+        train = _cscv_training_rows(blocks, chosen, horizon - 1, embargo)
+        test = np.concatenate([blocks[index] for index in range(10) if index not in chosen])
+        for row in train:
+            before = test[test < row]
+            after = test[test > row]
+            if after.size:
+                assert after.min() - row >= horizon
+            if before.size:
+                assert row - before.max() >= max(horizon, embargo + 1)
+
+
+def _noise_family(rows: int):
+    base = np.random.default_rng(7).normal(size=(12, 419))
+    return {f"t{index:02d}": np.convolve(base[index], np.ones(20), mode="valid")[:rows] for index in range(12)}
+
+
+def test_l02_3_the_probability_on_the_noise_fixture() -> None:
+    from etf_cockpit.validation.protocol import _pbo_probability
+
+    assert _pbo_probability(_noise_family(120), purge=19, embargo=0)[0] == pytest.approx(30 / 130, abs=1e-12)
+    assert _pbo_probability(_noise_family(400), purge=19, embargo=0)[0] == pytest.approx(145 / 252, abs=1e-12)
+    assert _pbo_probability(_noise_family(400), purge=0, embargo=0)[0] == pytest.approx(136 / 252, abs=1e-12)
+
+
+def test_l02_4_the_basis_of_the_split_is_published(tmp_path) -> None:
+    from etf_cockpit.validation.protocol import _pbo_probability
+
+    probability, reason, basis = _pbo_probability(_noise_family(120), purge=19, embargo=0)
+    assert reason is None and probability is not None
+    assert basis == {"purge_rows_each_side": 19, "embargo_rows": 0, "splits_total": 252, "splits_used": 130,
+                     "minimum_training_rows": 5}
+    rng = np.random.default_rng(8)
+    baseline = rng.normal(0.0005, 0.01, 150)
+    scores = {"baseline": baseline, "candidate": baseline + rng.normal(0.001, 0.003, 150), "other": rng.normal(0.0, 0.01, 150)}
+    report = _registered(tmp_path, scores, _spec(n_splits=3, test_size=30, final_test_size=10, horizon=5, periods_per_year=52))
+    published = report.uncertainty["pbo_basis"]
+    assert set(published) == {"purge_rows_each_side", "embargo_rows", "splits_total", "splits_used", "minimum_training_rows"}
+    assert published["purge_rows_each_side"] == 4 and published["embargo_rows"] == 0 and published["splits_total"] == 252
+
+
+# ----- T-L03: stride phase and annualisation labels -----------------------------------------------
+
+def _dsr_report(root, periods_per_year):
+    rng = np.random.default_rng(8)
+    baseline = rng.normal(0.0005, 0.01, 150)
+    scores = {"baseline": baseline, "candidate": baseline + rng.normal(0.001, 0.003, 150), "other": rng.normal(0.0, 0.01, 150)}
+    return _registered(root, scores, _spec(n_splits=3, test_size=30, final_test_size=10, horizon=5, periods_per_year=periods_per_year))
+
+
+def test_l03_1_the_basis_names_the_phase_and_the_annualisation(tmp_path) -> None:
+    report = _dsr_report(tmp_path, 52)
+    assert report.deflated_sharpe is not None
+    basis = report.uncertainty["deflated_sharpe_basis"]
+    assert basis["stride_phase"] == 0 and basis["annualisation"] == "none_ratio_per_label"
+
+
+def test_l03_2_the_ratio_does_not_depend_on_the_annualisation(tmp_path) -> None:
+    twelve = _dsr_report(tmp_path / "a", 12)
+    daily = _dsr_report(tmp_path / "b", 252)
+    assert twelve.deflated_sharpe is not None and twelve.deflated_sharpe == pytest.approx(daily.deflated_sharpe, abs=1e-15)
+    missing = _dsr_report(tmp_path / "c", None)
+    assert missing.deflated_sharpe is None
+    assert missing.uncertainty["unavailable_reasons"]["deflated_sharpe"] == "periods_per_year_required"
+
+
+# ----- T-L04c: the registry fails closed -----------------------------------------------------------
+
+def test_l04_8_a_holdout_use_needs_its_window(tmp_path) -> None:
+    from etf_cockpit.features.training_centre import TrainingRegistryError
+
+    registry = _gate_run(tmp_path, run_id="record")
+    with pytest.raises(TypeError):
+        registry.record_validation_holdout_use("h", run_id="record", candidate_id="a", comparator_ids=("b",))
+    for bad in ([], ["not-a-date"]):
+        with pytest.raises(TrainingRegistryError):
+            registry.record_validation_holdout_use("h", run_id="record", candidate_id="a", comparator_ids=("b",), holdout_dates=bad)
+    row = registry.record_validation_holdout_use(
+        "h", run_id="record", candidate_id="a", comparator_ids=("b",), holdout_dates=["2026-01-05", "2026-01-06"])
+    assert row["holdout_dates"] == ["2026-01-05", "2026-01-06"] and row["holdout_fingerprint"]
+    other = registry.create_experiment("other-experiment")
+    registry.create_run(str(other["experiment_id"]), run_id="later", dataset_hash="e" * 64, feature_hash="b" * 64,
+                        code_hash="c" * 64, environment_hash="d" * 64)
+    scores = {"baseline": np.full(80, 0.01), "a": np.full(80, 0.02)}
+    later = registry.evaluate_validation_trials("later", scores, **_gate_options(holdout_id="h2"))
+    assert later.holdout_status == "scored"
+    assert not any(warning.startswith("holdout_window") for warning in later.warnings)
+
+
+def test_l04_9_a_stored_row_without_dates_blocks_later_holdouts(tmp_path) -> None:
+    from etf_cockpit.data.local_storage import TransactionalStore
+    from etf_cockpit.features.training_centre import _ENTITY_RUN
+
+    registry = _gate_run(tmp_path, run_id="legacy")
+    with TransactionalStore(tmp_path) as store, store.transaction() as connection:  # a row as old code wrote it
+        registry._append_holdout_use(store, connection, store.get(_ENTITY_RUN, "legacy").payload, "old", "a", ("b",))
+    other = registry.create_experiment("other-experiment")
+    registry.create_run(str(other["experiment_id"]), run_id="later", dataset_hash="e" * 64, feature_hash="b" * 64,
+                        code_hash="c" * 64, environment_hash="d" * 64)
+    scores = {"baseline": np.full(80, 0.01), "a": np.full(80, 0.02)}
+    blocked = registry.evaluate_validation_trials("later", scores, **_gate_options(holdout_id="new"))
+    assert blocked.holdout_status == "unavailable" and "holdout_window_history_unverifiable" in blocked.warnings
+
+
+def test_l04_10_trial_ids_must_be_strings(tmp_path) -> None:
+    from etf_cockpit.features.training_centre import _ENTITY_VALIDATION_TRIAL
+    from etf_cockpit.validation.protocol import _evaluate_trials
+
+    rng = np.random.default_rng(4)
+    first, second, third = (rng.normal(0.0, 0.01, 80) for _ in range(3))
+    with pytest.raises(ValueError, match="trial ids must be strings"):
+        _evaluate_trials({1: first, "1": second, "2": third}, spec=_spec())
+    registry = _gate_run(tmp_path, run_id="ids")
+    with pytest.raises(ValueError, match="trial ids must be strings"):
+        registry.evaluate_validation_trials("ids", {1: first, "1": second}, **_gate_options())
+    assert registry._list(_ENTITY_VALIDATION_TRIAL) == ()
+    report = _evaluate_trials({"1": first, "2": third}, spec=_spec())
+    assert [trial.trial_id for trial in report.trials] == ["1", "2"]

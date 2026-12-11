@@ -20,6 +20,7 @@ from etf_cockpit.data.fx_data import _parse_currency_pairs
 from etf_cockpit.features.regime import _candidate_pct_above_sma200
 from etf_cockpit.portfolio.attribution import _xirr as attribution_xirr
 from etf_cockpit.portfolio.valuation import _xirr as valuation_xirr
+from etf_cockpit.validation.inference import mean_inference
 
 
 # --- N01: regime._candidate_pct_above_sma200 duplicate-row double-counting ---
@@ -154,25 +155,14 @@ def test_n03_rank_validation_t_stat_uses_hac_for_overlapping_decision_dates() ->
             "benchmark_net_return": 0.0, "cash_net_return": 0.0, "round_trip_cost_bps": 10.0,
         })
     metrics = rank_validation_metrics(pd.DataFrame(rows), "QV", policy=policy)
-    hac_t = metrics["top_minus_bottom_t"]
-    assert hac_t is not None and math.isfinite(hac_t)
-    # Independent textbook Newey-West (1987) Bartlett-kernel oracle at lag = 20.
-    n = len(overlap_spread)
-    xc = overlap_spread - overlap_spread.mean()
-    lrv = float(np.dot(xc, xc) / n)
-    L = 20
-    for lag in range(1, L + 1):
-        w = 1.0 - lag / (L + 1)
-        lrv += 2.0 * w * float(np.dot(xc[lag:], xc[:-lag]) / n)
-    expected_hac_t = float(overlap_spread.mean() / math.sqrt((lrv * (n / (n - 1))) / n))
-    assert metrics["t_stat_method"] == "newey_west_hac"
-    assert metrics["t_stat_hac_lag"] == 20
-    assert hac_t == pytest.approx(expected_hac_t, rel=1e-9)
-    # Naive IID t (9.40) falsely cleared policy.significance_t (3.0); HAC t (2.75) blocks false promotion.
-    assert hac_t < policy.significance_t
-    assert hac_t < naive_t * 0.5
+    # T-E08 (IT-015, CONSOL-068): was a Newey-West t at lag 20; now one decision in 21 is used (stride = lag + 1), and
+    # a series of fewer than 9 values after the stride has no t value, so the inflated naive t cannot clear the haircut.
+    assert metrics["top_minus_bottom_t"] is None
+    assert metrics["t_stat_method"] == "ar1_adjusted_t_on_non_overlapping_decisions"
+    assert metrics["t_stat_stride"] == 21 and metrics["overlap_basis"] == "calendar_approximation"
+    assert "t_stat_hac_lag" not in metrics
 
-    # Non-overlapping control (dates spaced 35 calendar days apart > 21 sessions): lag = 0, exact classical t.
+    # Non-overlapping control (dates spaced 35 calendar days apart > 21 sessions): stride 1, the t of the inference.
     non_overlap_dates = [pd.Timestamp("2020-01-01", tz="UTC") + pd.Timedelta(days=35 * i) for i in range(10)]
     vals = [0.01, 0.02, -0.005, 0.015, 0.025, 0.01, 0.03, 0.005, 0.02, 0.012]
     no_rows = []
@@ -181,9 +171,8 @@ def test_n03_rank_validation_t_stat_uses_hac_for_overlapping_decision_dates() ->
         no_rows.append({"ranker": "QV", "decision_time": ts, "instrument_id": "A", "score": 1.0, "net_return": sp, "benchmark_net_return": 0.0, "cash_net_return": 0.0, "round_trip_cost_bps": 10.0})
         no_rows.append({"ranker": "QV", "decision_time": ts, "instrument_id": "B", "score": 0.0, "net_return": 0.0, "benchmark_net_return": 0.0, "cash_net_return": 0.0, "round_trip_cost_bps": 10.0})
     no_metrics = rank_validation_metrics(pd.DataFrame(no_rows), "QV", policy=policy)
-    arr = np.asarray(vals, dtype=float)
-    assert no_metrics["t_stat_hac_lag"] == 0
-    assert no_metrics["top_minus_bottom_t"] == pytest.approx(float(arr.mean() / (arr.std(ddof=1) / math.sqrt(len(arr)))), rel=1e-9)
+    assert no_metrics["t_stat_stride"] == 1
+    assert no_metrics["top_minus_bottom_t"] == pytest.approx(mean_inference(vals).t_statistic(), rel=1e-12)
 
 
 # --- N04: fx_data._parse_currency_pairs rejects minor-unit currencies --------
