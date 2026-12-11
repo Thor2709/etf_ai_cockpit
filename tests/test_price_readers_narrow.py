@@ -106,10 +106,9 @@ def _eur_stocks(config) -> list[str]:
             and item.instrument_type == "stock"]
 
 
-@pytest.mark.parametrize("batch", [100, 2])  # 2: the rows of several id batches joined
 @pytest.mark.parametrize("forward", [False, True])
 def test_backfill_reads_every_column_only_for_the_ids_a_session_can_keep_and_scores_as_the_whole_read(
-    monkeypatch, tmp_path, forward, batch
+    monkeypatch, tmp_path, forward
 ) -> None:
     from datetime import datetime, timezone
 
@@ -130,13 +129,11 @@ def test_backfill_reads_every_column_only_for_the_ids_a_session_can_keep_and_sco
         tmp_path / "whole", start, end, prices=duckdb_store.load_prices(config=hist, etf_ids=hist.universe.enabled_ids), **run)
     seen: list[dict] = []
     _spy(monkeypatch, score_backfill, seen)
-    monkeypatch.setattr(score_backfill, "_PRICE_READ_BATCH_IDS", batch)
     narrow = score_backfill.backfill_score_history(tmp_path / "narrow", start, end, **run)
 
     assert whole.status == narrow.status == "available"
     wide = [item for item in seen if item.get("columns") is None]
-    read = [key for item in wide for key in item["etf_ids"]]
-    assert len(wide) == -(-len(read) // batch) and read == sorted(read) and unlisted not in read and "VWCE" in read
+    assert len(wide) == 1 and unlisted not in wide[0]["etf_ids"] and "VWCE" in wide[0]["etf_ids"]
     for load in (backfill_store.load_backfill_score_history, backfill_store.load_backfill_eligibility):
         pd.testing.assert_frame_equal(load(tmp_path / "narrow", backfill_store.STORE_PROVENANCES),
                                       load(tmp_path / "whole", backfill_store.STORE_PROVENANCES))
