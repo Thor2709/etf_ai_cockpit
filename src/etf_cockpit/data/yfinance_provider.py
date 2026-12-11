@@ -88,6 +88,9 @@ class YFinanceProvider(DataProvider, PriceProvider):
         self.instrument_metadata = instrument_metadata or {}
         self.retrieval_root = Path(retrieval_root) if retrieval_root is not None else None
         self.session = session
+        # Instrument ids that always get their history call, whatever the quote says (live symbols the quote
+        # does not know, renamed symbols). Set by the caller; empty by default.
+        self.always_fetch: set[str] = set()
 
     @classmethod
     def from_config(cls, config: AppConfig) -> "YFinanceProvider":
@@ -123,6 +126,8 @@ class YFinanceProvider(DataProvider, PriceProvider):
             start = years_before(end, 1)
             # A listing probe does not publish prices or claim action evidence.
             return not self._download_one(symbol=symbol, etf_id=symbol, start_date=start, end_date=end).empty
+        except YahooRateLimited:
+            raise  # unknown, not "not listed"
         except Exception:
             return False
 
@@ -144,13 +149,13 @@ class YFinanceProvider(DataProvider, PriceProvider):
 
         if self.session is None:
             self.session = _new_session()
-        _PACER.start_run()
-        # Yahoo's quote answers only symbols it knows: the others get no history call.
+        # Yahoo's quote prices only symbols it knows: the others get no history call, unless the caller names them.
         quotes, unknown = _fetch_quotes(self.session, list(dict.fromkeys(symbol_map.values())))
+        unknown -= {symbol_map[etf_id] for etf_id in self.always_fetch if etf_id in symbol_map}
         _seed_tz_cache(quotes)
 
         def download(yahoo_symbol: str) -> pd.DataFrame:
-            frame = self._download_one(
+            return self._download_one(
                 symbol=yahoo_symbol,
                 etf_id=yahoo_symbol,
                 start_date=start_date,
@@ -158,10 +163,6 @@ class YFinanceProvider(DataProvider, PriceProvider):
                 require_actions=True,
                 quote_currency=(quotes.get(yahoo_symbol) or {}).get("currency"),
             )
-            if frame.empty and _PACER.exhausted:
-                # yf.download hides the refused request as an empty frame: a failure, never "no rows".
-                raise YahooRateLimited(f"Yahoo blocked this IP {_PACER.max_blocks} times in this run")
-            return frame
 
         retrieval_root = self.retrieval_root
         retriever = BatchRetriever[pd.DataFrame](
@@ -394,6 +395,9 @@ class YFinanceProvider(DataProvider, PriceProvider):
             **({"session": self.session} if self.session is not None else {}),
         )
         if frame is None or frame.empty:
+            if _PACER.exhausted:
+                # yf.download hides the refused request as an empty frame: a failure, never "no rows".
+                raise YahooRateLimited(f"Yahoo blocked this IP {_PACER.max_blocks} times")
             return pd.DataFrame()
         frame = _flatten_download_frame(frame)
         if require_actions and not {"Dividends", "Stock Splits"} <= set(frame.columns):
@@ -560,32 +564,37 @@ class YahooPacer:
 
     Measured 2026-12-11: Yahoo allows about 9.2 calls/s per IP over all endpoints and answers HTTP 429
     for 60-70 s when the budget is spent. A block stops every call for ``pause_seconds`` and lowers the
-    rate by 1 call/s (floor 1). After ``max_blocks`` blocks in a run no call is sent any more.
+    rate by 1 call/s (floor 1). After ``max_blocks`` blocks no call is sent any more. Rate and block count
+    go back to the start when the last block is more than ``reset_seconds`` ago.
     """
 
     def __init__(self, rate: float = 8.0, *, pause_seconds: float = 70.0, max_blocks: int = 4,
+                 reset_seconds: float = 600.0,
                  clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep) -> None:
         self.start_rate, self.pause_seconds, self.max_blocks = rate, pause_seconds, max_blocks
-        self.clock, self.sleep = clock, sleep
+        self.reset_seconds, self.clock, self.sleep = reset_seconds, clock, sleep
+        self.rate, self.blocks = rate, 0
         self._lock = threading.Lock()
         self._next = self._block_start = self._pause_until = float("-inf")
-        self.start_run()
 
-    def start_run(self) -> None:
-        """New rate and block count; a pause still running from an earlier run is kept."""
-        with self._lock:
+    def _expire(self) -> None:
+        """Call with the lock held."""
+        if self.blocks and self.clock() - self._block_start > self.reset_seconds:
             self.rate, self.blocks = self.start_rate, 0
 
     @property
     def exhausted(self) -> bool:
-        return self.blocks >= self.max_blocks
+        with self._lock:
+            self._expire()
+            return self.blocks >= self.max_blocks
 
     def acquire(self) -> float:
         """Wait for the next free slot; return the send time."""
         while True:
             with self._lock:
-                if self.exhausted:
-                    raise YahooRateLimited(f"Yahoo blocked this IP {self.blocks} times in this run")
+                self._expire()
+                if self.blocks >= self.max_blocks:
+                    raise YahooRateLimited(f"Yahoo blocked this IP {self.blocks} times")
                 now = self.clock()
                 wait = max(self._next, self._pause_until) - now
                 if wait <= 0:
@@ -615,12 +624,19 @@ def _paced(session: Any, pacer: YahooPacer) -> Any:
         while True:
             sent_at = pacer.acquire()
             response = send(*args, **kwargs)
-            if getattr(response, "status_code", None) != 429:
+            if not _refused(response, kwargs.get("url", args[1] if len(args) > 1 else "")):
                 return response
             pacer.blocked(sent_at)
 
     session.request = request  # Session.get/post call self.request
     return session
+
+
+def _refused(response: Any, url: object) -> bool:
+    """HTTP 429, or a crumb body saying "Too Many Requests" (yfinance raises YFRateLimitError for it at any status)."""
+    if getattr(response, "status_code", None) == 429:
+        return True
+    return "getcrumb" in str(url) and "Too Many Requests" in str(getattr(response, "text", ""))
 
 
 def _new_session() -> Any:
@@ -639,7 +655,8 @@ _QUOTE_BATCH = 500
 def _fetch_quotes(session: Any, symbols: list[str]) -> tuple[dict[str, dict], set[str]]:
     """Yahoo v7 quotes in batches of 500: (quote per symbol, symbols unknown to Yahoo).
 
-    Only a successful batch can call a symbol unknown; a failed batch keeps all its symbols."""
+    A symbol without a record or with a record without ``regularMarketPrice`` (a shell for a dead symbol) is
+    unknown. Only a successful batch with at least one matching record decides; any other batch keeps all its symbols."""
     quotes: dict[str, dict] = {}
     unknown: set[str] = set()
     for offset in range(0, len(symbols), _QUOTE_BATCH):
@@ -651,11 +668,14 @@ def _fetch_quotes(session: Any, symbols: list[str]) -> tuple[dict[str, dict], se
             if answer.get("error") or not isinstance(answer.get("result"), list):
                 raise ValueError("bad quote payload")
             found = {str(quote["symbol"]).upper(): quote for quote in answer["result"]}
+            if not any(symbol.upper() in found for symbol in batch):
+                raise ValueError("no quote record for this batch")
         except Exception:
             continue
         for symbol in batch:
-            if symbol.upper() in found:
-                quotes[symbol] = found[symbol.upper()]
+            quote = found.get(symbol.upper())
+            if quote is not None and quote.get("regularMarketPrice") is not None:
+                quotes[symbol] = quote
             else:
                 unknown.add(symbol)
     return quotes, unknown

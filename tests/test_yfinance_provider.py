@@ -3,6 +3,8 @@ from __future__ import annotations
 import sys
 import threading
 from datetime import date
+
+import pytest
 from types import SimpleNamespace
 
 import pandas as pd
@@ -289,7 +291,7 @@ def _yahoo_with_quotes(download, quotes: list[dict] | None, *, tz_cache: _TzCach
 
 def test_quoted_dead_symbol_gets_no_history_call_and_is_reported(monkeypatch) -> None:
     calls: list[str] = []
-    yahoo = _yahoo_with_quotes(lambda symbol, **kwargs: calls.append(symbol) or _bar(), [{"symbol": "LIVE.DE"}])
+    yahoo = _yahoo_with_quotes(lambda symbol, **kwargs: calls.append(symbol) or _bar(), [{"symbol": "LIVE.DE", "regularMarketPrice": 10.2}])
     monkeypatch.setitem(sys.modules, "yfinance", yahoo)
     provider = YFinanceProvider(ProviderSection(symbols_map={"LIVE": "LIVE.DE", "DEAD": "DEAD.DE"}), retry_cooldown_seconds=0)
 
@@ -317,8 +319,8 @@ def test_failed_quote_batch_downloads_all_its_symbols(monkeypatch) -> None:
 
 def test_quote_seeds_a_missing_time_zone_and_keeps_an_existing_one(monkeypatch) -> None:
     cache = _TzCache({"OLD.DE": "Europe/Berlin"})
-    quotes = [{"symbol": "NEW.PA", "exchangeTimezoneName": "Europe/Paris"},
-              {"symbol": "OLD.DE", "exchangeTimezoneName": "America/New_York"}]
+    quotes = [{"symbol": "NEW.PA", "regularMarketPrice": 10.2, "exchangeTimezoneName": "Europe/Paris"},
+              {"symbol": "OLD.DE", "regularMarketPrice": 10.2, "exchangeTimezoneName": "America/New_York"}]
     monkeypatch.setitem(sys.modules, "yfinance", _yahoo_with_quotes(lambda symbol, **kwargs: _bar(), quotes, tz_cache=cache))
     provider = YFinanceProvider(ProviderSection(symbols_map={"NEW": "NEW.PA", "OLD": "OLD.DE"}))
 
@@ -333,7 +335,7 @@ def test_quote_currency_scales_pence_without_a_fast_info_call(monkeypatch) -> No
         index=pd.to_datetime(["2026-06-25"]),
     )
     tickers: list[str] = []
-    yahoo = _yahoo_with_quotes(lambda symbol, **kwargs: pence, [{"symbol": "UK.L", "currency": "GBp"}],
+    yahoo = _yahoo_with_quotes(lambda symbol, **kwargs: pence, [{"symbol": "UK.L", "regularMarketPrice": 5000.0, "currency": "GBp"}],
                                Ticker=lambda symbol, **kwargs: tickers.append(symbol))
     monkeypatch.setitem(sys.modules, "yfinance", yahoo)
     provider = YFinanceProvider(ProviderSection(symbols_map={"UK": "UK.L"}), instrument_metadata={"UK": {"currency": "GBp"}})
@@ -381,14 +383,15 @@ def test_pacer_spaces_calls_at_its_rate_across_threads() -> None:
     from etf_cockpit.data import yfinance_provider as yp
 
     clock = _FakeClock()
-    http = yp._paced(_FakeHttp(clock, []), yp.YahooPacer(8.0, clock=clock, sleep=clock.sleep))
-    threads = [threading.Thread(target=lambda: [http.get(f"u{i}") for i in range(5)]) for _ in range(3)]
+    pacer = yp.YahooPacer(8.0, clock=clock, sleep=clock.sleep)
+    sent: list[float] = []  # the send times the pacer hands out, not a later read of the shared fake clock
+    threads = [threading.Thread(target=lambda: [sent.append(pacer.acquire()) for _ in range(5)]) for _ in range(3)]
     for thread in threads:
         thread.start()
     for thread in threads:
         thread.join()
 
-    times = sorted(sent for _, sent in http.sent)
+    times = sorted(sent)
     assert len(times) == 15
     assert min(b - a for a, b in zip(times, times[1:])) >= 1 / 8 - 1e-9
 
@@ -415,7 +418,8 @@ def test_one_429_pauses_every_thread_lowers_the_rate_and_resends_the_call() -> N
     assert pacer.rate == 7.0 and pacer.blocks == 1
 
 
-def test_four_blocks_fail_the_remaining_symbols_instead_of_empty(monkeypatch) -> None:
+def _run_into_four_blocks(monkeypatch):
+    """A price run where Yahoo answers every request with HTTP 429: (provider, pacer, fake http, result)."""
     from etf_cockpit.data import yfinance_provider as yp
 
     clock = _FakeClock()
@@ -433,8 +437,11 @@ def test_four_blocks_fail_the_remaining_symbols_instead_of_empty(monkeypatch) ->
     monkeypatch.setitem(sys.modules, "yfinance", SimpleNamespace(download=download))
     provider = YFinanceProvider(ProviderSection(symbols_map={"A": "A.DE", "B": "B.DE", "C": "C.DE"}),
                                 session=yp._paced(fake, pacer), retry_cooldown_seconds=0)
+    return provider, pacer, fake, provider.fetch_prices([], date(2026, 6, 1), date(2026, 6, 30))
 
-    result = provider.fetch_prices([], date(2026, 6, 1), date(2026, 6, 30))
+
+def test_four_blocks_fail_the_remaining_symbols_instead_of_empty(monkeypatch) -> None:
+    provider, pacer, fake, result = _run_into_four_blocks(monkeypatch)
 
     assert result.status == "error" and result.data is None
     for etf_id in ("A", "B", "C"):
@@ -443,3 +450,115 @@ def test_four_blocks_fail_the_remaining_symbols_instead_of_empty(monkeypatch) ->
     # 4 workers share the pacer: calls in flight when a block starts count as that block, not as new ones.
     assert pacer.blocks == 4 and pacer.rate == 4.0
     assert 4 <= len(fake.sent) <= 4 * 4  # at most one call per worker per block, none after the 4th
+
+
+def test_exhausted_pacer_is_reported_as_rate_limit_by_fetch_fx_and_validate_symbol(monkeypatch) -> None:
+    from etf_cockpit.data import yfinance_provider as yp
+
+    provider, _, _, _ = _run_into_four_blocks(monkeypatch)
+
+    fx = provider.fetch_fx(["EUR/USD"], date(2026, 6, 1), date(2026, 6, 30))
+
+    assert "EUR/USD: [throttled] YahooRateLimited" in fx.message
+    assert "no rows returned" not in fx.message
+    with pytest.raises(yp.YahooRateLimited):
+        provider.validate_symbol("A.DE")
+
+
+def test_quote_record_without_a_price_counts_as_unknown(monkeypatch) -> None:
+    calls: list[str] = []
+    quotes = [{"symbol": "LIVE.DE", "regularMarketPrice": 10.2}, {"symbol": "SHELL.DE", "quoteType": "NONE"}]
+    monkeypatch.setitem(sys.modules, "yfinance", _yahoo_with_quotes(lambda symbol, **kwargs: calls.append(symbol) or _bar(), quotes))
+    provider = YFinanceProvider(ProviderSection(symbols_map={"LIVE": "LIVE.DE", "SHELL": "SHELL.DE"}))
+
+    result = provider.fetch_prices([], date(2026, 6, 1), date(2026, 6, 30))
+
+    assert calls == ["LIVE.DE"]
+    assert "SHELL/SHELL.DE: unknown to Yahoo quote" in result.message
+
+
+def test_named_instruments_get_their_history_call_whatever_the_quote_says(monkeypatch) -> None:
+    calls: list[str] = []
+    quotes = [{"symbol": "LIVE.DE", "regularMarketPrice": 10.2}, {"symbol": "SHELL.DE", "quoteType": "NONE"}]
+    monkeypatch.setitem(sys.modules, "yfinance", _yahoo_with_quotes(lambda symbol, **kwargs: calls.append(symbol) or _bar(), quotes))
+    provider = YFinanceProvider(ProviderSection(symbols_map={"LIVE": "LIVE.DE", "SHELL": "SHELL.DE", "GONE": "GONE.AX"}))
+    provider.always_fetch = {"SHELL", "GONE"}
+
+    result = provider.fetch_prices([], date(2026, 6, 1), date(2026, 6, 30))
+
+    assert sorted(calls) == ["GONE.AX", "LIVE.DE", "SHELL.DE"]
+    assert result.ok, result.message
+
+
+def test_quote_answer_with_no_matching_record_is_a_failed_batch(monkeypatch) -> None:
+    calls: list[str] = []
+    monkeypatch.setitem(sys.modules, "yfinance", _yahoo_with_quotes(lambda symbol, **kwargs: calls.append(symbol) or _bar(), []))
+    provider = YFinanceProvider(ProviderSection(symbols_map={"A": "A.DE", "B": "B.DE"}))
+
+    result = provider.fetch_prices([], date(2026, 6, 1), date(2026, 6, 30))
+
+    assert sorted(calls) == ["A.DE", "B.DE"]
+    assert result.ok, result.message
+
+
+def test_quote_sweep_asks_500_symbols_per_call_and_covers_every_symbol(monkeypatch) -> None:
+    calls: list[str] = []
+    symbols = {f"I{i}": f"S{i}.DE" for i in range(501)}
+    quotes = [{"symbol": symbol, "regularMarketPrice": 10.2} for symbol in symbols.values()]
+    yahoo = _yahoo_with_quotes(lambda symbol, **kwargs: calls.append(symbol) or _bar(), quotes)
+    monkeypatch.setitem(sys.modules, "yfinance", yahoo)
+
+    result = YFinanceProvider(ProviderSection(symbols_map=symbols)).fetch_prices([], date(2026, 6, 1), date(2026, 6, 30))
+
+    assert [len(batch.split(",")) for batch in yahoo.asked] == [500, 1]
+    assert yahoo.asked[1] == "S500.DE"
+    assert len(calls) == 501 and result.ok
+
+
+def test_quote_matches_symbols_without_regard_to_case(monkeypatch) -> None:
+    calls: list[str] = []
+    quotes = [{"symbol": "LIVE.DE", "regularMarketPrice": 10.2}]
+    monkeypatch.setitem(sys.modules, "yfinance", _yahoo_with_quotes(lambda symbol, **kwargs: calls.append(symbol) or _bar(), quotes))
+
+    result = YFinanceProvider(ProviderSection(symbols_map={"L": "live.de"})).fetch_prices([], date(2026, 6, 1), date(2026, 6, 30))
+
+    assert calls == ["live.de"] and result.ok
+
+
+def test_a_second_price_call_keeps_the_rate_and_blocks_until_10_minutes_after_the_last_block(monkeypatch) -> None:
+    from etf_cockpit.data import yfinance_provider as yp
+
+    clock = _FakeClock()
+    pacer = yp.YahooPacer(8.0, clock=clock, sleep=clock.sleep)
+    pacer.blocked(pacer.acquire())
+    monkeypatch.setattr(yp, "_PACER", pacer)
+    monkeypatch.setitem(sys.modules, "yfinance", SimpleNamespace(download=lambda symbol, **kwargs: _bar()))
+
+    assert YFinanceProvider(ProviderSection(symbols_map={"A": "A.DE"})).fetch_prices([], date(2026, 6, 1), date(2026, 6, 30)).ok
+    assert (pacer.blocks, pacer.rate) == (1, 7.0)
+
+    clock.now += 601.0
+    pacer.acquire()
+    assert (pacer.blocks, pacer.rate) == (0, 8.0)
+
+
+def test_crumb_body_too_many_requests_counts_as_a_block_and_is_sent_again() -> None:
+    from etf_cockpit.data import yfinance_provider as yp
+
+    clock = _FakeClock()
+    pacer = yp.YahooPacer(8.0, clock=clock, sleep=clock.sleep)
+    bodies = ["Too Many Requests", "crumb-1"]
+    sent: list[float] = []
+
+    class Http:
+        def request(self, method, url, **kwargs):
+            sent.append(clock())
+            return SimpleNamespace(status_code=200, text=bodies.pop(0))
+
+        def get(self, **kwargs):
+            return self.request(method="GET", **kwargs)
+
+    response = yp._paced(Http(), pacer).get(url="https://query1.finance.yahoo.com/v1/test/getcrumb")
+
+    assert response.text == "crumb-1"
+    assert pacer.blocks == 1 and sent[1] >= sent[0] + 70.0
