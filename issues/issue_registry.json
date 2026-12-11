@@ -36272,6 +36272,30 @@
           "reviewed_date": "2026-12-11",
           "reviewer": "Claude Code root orchestrator with independent Claude review agents",
           "status": "in_progress"
+        },
+        {
+          "evidence_references": [
+            "Owner decision 2026-12-11 for T-B06: option 1 (live and forward runs: run-time knowledge cut-off; replays and backtests: session-date cut-off)",
+            "PR #1279 (T-B06 option 1, merge ec35cf47); release gate run 48758050548 passed on its head 7943da93",
+            "WP07 stage 2 and 3 tasks merged earlier in PRs #1211 (merge e98f6c4a) and #1213 (merge 82959093) with green release gates on their heads",
+            "Start step PR #1277 merged as 4f659733 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 7943da93094045b8ca8a041618e42ab37a71d435: Claude Code (claude-opus-5-5) root review with an independent Claude review agent (TB06-option1-review.md, accept head 7943da93)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "implemented_initially"
+        },
+        {
+          "evidence_references": [
+            "Owner decision 2026-12-11 for T-B06: option 1 (live and forward runs: run-time knowledge cut-off; replays and backtests: session-date cut-off)",
+            "PR #1279 (T-B06 option 1, merge ec35cf47); release gate run 48758050548 passed on its head 7943da93",
+            "WP07 stage 2 and 3 tasks merged earlier in PRs #1211 (merge e98f6c4a) and #1213 (merge 82959093) with green release gates on their heads",
+            "Start step PR #1277 merged as 4f659733 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 7943da93094045b8ca8a041618e42ab37a71d435: Claude Code (claude-opus-5-5) root review with an independent Claude review agent (TB06-option1-review.md, accept head 7943da93)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "integrated"
         }
       ],
       "activation_dependencies": [],
@@ -36335,7 +36359,7 @@
       "package_status": "",
       "phase": "phase-07-backtest-paper-execution",
       "priority": "P1",
-      "programme_status": "in_progress",
+      "programme_status": "integrated",
       "provenance": {
         "amendment_references": [],
         "final_release_spec_sha256": "7a1d122e0bdbcb68dcd2b202a6f628f33718b2b9ae81cc2305649a7016d95810",
@@ -36377,7 +36401,7 @@
           "Golden files tests/fixtures/refactor_parity/*.json change only for keys that a task declares (SPEC 3.4.3)."
         ]
       },
-      "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff",
+      "verified_commit": "ec35cf47917f9523e3ecbcd7457769b36f379ef4",
       "verified_date": "2026-12-11",
       "write_conflict_group": "backtest-and-paper"
     },
@@ -42401,7 +42425,7 @@
     "package_registry_sha256": "42f401c32d2fddb17af97333303f4aeea0f2d2f8384e2b8da382529c0c7d107c",
     "package_reviewed_commit": "e149db50945401fb014955f0f79794a909796a75",
     "package_sha256": "39e30adc22c34a2f80640fa895caa21473457cea5bd0de872927051f8f99839b",
-    "programme_control_state_sha256": "8a24dd430c6154e5ab2396171f4e0913b5e190264f3a050bb16cb13a6cd026da",
+    "programme_control_state_sha256": "fd01d475c004a88daa5b763962c734be00987f2bbd4a2df49693081d76a65a08",
     "repository": "Thor2709/etf_ai_cockpit",
     "source_manifest_sha256": "6409f0f8047f1b558262f5970d9bde00fa18b8444adb4c68d53365f07a6eca89"
   }

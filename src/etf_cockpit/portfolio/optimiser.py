@@ -164,6 +164,10 @@ class PortfolioOptimiser:
             outside = sorted(str(key) for key, value in dict({} if current_weights is None else current_weights).items() if str(key) not in self.ids and abs(float(value)) > 1e-12)
             if outside:
                 raise _MethodUnavailable("current_weights_outside_universe", f"holdings outside the optimiser universe: {', '.join(outside)}", {"detail": outside})
+            held = pd.to_numeric(pd.Series(dict({} if current_weights is None else current_weights), dtype=object), errors="coerce")
+            unknown = sorted(str(key) for key in held.index[~np.isfinite(held.to_numpy(dtype=float))])
+            if unknown:
+                raise _MethodUnavailable("current_weights_unknown", f"holdings without a known weight: {', '.join(unknown)}", {"detail": unknown})
             if requested in SKFOLIO_METHODS:
                 solution = self._solve_skfolio(requested, constraints, current_weights)
                 return replace(solution, warnings=(*ignored, *solution.warnings))

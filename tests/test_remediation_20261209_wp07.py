@@ -793,3 +793,26 @@ def test_K11_6_the_engine_equity_already_holds_a_nan_row_at_a_skipped_session(sa
     assert pd.Timestamp(skipped) in report.equity_curves.index
     assert report.equity_curves.loc[pd.Timestamp(skipped)].isna().all()
     assert (report.results["multi_session_return_count"] == 0).all()
+
+
+# ---------------------------------------------------------------------------
+# T-B06, owner decision 2026-12-11 (option 1): a replay or backtest cuts prices by session date (ADR-0003,
+# reconstructed availability), because a stored stamp is the last refetch time; live and forward runs admit by
+# run time (forward: tests/test_score_backfill.py, ADR-0009 C4).
+# ---------------------------------------------------------------------------
+
+
+def test_B06_1_replay_helpers_cut_by_session_date_and_keep_a_restamped_bar() -> None:
+    from etf_cockpit.portfolio import benchmark_reference
+
+    frame = pd.DataFrame(
+        [("2025-01-02", "A", 100.0, "2025-01-10T00:00:00Z"), ("2025-01-06", "A", 101.0, "2025-01-06T21:00:00Z")],
+        columns=["date", "etf_id", "adjusted_close", "known_at"],
+    )
+    window = {"start_date": "2025-01-01", "end_date": "2025-01-03", "decision_time": "2025-01-03T23:59:59Z"}
+    assert benchmark_reference.clip_to_decision_window(frame, **window)["date"].tolist() == ["2025-01-02"]
+    assert backtest_service._prices_as_of(frame, date(2025, 1, 3))["date"].tolist() == ["2025-01-02"]
+
+
+def test_B06_8_report_metadata_states_the_price_vintage(_small_report) -> None:
+    assert _small_report.metadata["price_vintage_basis"] == "latest_vintage_session_date_cutoff"

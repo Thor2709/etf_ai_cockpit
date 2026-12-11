@@ -261,8 +261,8 @@
   "counts": {
     "closed": 17,
     "deferred": 2,
-    "in_progress": 2,
-    "integrated": 241,
+    "in_progress": 1,
+    "integrated": 242,
     "planned": 1,
     "research_only": 2
   },
@@ -7034,5 +7034,5 @@
     "ISSUE-0205"
   ],
   "schema_version": "1.0",
-  "source_registry_sha256": "50d37fbffa4057eb3f468097989a1830a7013cd57f58ea795fe4c4a9bc13f9cf"
+  "source_registry_sha256": "2f7f5c753ee3baf496c4f405affab563251475a3f7e57328730016984c1f5ce7"
 }

@@ -454,8 +454,8 @@ class _Context:
         forward = run["provenance"].fillna("").eq("forward_nightly")
         if not forward.any():
             return close
-        if forward.all() and "created_at" in run:
-            stamps = _aware_utc(run["created_at"]).unique()
+        if forward.all() and "run_completed_at" in run:  # t_S of the forward run (daily_paper.py, step b)
+            stamps = _aware_utc(run["run_completed_at"]).unique()
             if len(stamps) == 1 and pd.notna(stamps[0]) and stamps[0].to_datetime64() >= close:
                 return stamps[0].to_datetime64()
         return np.datetime64("NaT", "ns")
