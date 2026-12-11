@@ -46,6 +46,8 @@ def main() -> int:
     print(f"rows added: {report.rows_added}; instruments without data: {len(report.failures)}")
     for key, reason in report.failures.items():
         print(f"  {key}: {reason}")
+    if report.statements_rule:
+        print(report.statements_rule)
     if report.heavy_failure:
         print(f"refresh not complete, run it again: {report.heavy_failure}")
     if only is None and chain is None:

@@ -85,6 +85,7 @@ class RefreshReport:
     rows_added: int = 0
     failures: dict[str, str] = field(default_factory=dict)
     heavy_failure: str = ""  # set when too many fetches of one source ended in an error: the run is not complete
+    statements_rule: str = ""  # the Yahoo statements rule (W3): stocks not due, and of them those with new statement rows
 
 
 def store_paths(root: Path | None = None) -> dict[str, Path]:
@@ -833,16 +834,21 @@ def refresh_stock_fundamentals(
                 note = f"SEC ticker lookup failed: {str(exc)[:80]}"
         return cik, note, (sec_pool.submit(sec_fetch, cik) if cik is not None else None)
 
+    not_due: set[str] = set()  # stocks whose Yahoo statement request the rule skips (or, when off, would skip)
+    delayed: list[str] = []  # of them, the stocks with new or changed Yahoo statement rows in this run
     if "yfinance" in chain and yfinance_fetch is src.fetch_yfinance:
         # One batched v7 quote per 500 targets instead of one per stock (lever W5); statement requests only where a new
-        # period can exist (lever W3, config sources.yfinance_statements_only_when_due, default on).
+        # period can exist (lever W3, config sources.yfinance_statements_only_when_due). The rule is off until 4 weeks of
+        # comparison: every stock is then fetched, and the report counts what the rule would have skipped and delayed.
         quotes = src.fetch_yahoo_quotes([target.yahoo_symbol for target in targets])
-        skip_rule = bool((cfg.get("sources", {}) or {}).get("yfinance_statements_only_when_due", True))
+        skip_rule = bool((cfg.get("sources", {}) or {}).get("yfinance_statements_only_when_due", False))
 
         def fetch_one(target: StockTarget) -> src.FetchResult:
             mine = stored.iloc[stored_rows[target.instrument_id]] if target.instrument_id in stored_rows else stored.iloc[0:0]
-            due = not skip_rule or statements_due(target.instrument_id, mine, stamp.date())
-            return src.fetch_yfinance(target.yahoo_symbol, cfg, now=stamp, quotes=quotes, with_statements=due)
+            if not statements_due(target.instrument_id, mine, stamp.date()):
+                not_due.add(target.instrument_id)
+                return src.fetch_yfinance(target.yahoo_symbol, cfg, now=stamp, quotes=quotes, with_statements=not skip_rule)
+            return src.fetch_yfinance(target.yahoo_symbol, cfg, now=stamp, quotes=quotes)
     else:
         def fetch_one(target: StockTarget) -> src.FetchResult:
             return yfinance_fetch(target.yahoo_symbol, cfg, now=stamp)
@@ -883,7 +889,10 @@ def refresh_stock_fundamentals(
                     continue
                 fetched[source] += 1
                 errors[source] += result.status == "error"  # not_found and no_statements are answers, a retry changes nothing
-                report.rows_added += append(target.instrument_id, result.rows)
+                added = append(target.instrument_id, result.rows)
+                report.rows_added += added
+                if added and result.source == "yfinance" and target.instrument_id in not_due:
+                    delayed.append(target.instrument_id)
                 if result.source == "yfinance":
                     analyst = {name: result.snapshot.get(name) for name in ANALYST_FIELDS}
                     if any(value is not None and not pd.isna(value) for value in analyst.values()):
@@ -924,6 +933,12 @@ def refresh_stock_fundamentals(
                 pool.shutdown(cancel_futures=True)
             finally:
                 sec_pool.shutdown()
+    if "yfinance" in chain and yfinance_fetch is src.fetch_yfinance:
+        report.statements_rule = (
+            f"Yahoo statements rule {'on' if skip_rule else 'off (shadow)'}: {len(not_due)} of {len(targets)} stocks not due; "
+            f"{len(delayed)} of them stored new or changed statement rows"
+            + (": " + ", ".join(delayed[:50]) + (", ..." if len(delayed) > 50 else "") if delayed else "")
+        )
     limit = float((cfg.get("sources", {}) or {}).get("max_fetch_error_share", 0.10))
     report.heavy_failure = "; ".join(
         f"{source}: {errors[source]} of {count} fetches failed" for source, count in fetched.items() if errors[source] > limit * count

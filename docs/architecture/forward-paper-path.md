@@ -164,7 +164,7 @@ No `availability_basis` column for prices: no price reader exists (it stays an F
 - Store `session_opens.parquet` (append-only), columns: `instrument_id`, `session_date`, `open`, `volume`, `currency`, `dividends`, `stock_splits`, `actions_evidenced`, `provider_symbol`, `source`, `provider`, `known_at` = retrieval time.
 - The job sets `session_date` from the bar date and drops a bar whose date is not F. `actions_evidenced` = false when the provider returns no action columns for that row.
 - Instruments: the union over bots of the targets of non-terminal decisions and the held positions (read only).
-- The job does not wait on the data-jobs mutex `Global\ETF-Cockpit-Data-Jobs` (`scripts/scheduled_refresh.ps1:44-47`); it writes only its own store, with an atomic replace of the whole file (old rows + new rows). Bounded start check: the job observes only when today is a VWCE session and the clock is before `fill_time_utc`; otherwise it logs the reason and writes nothing.
+- The job does not wait on the data-jobs mutex `Global\ETF-Cockpit-Data-Jobs` (`scripts/scheduled_refresh.ps1:48-56`); it writes only its own store, with an atomic replace of the whole file (old rows + new rows). Bounded start check: the job observes only when today is a VWCE session and the clock is before `fill_time_utc`; otherwise it logs the reason and writes nothing.
 - Config: `fill_time_utc: "15:20"`, with the comment "after every listing venue has opened, after the 14:45/13:45 UTC opening observation, and before the 15:30 UTC Xetra close in CEST".
 - Fill price (one source for `next_session_open` fills): the latest observation for (instrument, session) with `known_at ≤ fill_time`. If there is none: miss `price_not_known_at_fill_time` (same reason). `volume > 0`, the currency check and `require_actions` use the observation. The daily bar and `ledger_bar` are not used for these fills; they stay for valuation marks and corporate-action sync.
 - A fill miss is terminal: there is no retry on a later session. Only a `deferred` record (waiting for settled cash) is retried (`paper_bots_execution.py:1197-1200`).
@@ -181,7 +181,7 @@ No `availability_basis` column for prices: no price reader exists (it stays an F
 - A readiness FAIL also skips the recorder and execution, and the refresh still runs (tomorrow needs tonight's bars). The run exit code stays non-zero on a FAIL.
 - No new session (§3 step b) → skip the paper stages with stage `no_new_session` in the run JSON. This is not an error (exit code 0 when the refresh succeeds).
 - The refresh runs whatever the paper stages do (finally-style). Today the `_StageFailure` handler (`daily_paper.py:345-346`) returns the run as blocked; with the new order it would return before the refresh. A paper-stage failure keeps a non-zero exit code.
-- `--dry-run` leaves `scheduled_refresh.ps1:39` and its header line 3.
+- `--dry-run` leaves `scheduled_refresh.ps1:41` and its header line 3.
 - A `partial` run is accepted only if every cadence-due B0-B3 bot has an `available` record and every unavailable record is B1-r or B2-o with a `NO_NEW_TRADE` reason. The run JSON lists each bot outcome. Otherwise the run raises. This is a bounded relaxation of today's rule (`daily_paper.py:308-309` raises on any non-`available` status), taken from the activation plan of 2026-11-19, §5.3 step 6.
 - Paper decisions come only from this nightly driver. The UI/MCP `paper_bots_run` workflow records nothing and returns `unavailable` ("forward decisions run only in the nightly job"), so there is one decision path.
 

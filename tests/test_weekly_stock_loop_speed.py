@@ -418,7 +418,8 @@ def test_a_skipped_statement_request_keeps_status_ok_and_changes_no_rows(tmp_pat
     stored = store.read_fundamentals(tmp_path)
     calls.clear()
     later = first + timedelta(weeks=1)
-    report = _yahoo_run(tmp_path, names, now=later)
+    switch_on = {**CONFIG, "sources": {**CONFIG["sources"], "yfinance_statements_only_when_due": True}}
+    report = _yahoo_run(tmp_path, names, now=later, config=switch_on)
     rotated = [name for name in names if store.statements_due(name, stored[stored["instrument_id"] == name], later.date())]
     assert calls["statements"] == len(rotated) < len(names) and calls["quoteSummary"] == len(names)
     assert report.rows_added == 0 and set(report.per_instrument.values()) == {"ok"}
@@ -429,3 +430,29 @@ def test_a_skipped_statement_request_keeps_status_ok_and_changes_no_rows(tmp_pat
     calls.clear()
     _yahoo_run(tmp_path, names, now=later, config={**CONFIG, "sources": {**CONFIG["sources"], "yfinance_statements_only_when_due": False}})
     assert calls["statements"] == len(names)  # the switch for the comparison run: every stock, every week
+
+
+def test_with_the_rule_off_every_statement_request_is_sent_and_the_rule_is_counted_beside_it(tmp_path, monkeypatch) -> None:
+    names = [f"S{index:04d}" for index in range(30)]
+    calls = _fake_yahoo(monkeypatch, _records(names))
+    first = datetime(2025, 1, 6, tzinfo=UTC)
+    _yahoo_run(tmp_path, names, now=first)
+    stored = store.read_fundamentals(tmp_path)
+    later = first + timedelta(weeks=1)
+    would_skip = [name for name in names if not store.statements_due(name, stored[stored["instrument_id"] == name], later.date())]
+    delayed = would_skip[0]
+    recorded = src._yahoo_json
+
+    def restated(url: str, params: dict) -> dict:
+        answer = recorded(url, params)
+        if "timeseries" in url and url.endswith("/" + delayed):  # a restated FY 2024 that the rule would have delayed
+            answer["timeseries"]["result"][0]["annualTotalRevenue"][0]["reportedValue"]["raw"] = 510.0
+        return answer
+
+    monkeypatch.setattr(src, "_yahoo_json", restated)
+    calls.clear()
+    report = _yahoo_run(tmp_path, names, now=later)  # the shipped config: the rule is off
+    assert not CONFIG["sources"]["yfinance_statements_only_when_due"]
+    assert calls["statements"] == len(names) and 0 < len(would_skip) < len(names)
+    assert report.statements_rule == (f"Yahoo statements rule off (shadow): {len(would_skip)} of {len(names)} stocks not due; "
+                                      f"1 of them stored new or changed statement rows: {delayed}")
