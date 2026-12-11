@@ -511,3 +511,4 @@ def test_a_refresh_failure_after_a_readiness_failure_is_reported_too(monkeypatch
 
     assert result.stage == "readiness"
     assert result.details["refresh_error"] == "RuntimeError: no data: VWCE"
+    assert "RuntimeError: no data: VWCE" in result.details["refresh_traceback"]

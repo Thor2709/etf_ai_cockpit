@@ -378,6 +378,8 @@ def run_daily_paper(
                     failure = exc
                 else:  # the first failure names the run; a later one still reaches the log
                     details[f"{exc.stage}_error"] = exc.reason
+                    if exc.traceback_text:
+                        details[f"{exc.stage}_traceback"] = exc.traceback_text
             if failure is not None:
                 if failure.traceback_text:
                     details["traceback"] = failure.traceback_text
