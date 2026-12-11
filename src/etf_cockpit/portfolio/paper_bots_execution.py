@@ -681,19 +681,24 @@ def _floor_lot(quantity: Decimal, lot: Decimal) -> Decimal:
     return (quantity / lot).to_integral_value(rounding=ROUND_FLOOR) * lot
 
 
-def _eur_per_unit(context: _Context, currency: str, when: datetime) -> float | None:
-    """EUR per unit of ``currency`` known at ``when`` through the canonical FX path; ``None`` when no rate is available."""
+def _eur_per_unit(context: _Context, currency: str, when: datetime, price_day: date | None = None) -> float | None:
+    """EUR per unit of ``currency`` known at ``when`` through the canonical FX path; ``None`` when no rate is available.
+
+    With ``price_day`` the rate is the one dated at or before that day (end of the day) and still known at ``when``:
+    a delisting liquidation prices at an old close, so it converts at the rate of that day, not of the discovery.
+    """
 
     code = currency.upper()
     if code == "EUR":
         return 1.0
-    key = (code, when.isoformat())
+    key = (code, when.isoformat(), None if price_day is None else price_day.isoformat())
     if key not in context.fx_cache:
         rate = None
+        decision_time = when if price_day is None else datetime.combine(price_day, time.max, tzinfo=timezone.utc)
         try:
             if "frame" not in context.fx_cache:
                 context.fx_cache["frame"] = load_fx_rates(context.root / "data" / "clean" / "fx.parquet")
-            cross = fx_cross_rate(build_fx_rate_snapshot(context.fx_cache["frame"], decision_time=when, known_at=when, currency=code), code, "EUR")
+            cross = fx_cross_rate(build_fx_rate_snapshot(context.fx_cache["frame"], decision_time=decision_time, known_at=when, currency=code), code, "EUR")
             if cross is not None and math.isfinite(cross.rate) and cross.rate > 0:
                 rate = float(cross.rate)
         except (OSError, ValueError, KeyError):
@@ -1444,7 +1449,8 @@ def _attempt(
     fill_time = intent.get("liquidation_at") or _fill_datetime(context.config, session)
     if intent.get("parent_intent_id") and fill_time >= decision["_decided_at"] + timedelta(days=float(context.config["proposal_validity_days"])):
         return miss("proposal_expired: split child is outside the original decision validity")
-    fx = _eur_per_unit(context, currency, fill_time)
+    price_day = date.fromisoformat(intent["sizing_price_date"]) if intent.get("delisting_day") and intent.get("sizing_price_date") else None
+    fx = _eur_per_unit(context, currency, fill_time, price_day)  # K15: a delisting sale converts at the rate of its price day
     if fx is None:
         return miss(f"fx_unavailable: no {currency}/EUR rate known at {fill_time.isoformat()}")
     ledger_fx = None if currency == "EUR" else fx  # EUR keeps the ledger's implicit unit rate
