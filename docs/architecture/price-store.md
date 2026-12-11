@@ -477,7 +477,8 @@ This describes the code of the branch.
   minor units (pence), so those need no extra request.
 - **`always_fetch`.** `YFinanceProvider.always_fetch` is a set of instrument ids
   that always get their history call, whatever the quote says. It is empty by
-  default. No code in the repository sets it yet.
+  default. `DataService.refresh_yfinance_data` sets it from the store index to
+  the instruments with a stored bar in the last 10 days before the end date.
 - **One pacer.** Every Yahoo HTTP call of the session goes through one process
   pacer (`YahooPacer`, `_PACER`) at 8 calls per second for all threads. On an
   HTTP 429 (or a crumb answer that says "Too Many Requests") all calls pause
