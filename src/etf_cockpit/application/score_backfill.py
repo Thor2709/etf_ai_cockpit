@@ -280,7 +280,9 @@ def backfill_score_history(
     if frame.empty or not {"etf_id", "date", "adjusted_close"}.issubset(frame.columns):
         return BackfillResult("unavailable", None, reason="No stored price history to score.")
     frame["date"] = _as_dates(frame["date"])
-    frame = frame[frame["etf_id"].astype(str).isin(set(config.universe.enabled_ids))].copy()
+    enabled = frame["etf_id"].astype(str).isin(set(config.universe.enabled_ids))
+    if not enabled.all():  # the store read asked for these ids only: no second copy of the whole history
+        frame = frame[enabled].copy()
     membership = membership.with_observed_trading(frame, config)
     if survivorship_mode != STRICT_MODE:
         first_dates = frame.groupby(frame["etf_id"].astype(str))["date"].min()
@@ -391,6 +393,7 @@ def backfill_score_history(
                 raise
             unavailable.update({session.isoformat(): f"{type(exc).__name__}: {str(exc)[:200]}" for _index, session in todo})
             as_traded, todo = frame, []
+        del frame  # the run reads as_traded only; one whole history is held, not two
         run_prices = _RunPrices.parse(as_traded, membership) if todo else None
         # FX quote days validated once per run (S6, OD-14): the memo is keyed by a day's quote rows, so a session reuses
         # only a result for rows its own book holds. The run FX memo (B2, B5) reads the FX frame once for all sessions;
@@ -642,7 +645,7 @@ def score_as_of(
     })})
     kept_ids = ~run_prices.ids.isin(excluded) & run_prices.ids.isin(config.universe.enabled_ids)
     rows = (run_prices.days <= np.datetime64(as_of, "D")) & kept_ids[run_prices.codes]
-    known = with_as_traded_factors(prices).loc[rows].copy()
+    known = with_as_traded_factors(prices).take(np.flatnonzero(rows))  # .loc[rows].copy() without its second copy
     known["date"] = run_prices.dates.to_numpy()[rows]
     if completed_at is not None:
         stamps = pd.to_datetime(known["known_at"], utc=True, errors="coerce", format="mixed") if "known_at" in known.columns else pd.Series(pd.NaT, index=known.index)
@@ -677,7 +680,7 @@ def score_as_of(
     config = config.model_copy(update={"universe": config.universe.model_copy(update={
         "etfs": [item for item in config.universe.etfs if item.id in admitted_ids]
     })})
-    known = known.loc[known["etf_id"].astype(str).isin(admitted_ids)].copy()
+    known = known.take(np.flatnonzero(known["etf_id"].astype(str).isin(admitted_ids)))
     if not config.universe.enabled_ids:
         return None, _membership_log(admission, snapshot)
     inputs_hash = hashlib.sha256((_inputs_hash(config, known, fx_rates, as_of) + snapshot.fingerprint).encode()).hexdigest()
@@ -1023,7 +1026,11 @@ def _inputs_hash(config: AppConfig, known: pd.DataFrame, fx: pd.DataFrame | None
 
 
 def _as_dates(values: pd.Series) -> pd.Series:
-    return pd.to_datetime(values, errors="coerce").dt.date
+    """``pd.to_datetime(values, errors="coerce").dt.date``, with one ``date`` object per session (not one per row)."""
+
+    stamps = pd.to_datetime(values, errors="coerce")
+    codes, sessions = pd.factorize(stamps.dt.normalize(), use_na_sentinel=False)
+    return pd.Series(pd.Series(sessions).dt.date.to_numpy(dtype=object)[codes], index=stamps.index, name=stamps.name, dtype=object)
 
 
 def _concat(parts: Sequence[pd.DataFrame]) -> pd.DataFrame:

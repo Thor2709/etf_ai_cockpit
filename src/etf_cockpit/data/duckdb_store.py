@@ -87,7 +87,8 @@ def price_store_schema(*schemas: pa.Schema) -> pa.Schema:
     def fixed(field: pa.Field) -> pa.Field:
         if field.name == "date":
             return field.with_type(pa.timestamp("ns"))
-        if field.name in _STAMP_COLUMNS and (pa.types.is_timestamp(field.type) or pa.types.is_null(field.type)):
+        if field.name in _STAMP_COLUMNS and (pa.types.is_timestamp(field.type) or pa.types.is_null(field.type)
+                                             or pa.types.is_string(field.type) or pa.types.is_large_string(field.type)):
             return field.with_type(pa.timestamp("ns", tz="UTC"))
         return field
 
@@ -212,6 +213,9 @@ def migrate_price_store_locked(source: Path, path: Path) -> bool:
     parts = {}
     for month in sorted(writers):
         part = pd.read_parquet(spill / f"{month}.parquet")
+        for column in _STAMP_COLUMNS:  # text stamps of an older writer: parsed as that commit did (import_pipeline._utc)
+            if column in part and not pd.api.types.is_datetime64_any_dtype(part[column]):
+                part[column] = pd.to_datetime(part[column], errors="coerce", utc=True)
         if "ingested_at" in part:
             ingested = pd.to_datetime(part["ingested_at"], errors="coerce", utc=True)
             known = pd.to_datetime(part.get("known_at"), errors="coerce", utc=True)
@@ -250,13 +254,30 @@ def _read_price_months(
     # The system allocator: memory Arrow frees is reused by the next column and by pandas. The default pool keeps it,
     # which took a whole read of 9 columns from 2.5 to 4.0 GB (measured on the 21.7 M row store, 2026-12-11).
     pool = pa.system_memory_pool()
+    condition = reduce(operator.and_, conditions) if conditions else None
+    order = None  # the rows to keep, in the order to keep them
     if not files:  # nothing in range: no part is read
         table = schema.empty_table() if wanted is None else schema.empty_table().select(wanted)
-    else:  # the instrument filter skips the row groups of other instruments by their statistics
-        table = ds.dataset(files, schema=schema, format="parquet").to_table(
-            columns=wanted, filter=reduce(operator.and_, conditions) if conditions else None, memory_pool=pool)
+    else:
+        dataset = ds.dataset(files, schema=schema, format="parquet")
+        if condition is not None:  # only the row groups whose statistics can match (other instruments, other dates)
+            dataset = ds.FileSystemDataset([part.subset(condition, schema=schema) for part in dataset.get_fragments()],
+                                           schema, dataset.format, filesystem=dataset.filesystem)
+        # No row filter in the scan: its output left the scanned buffers where the sorted table could not reuse them
+        # (an all-column read of 4,260 ids: 7.4 GB, unfiltered 4.4 GB; 21.7 M rows, 2026-12-11). The rows are chosen
+        # below with the same expression on the key columns alone.
+        table = dataset.to_table(columns=wanted, memory_pool=pool)
+        if condition is not None:
+            keys = table.select([id_column, "date"]).append_column("__row", pa.array(np.arange(table.num_rows)))
+            order = ds.dataset(keys).to_table(columns=["__row"], filter=condition).column("__row")
+            del keys
     if len(files) > 1:  # each part is in (instrument, date) order; the months are not
-        order = pc.sort_indices(table, sort_keys=[(id_column, "ascending"), ("date", "ascending")], memory_pool=pool)
+        keys = table.select([id_column, "date"]) if order is None else pa.table(
+            {name: pc.take(table.column(name), order) for name in (id_column, "date")})
+        ranks = pc.sort_indices(keys, sort_keys=[(id_column, "ascending"), ("date", "ascending")], memory_pool=pool)
+        order = ranks if order is None else pc.take(order, ranks)
+        del keys, ranks
+    if order is not None:
         schema, ordered = table.schema, []
         for name in table.column_names:  # one column at a time: the unsorted and the sorted table are never both held
             ordered.append(pc.take(table.column(name), order, memory_pool=pool))

@@ -849,3 +849,17 @@ def test_l04_10_trial_ids_must_be_strings(tmp_path) -> None:
     assert registry._list(_ENTITY_VALIDATION_TRIAL) == ()
     report = _evaluate_trials({"1": first, "2": third}, spec=_spec())
     assert [trial.trial_id for trial in report.trials] == ["1", "2"]
+
+
+def test_l04_11_a_holdout_use_stores_its_window_sorted_and_unique(tmp_path) -> None:
+    # Batch review B1 (2026-12-11): a window stored as given made every later holdout unverifiable.
+    registry = _gate_run(tmp_path, run_id="record")
+    row = registry.record_validation_holdout_use(
+        "h", run_id="record", candidate_id="a", comparator_ids=("b",), holdout_dates=["2026-01-06", "2026-01-05", "2026-01-06"])
+    assert row["holdout_dates"] == ["2026-01-05", "2026-01-06"]
+    other = registry.create_experiment("other-experiment")
+    registry.create_run(str(other["experiment_id"]), run_id="later", dataset_hash="e" * 64, feature_hash="b" * 64,
+                        code_hash="c" * 64, environment_hash="d" * 64)
+    scores = {"baseline": np.full(80, 0.01), "a": np.full(80, 0.02)}
+    later = registry.evaluate_validation_trials("later", scores, **_gate_options(holdout_id="h2"))
+    assert later.holdout_status == "scored"

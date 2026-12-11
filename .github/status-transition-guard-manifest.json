@@ -4,184 +4,22 @@
   "allowed_status_transitions": [
     {
       "from": "in_progress",
-      "issue_id": "ISSUE-0215",
-      "to": "integrated"
-    },
-    {
-      "from": "in_progress",
-      "issue_id": "ISSUE-0216",
-      "to": "integrated"
-    },
-    {
-      "from": "in_progress",
-      "issue_id": "ISSUE-0217",
-      "to": "integrated"
-    },
-    {
-      "from": "in_progress",
-      "issue_id": "ISSUE-0218",
-      "to": "integrated"
-    },
-    {
-      "from": "in_progress",
-      "issue_id": "ISSUE-0219",
-      "to": "integrated"
-    },
-    {
-      "from": "in_progress",
-      "issue_id": "ISSUE-0220",
-      "to": "integrated"
-    },
-    {
-      "from": "in_progress",
-      "issue_id": "ISSUE-0221",
-      "to": "integrated"
-    },
-    {
-      "from": "in_progress",
-      "issue_id": "ISSUE-0223",
-      "to": "integrated"
-    },
-    {
-      "from": "in_progress",
-      "issue_id": "ISSUE-0224",
-      "to": "integrated"
-    },
-    {
-      "from": "in_progress",
-      "issue_id": "ISSUE-0225",
-      "to": "integrated"
-    },
-    {
-      "from": "in_progress",
-      "issue_id": "ISSUE-0226",
-      "to": "integrated"
-    },
-    {
-      "from": "in_progress",
-      "issue_id": "ISSUE-0227",
-      "to": "integrated"
-    },
-    {
-      "from": "in_progress",
-      "issue_id": "ISSUE-0228",
-      "to": "integrated"
-    },
-    {
-      "from": "in_progress",
-      "issue_id": "ISSUE-0230",
-      "to": "integrated"
-    },
-    {
-      "from": "in_progress",
-      "issue_id": "ISSUE-0231",
-      "to": "integrated"
-    },
-    {
-      "from": "in_progress",
-      "issue_id": "ISSUE-0232",
-      "to": "integrated"
-    },
-    {
-      "from": "in_progress",
-      "issue_id": "ISSUE-0233",
-      "to": "integrated"
-    },
-    {
-      "from": "in_progress",
-      "issue_id": "ISSUE-0234",
-      "to": "integrated"
-    },
-    {
-      "from": "in_progress",
-      "issue_id": "ISSUE-0235",
-      "to": "integrated"
-    },
-    {
-      "from": "in_progress",
-      "issue_id": "ISSUE-0236",
-      "to": "integrated"
-    },
-    {
-      "from": "in_progress",
-      "issue_id": "ISSUE-0237",
-      "to": "integrated"
-    },
-    {
-      "from": "in_progress",
-      "issue_id": "ISSUE-0238",
-      "to": "integrated"
-    },
-    {
-      "from": "in_progress",
-      "issue_id": "ISSUE-0239",
-      "to": "integrated"
-    },
-    {
-      "from": "in_progress",
-      "issue_id": "ISSUE-0240",
-      "to": "integrated"
-    },
-    {
-      "from": "in_progress",
-      "issue_id": "ISSUE-0241",
-      "to": "integrated"
-    },
-    {
-      "from": "in_progress",
-      "issue_id": "ISSUE-0242",
-      "to": "integrated"
-    },
-    {
-      "from": "in_progress",
-      "issue_id": "ISSUE-0243",
-      "to": "integrated"
-    },
-    {
-      "from": "in_progress",
-      "issue_id": "ISSUE-0244",
+      "issue_id": "ISSUE-0222",
       "to": "integrated"
     }
   ],
-  "base_commit": "4f6597334e717620cb7c5964e07459f8d9210fb9",
-  "branch": "lc/remediation-complete-20261211",
+  "base_commit": "ec35cf47917f9523e3ecbcd7457769b36f379ef4",
+  "branch": "lc/issue-0222-complete-20261211",
   "issue_ids": [
-    "ISSUE-0215",
-    "ISSUE-0216",
-    "ISSUE-0217",
-    "ISSUE-0218",
-    "ISSUE-0219",
-    "ISSUE-0220",
-    "ISSUE-0221",
-    "ISSUE-0223",
-    "ISSUE-0224",
-    "ISSUE-0225",
-    "ISSUE-0226",
-    "ISSUE-0227",
-    "ISSUE-0228",
-    "ISSUE-0230",
-    "ISSUE-0231",
-    "ISSUE-0232",
-    "ISSUE-0233",
-    "ISSUE-0234",
-    "ISSUE-0235",
-    "ISSUE-0236",
-    "ISSUE-0237",
-    "ISSUE-0238",
-    "ISSUE-0239",
-    "ISSUE-0240",
-    "ISSUE-0241",
-    "ISSUE-0242",
-    "ISSUE-0243",
-    "ISSUE-0244"
+    "ISSUE-0222"
   ],
   "registry_migration": {
     "added_issue_ids": [],
-    "base_registry_sha256": "518fbe8656aaaa13d5c9ccaccce71cb30399b22ffb8d7607b346c550eeb9d76d",
+    "base_registry_sha256": "50d37fbffa4057eb3f468097989a1830a7013cd57f58ea795fe4c4a9bc13f9cf",
     "generator": "scripts/generate_issue_registry.py",
     "mode": "generation_base_and_status_transitions",
-    "proposed_registry_sha256": "50d37fbffa4057eb3f468097989a1830a7013cd57f58ea795fe4c4a9bc13f9cf",
-    "reason": "Transition 28 remediation issues (complete); preserve dependencies, GitHub issue open state, external authority and execution_allowed=false.",
+    "proposed_registry_sha256": "2f7f5c753ee3baf496c4f405affab563251475a3f7e57328730016984c1f5ce7",
+    "reason": "Transition only ISSUE-0222 from in_progress to integrated; preserve dependencies, GitHub issue open state, external authority and execution_allowed=false.",
     "removed_issue_ids": [],
     "source_manifest_sha256": "6409f0f8047f1b558262f5970d9bde00fa18b8444adb4c68d53365f07a6eca89"
   },

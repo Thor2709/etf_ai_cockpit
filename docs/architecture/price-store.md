@@ -54,7 +54,9 @@ of the part schemas, with numeric promotion (int64 and double give double);
 `available_at` are `timestamp[ns, tz=UTC]` (`price_store_schema`). An older part
 can physically lack a column that a newer part has. Every read casts each part to
 the manifest schema, so a missing column reads as nulls and each column has the
-store's type, whichever parts the read touches.
+store's type, whichever parts the read touches. A stamp column that holds only
+nulls in a part can be stored there as `timestamp[ns]` without a zone; readers
+get the manifest type.
 
 Parts are immutable. A part is never changed in place. A commit writes a new
 file name, or keeps the old entry when the new bytes equal the old bytes.
@@ -160,7 +162,10 @@ and one stamped month are in memory.
      `stamp_price_availability`). In delta mode only the rows of the affected
      instruments are stamped: those in `replace_ids`, those with delta rows in
      the month, and those whose carried last bar changed. The rows of all other
-     instruments keep their stored stamps.
+     instruments keep their stored stamps. This includes a stored duplicate key
+     (instrument, session) of such an instrument: each of its rows keeps its own
+     stamps (before commit 47642b16 the earlier row was restamped to the commit
+     time).
    - Write the part (`write_price_part`: sorted by instrument and date, in row
      groups of `PRICE_ROW_GROUP_ROWS` rows). If the sha256 of the new bytes
      equals the stored entry, keep the old entry and write nothing.
@@ -222,21 +227,29 @@ generation until the next commit.
    in range, or `etf_ids` is an empty list, no part is read: the result is an
    empty frame with the store's columns from the manifest schema (or the
    requested `columns`). `etf_ids=None` means all instruments.
-3. Read the parts as one Arrow dataset with the manifest schema and a filter:
+3. Read the parts as one Arrow dataset with the manifest schema. The filter is
    `etf_ids` on the instrument column (`etf_id`, else `instrument_id`), `start`
-   and `end` on `date`. The filter is pushed into the read, and the instrument
-   filter skips row groups by their statistics. With `columns`, read only those,
-   plus the instrument and date columns that give the order. No part footer is
-   opened to find the schema.
+   and `end` on `date`. The read keeps only the row groups whose statistics can
+   match the filter (`ParquetFileFragment.subset`) and scans them without a row
+   filter. The rows are then chosen with the same filter on the instrument and
+   date columns alone. A row filter inside the scan left the scanned buffers where
+   the sorted table could not reuse them: an all-column read of the 4,260 enabled
+   ids took 7.4 GB, against 4.4 GB without the filter (21.7 M rows, 2026-12-11).
+   With `columns`, read only those, plus the instrument and date columns that give
+   the order. No part footer is opened to find the schema; the row-group choice
+   reads the footers of the parts in range.
 4. Every part is cast to the manifest schema. Missing columns give nulls. Sort by
-   instrument and date. `columns` returns exactly `frame[columns]` in that order.
+   instrument and date, one column at a time, and convert one block per column
+   (`split_blocks`, `self_destruct`), all with the system memory pool. `columns`
+   returns exactly `frame[columns]` in that order.
 5. For the default path, drop rows whose `source` is synthetic, unless the
    configuration allows them (the `source` column is read for this gate and
    dropped again from the result). The gate runs only on a non-empty frame.
    An existing store with no matching row returns an empty frame with the
    requested columns. The result is `unavailable` only when no store exists (and
    no sample can be created) or when the synthetic gate removes every row.
-6. Convert `date` to Python `date` objects.
+6. Convert `date` to Python `date` objects, one object per distinct session: equal
+   dates share one object.
 
 The result equals the full read, filtered. One call uses one manifest. If a
 newer commit has removed a listed part, the read starts again once with the
@@ -281,9 +294,48 @@ the paper-bot execution run (`_run`, with the decision targets and the
 instruments of each ledger's fills) and the track report
 (`build_track_report`). Loading one instrument the first time a bar, a last bar
 or its action bars are asked for is the fallback. If the rows of a preload have
-a duplicate session, `book.error` is set and those instruments get no bar.
+a duplicate (instrument, session), `preload` sets `book.error` and indexes none
+of those instruments. The execution run then returns `unavailable` with that
+reason ("Price history has duplicate instrument sessions.") before it writes a
+plan, intent, fill or miss record, and the track report returns that reason, as
+with the whole-store book. The fallback raises `ValueError` ("<id>: Price
+history has duplicate instrument sessions.") at each use of such an instrument,
+as at commit d03fcc08. The historical replay preloads every instrument of its
+score history and checks `book.error` before it writes any replay state. A
+duplicate in an instrument that the run does not price
+is not read, so it no longer makes the run unavailable; the whole-store book
+(before this branch) failed the whole run for it.
 `PriceBook.from_root(..., eager=True)` reads all instruments, as
 `first_price_dates` needs.
+
+The nightly readers of session S (`run_daily_paper`) read less than the whole store:
+
+- `daily_paper._build_as_of` reads only `etf_id` and `date` of the enabled ids.
+  The other required columns count by name in its schema check (the stored
+  columns, plus those of candidate rows), so the result is the date of the full
+  read.
+- `_validate_readiness` calls `paper_bots_readiness.load_session_inputs(root, S)`,
+  not `load_inputs`. It reads the month ranges newest first, about 2 M rows at a
+  time (`_SESSION_CHUNK_ROWS`). Per instrument it keeps every row dated S - 14
+  days or later (the schedule of S and the observed-trading window), and the
+  rows of its latest session, of its latest visible session on or before S and
+  of its latest visible quoted session. Every check of a one-day report reads
+  only these rows, so `evaluate_readiness(inputs, S, S, ...)` gives the report of
+  the whole history. `load_inputs` stays the reader for other intervals.
+- The paper-bot gate (`paper_bot_readiness_failure(root, S, S)`, called by
+  `run_paper_bots` and `scripts/run_pipeline_cli.py`) also reads
+  `load_session_inputs(root, S)` when its interval is one session and the
+  prices are not reconstructed, and gives the same failure text. The replay
+  gate (an interval, reconstructed prices), the MCP readiness view and
+  `scripts/data_readiness.py` read `load_inputs`.
+- `record_feature_observations` reads the feature columns from the start of the
+  declared calculation window (`resolution.declaration.start_date`), because
+  `compute_features` clips to that window before any feature or EUR conversion.
+  Without a declared window, or when the window holds no row, it reads all rows
+  as before.
+- `known_prices` tests each distinct `known_at` value and date once
+  (`pd.factorize`), with the same admission as the per-row parse, and returns the
+  read frame itself when every row is admitted.
 
 ## 7. Rollback
 
@@ -299,8 +351,9 @@ Parts of the previous generation stay on disk, because
 `_remove_unreferenced_parts` keeps the parts of both manifests. The next commit
 that changes a part makes the current manifest the previous one and deletes the
 parts that only the older previous manifest listed. A commit that changes no part
-does neither: the rollback target stays. Rollback therefore reaches one
-generation back. The restored manifest keeps the schema of the previous manifest.
+does neither: the rollback target stays. A rollback after a no-change commit
+therefore reverts the last commit that changed a part (with the single file,
+that rollback changed nothing). Rollback reaches one generation back. The restored manifest keeps the schema of the previous manifest.
 It raises `FileNotFoundError` when there is no previous manifest.
 `DataService.rollback_latest_price_import` then loads the restored store and
 validates it in memory.
@@ -319,7 +372,9 @@ False when the month store exists or the source file does not. The source is
 3. For each month: read its spill file, set `known_at = ingested_at` where
    `known_at` is empty and `ingested_at` is set, and write the part with
    generation 1. Every other stamp stays as stored. A row without stamps stays
-   unstamped.
+   unstamped. A stamp column stored as text by an older writer is parsed to UTC
+   first, as the next whole-store commit parsed it (unparseable text becomes
+   empty), so every part has the store's stamp type.
 4. Write the manifest last, with the store schema: the union of the source schema
    and the schemas of the written parts (`price_store_schema`). Remove the spill.
 
@@ -448,10 +503,34 @@ Two behaviours of the refresh follow from the delta commit:
   one call, which narrows this. The fallback (`PriceBook.from_root` without
   `eager=True`, loading an instrument on first use) still reads one instrument
   at a time.
-- `load_prices` returns Python `date` objects. This takes about 5 times the
-  memory of the old dictionary-encoded read for each row (estimate, not
-  measured).
-- Peak memory and run time on the real store are not measured yet.
+- `load_prices` returns Python `date` objects, one object per distinct session
+  (commit 1d5d73de, 2026-12-11): the date column costs one pointer per row.
+- Peak working set and time on a copy of the real store (21.7 M rows, 21 columns,
+  4,122 instruments), each step as its own process, 2026-12-11:
+  - Store (commit ef9426fc): migration 955 MB, 214 s; read of VWCE 375 MB,
+    1.1 s; read of 30 instruments 529 MB, 3.9 s; store index 159 MB, 15 s;
+    commit of one new session 176 MB, 0.65 s; commit that rewrites 655 months
+    613 MB, 118 s; rollback 110 MB, 0.35 s.
+  - Nightly readers (commit 1d5d73de): whole read of 9 columns 2,529 MB, 15 s;
+    of all columns 4,208 MB, 25 s; `_build_as_of` 1,839 MB, 12 s; readiness of
+    one session (`load_session_inputs` and the report) 1,589 MB, 52 s; feature
+    vintage read 567 MB, 5 s; price book 299 MB, 3 s; `known_prices` for the
+    challengers 8,214 MB, 66 s. The score run (`backfill_score_history`) and the
+    snapshot build went above 9,000 MB and were stopped.
+  - A read of all columns with the 4,260 enabled ids as a row filter in the
+    scan: 7.4 GB, against 4.4 GB without it (commit 1d5d73de). The read path of
+    section 6 no longer filters rows in the scan.
+  - Nightly readers after commit 2e22384f plus the fixes of the final review
+    (2026-12-11; tree peak, abort limit in brackets where it was lower than
+    9,000 MB because other jobs held memory): whole read of all columns
+    4,326 MB, 42 s; readiness of one session 1,569 MB, 74 s; paper-bot gate of
+    one session (`paper_bot_readiness_failure`, now `load_session_inputs`)
+    1,655 MB, 68 s, against above 7,376 MB for the same gate with
+    `load_inputs`; feature vintage read 471 MB, 4 s; read of the enabled ids
+    with the configuration 5,227 MB, 42 s; `known_prices` for the challengers
+    5,630 MB, 24 s. The score run went above its limit (6,798 MB, after 48 s),
+    its stage-by-stage replay above 6,551 MB and the snapshot build above
+    7,290 MB: their peaks below 9,000 MB are not measured.
 - A dividend or split writes every month in which the instrument has rows, each
   month whole. The cost on the real store is not measured yet.
 - The legacy files stay on disk until the rollout removes them. They are stale
