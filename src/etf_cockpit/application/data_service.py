@@ -779,6 +779,9 @@ class DataService:
         index = price_store_index(store, as_of=end_date)
         start_date = _history_start(end_date, years, index)
         provider = YFinanceProvider.from_config(self.config)
+        if hasattr(provider, "always_fetch") and not index.empty:
+            # An instrument that traded in the last 10 days gets its history call even if Yahoo's quote does not know it.
+            provider.always_fetch = set(index.loc[index["last"] >= pd.Timestamp(end_date - timedelta(days=10)), "etf_id"])
         messages: list[str] = []
         incremental_window_start: date | None = None
         symbol_map = getattr(provider, "_symbol_map", None)

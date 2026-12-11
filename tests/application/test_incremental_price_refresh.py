@@ -1062,3 +1062,75 @@ def test_incremental_refresh_stores_the_rows_and_stamps_of_the_whole_store_merge
     actual = _stored(clean_path)
     pd.testing.assert_frame_equal(ordered(actual)[expected.columns], ordered(expected))
     assert actual.loc[actual["etf_id"].eq("AAA") & actual["date"].eq(date(2026, 11, 2)), "known_at"].tolist() == [pd.Timestamp(t1)]
+
+
+class _AlwaysFetchProvider(_FakeProvider):
+    """Records the provider's ``always_fetch`` at each price call."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.always_fetch: set[str] = set()
+        self.always_fetch_seen: list[set[str]] = []
+
+    def fetch_prices(self, symbols, start_date, end_date):
+        self.always_fetch_seen.append(set(self.always_fetch))
+        return super().fetch_prices(symbols, start_date, end_date)
+
+
+def test_instruments_with_a_bar_in_the_last_10_days_always_get_their_history_call(monkeypatch, tmp_path):
+    floor = years_before(_TODAY, 5)
+    recent, old = _TODAY - timedelta(days=3), _TODAY - timedelta(days=40)
+    stored = pd.concat([_price_frame("A", [_bar(floor), _bar(recent)]), _price_frame("B", [_bar(floor), _bar(old)])],
+                       ignore_index=True)
+    window = _price_frame("A", [_bar(recent, adjusted=90.0), _bar(_TODAY - timedelta(days=2))])  # adjusted mismatch
+    full = _price_frame("A", [_bar(floor), _bar(recent), _bar(_TODAY - timedelta(days=2))])
+    provider = _AlwaysFetchProvider(("A", "B"), [_result(window), _result(full)])
+
+    _run(provider, monkeypatch, tmp_path, stored)
+
+    assert provider.calls[1][0] == ("A",)  # the window fetch and the full refetch
+    assert provider.always_fetch_seen == [{"A"}, {"A"}]
+
+
+@pytest.mark.parametrize("unquoted", ["A", "B"])
+def test_unquoted_instrument_is_fetched_only_with_a_recent_stored_bar(monkeypatch, tmp_path, unquoted):
+    import sys
+
+    from etf_cockpit.core.config import ProviderSection
+    from etf_cockpit.data.yfinance_provider import YFinanceProvider
+
+    floor, recent, new = years_before(_TODAY, 5), _TODAY - timedelta(days=3), _TODAY - timedelta(days=2)
+    stored = pd.concat([_price_frame("A", [_bar(floor), _bar(recent)]),
+                        _price_frame("B", [_bar(floor), _bar(_TODAY - timedelta(days=40))])], ignore_index=True)
+    quoted = "B" if unquoted == "A" else "A"
+    calls: list[str] = []
+
+    def download(symbol, **_kwargs):
+        calls.append(symbol)
+        if symbol != "A.DE":
+            return pd.DataFrame()
+        return pd.DataFrame({"Open": 100.0, "High": 101.0, "Low": 99.0, "Close": 100.0, "Adj Close": 100.0,
+                             "Volume": 100.0, "Dividends": 0.0, "Stock Splits": 0.0},
+                            index=pd.to_datetime([recent, new]))
+
+    class YfData:
+        def __init__(self, session=None):
+            pass
+
+        def get_raw_json(self, url, params=None, timeout=30):
+            return {"quoteResponse": {"result": [{"symbol": f"{quoted}.DE", "regularMarketPrice": 100.0}], "error": None}}
+
+    monkeypatch.setitem(sys.modules, "yfinance", SimpleNamespace(download=download, data=SimpleNamespace(YfData=YfData)))
+    provider = YFinanceProvider(ProviderSection(symbols_map={"A": "A.DE", "B": "B.DE"}),
+                                instrument_metadata={"A": {"currency": "EUR"}, "B": {"currency": "EUR"}},
+                                retry_cooldown_seconds=0)
+
+    clean_path, message = _run(provider, monkeypatch, tmp_path, stored)
+
+    final = _stored(clean_path)
+    assert "A.DE" in calls
+    assert new in set(final.loc[final["etf_id"].eq("A"), "date"])
+    assert set(final.loc[final["etf_id"].eq("B"), "date"]) == {floor, _TODAY - timedelta(days=40)}
+    if unquoted == "B":
+        assert calls == ["A.DE"]
+        assert "B/B.DE: unknown to Yahoo quote" in message
