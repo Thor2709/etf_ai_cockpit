@@ -26,7 +26,6 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-import pyarrow.parquet as pq
 import yaml
 
 from etf_cockpit.core.paths import CODE_CONFIG_DIR, CONFIG_DIR, ROOT
@@ -49,11 +48,6 @@ _CONFIG_NAME = "data_readiness_v1.yaml"
 # The data root (ETF_COCKPIT_ROOT) may be a checkout without this file: fall back to the configs next to this code.
 CONFIG_PATH = CONFIG_DIR / _CONFIG_NAME if (CONFIG_DIR / _CONFIG_NAME).is_file() else CODE_CONFIG_DIR / _CONFIG_NAME
 PRICES_RELATIVE_PATH = Path("data") / "clean" / "prices.parquet"
-# The price columns the gate reads; the full 21-column store ran out of memory in the nightly (2026-12-09).
-_PRICE_COLUMNS = (
-    "date", "etf_id", "adjusted_close", "close", "volume", "currency", "source", "known_at", "available_at",
-    "pit_basis", "is_synthetic", "synthetic", "is_filled", "filled",
-)
 FX_RELATIVE_PATH = Path("data") / "clean" / "fx.parquet"
 INDEX_COVERAGE_RELATIVE_PATH = Path("data/derived/universe_membership/index_coverage.parquet")
 # Index scopes currently declared in universe_membership_v1.yaml; venue listing scopes are not index cohorts.
@@ -171,12 +165,7 @@ def load_inputs(root: Path, *, reconstructed_prices: bool = False) -> ReadinessI
     eligibility = attempt("eligibility", lambda: load_backfill_eligibility(root, STORE_PROVENANCES))
     inputs.eligibility = eligibility if eligibility is not None else pd.DataFrame()
     inputs.manifest = attempt("manifest", lambda: load_backfill_manifest(root)) or {}
-    def prices_input():
-        path = root / PRICES_RELATIVE_PATH
-        names = set(pq.read_schema(path).names) if path.is_file() else set()
-        return load_prices(path, columns=[name for name in _PRICE_COLUMNS if name in names])
-
-    prices = attempt("prices", prices_input)
+    prices = attempt("prices", lambda: load_prices(root / PRICES_RELATIVE_PATH))
     inputs.prices = prices if prices is not None else pd.DataFrame()
     fx_path = root / FX_RELATIVE_PATH
     fx = attempt("fx", lambda: load_fx_rates(fx_path) if fx_path.is_file() else pd.DataFrame())

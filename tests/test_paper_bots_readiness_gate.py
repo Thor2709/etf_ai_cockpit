@@ -164,23 +164,6 @@ def test_passing_readiness_preserves_normal_replay_behavior(monkeypatch, tmp_pat
     assert {item["session"] for item in records if item.get("session")}  # next-session fills remain active
 
 
-def test_load_inputs_reads_only_the_price_columns_the_gate_uses(tmp_path: Path) -> None:
-    # The nightly gate ran out of memory on the full 21-column store (MemoryError, 6 x 21.7M object array).
-    path = tmp_path / data_readiness.PRICES_RELATIVE_PATH
-    path.parent.mkdir(parents=True)
-    pd.DataFrame({
-        "date": [pd.Timestamp("2026-12-08")], "etf_id": ["VWCE"], "open": [1.0], "adjusted_close": [1.0], "close": [1.0],
-        "volume": [10], "currency": ["EUR"], "provider_symbol": ["VWCE.DE"], "source": ["yfinance"],
-        "known_at": [pd.Timestamp("2026-12-08T21:00", tz="UTC")], "available_at": [pd.Timestamp("2026-12-08T21:00", tz="UTC")],
-    }).to_parquet(path)
-
-    prices = data_readiness.load_inputs(tmp_path).prices
-
-    assert list(prices.columns) == [
-        "date", "etf_id", "adjusted_close", "close", "volume", "currency", "source", "known_at", "available_at",
-    ]
-
-
 def test_cli_reconstructed_flag_selects_reconstructed_price_availability(monkeypatch, tmp_path: Path, capsys) -> None:
     monkeypatch.setenv("ETF_COCKPIT_ROOT", str(tmp_path))
     seen: list[bool] = []
