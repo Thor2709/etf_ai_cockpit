@@ -244,6 +244,24 @@ def test_the_session_inputs_of_a_store_without_a_recent_or_visible_row_give_the_
     assert 0 < len(inputs.prices) < len(whole.prices) / 4
 
 
+@pytest.mark.parametrize("store", [{}, {"end": date(2026, 1, 30), "visible": False}])
+def test_the_paper_bot_readiness_of_one_session_reads_the_session_inputs_and_gives_the_same_failure(
+    monkeypatch, tmp_path: Path, store: dict
+) -> None:
+    root = _session_root(tmp_path, **store)
+    _session_and_whole_reports(monkeypatch, root)  # the score stores and listings of the equality tests
+    whole, session = readiness.load_inputs, readiness.load_session_inputs
+    monkeypatch.setattr(readiness, "load_session_inputs", lambda given, _day: whole(given))
+    expected = readiness.paper_bot_readiness_failure(root, _S, _S)  # the failure from the whole history
+    monkeypatch.setattr(readiness, "load_session_inputs", session)
+    monkeypatch.setattr(readiness, "load_inputs", lambda *_args, **_kwargs: pytest.fail("whole history read"))
+
+    failure = readiness.paper_bot_readiness_failure(root, _S, _S)
+
+    assert expected is not None and "failing checks/families: " in expected and "gate unavailable" not in expected
+    assert failure == expected
+
+
 def test_the_nightly_readiness_reads_the_session_inputs(monkeypatch, tmp_path: Path) -> None:
     seen: list = []
     inputs = readiness.ReadinessInputs()

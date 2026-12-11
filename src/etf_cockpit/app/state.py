@@ -34,8 +34,7 @@ from etf_cockpit.application.forecast_service import configured_forecast_request
 from etf_cockpit.application.activity_results import current_activity_view, load_events_with_tail_recovery
 from etf_cockpit.application.portfolio_views import create_portfolio_review_report
 from etf_cockpit.application.chatgpt_review import ChatGPTBridge
-from etf_cockpit.application.data_service import DataService
-from etf_cockpit.data.duckdb_store import price_manifest_path
+from etf_cockpit.application.data_service import DataService, price_manifest_path
 from etf_cockpit.application.snapshot_builder import CockpitSnapshot, build_snapshot
 from etf_cockpit.application.ui_facade import SimpleInstrumentScore
 from etf_cockpit.app import theme

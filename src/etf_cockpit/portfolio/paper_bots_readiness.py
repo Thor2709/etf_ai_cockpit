@@ -395,12 +395,13 @@ def evaluate_readiness(
 def paper_bot_readiness_failure(
     root: Path | None, start: date, end: date, *, reconstructed_prices: bool = False,
 ) -> str | None:
-    """Return the canonical readiness report when a paper-bot interval is blocked."""
+    """Return the canonical readiness report when a paper-bot interval is blocked (one session: its bounded read)."""
 
+    root = Path(root or ROOT)
     try:
-        report = evaluate_readiness(
-            load_inputs(Path(root or ROOT), reconstructed_prices=reconstructed_prices), start, end, load_thresholds()
-        )
+        inputs = (load_session_inputs(root, start) if start == end and not reconstructed_prices
+                  else load_inputs(root, reconstructed_prices=reconstructed_prices))
+        report = evaluate_readiness(inputs, start, end, load_thresholds())
     except Exception as exc:
         return f"DATA READINESS {start.isoformat()}..{end.isoformat()} -> FAIL\n  gate unavailable: {type(exc).__name__}: {str(exc)[:160]}"
     if report.passed:

@@ -512,6 +512,59 @@ def test_a_nightly_run_reads_its_instruments_in_one_store_read_and_equals_the_ea
     assert results["lazy"] and results["lazy"] == results["eager"]
 
 
+def _store_with_duplicate(stored: pd.DataFrame, root: Path, instrument: str = "BBB") -> None:
+    """Write ``stored`` as the price store with one duplicate session of ``instrument``, long before the run."""
+
+    first = stored.loc[stored["etf_id"].astype(str).str.upper().eq(instrument)].iloc[[0]]
+    path = root / execution.PRICE_FILE_RELATIVE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pd.concat([stored, first], ignore_index=True).to_parquet(path, index=False)
+
+
+def test_a_duplicate_session_of_a_priced_instrument_makes_the_nightly_run_unavailable_as_the_eager_book(monkeypatch, tmp_path: Path) -> None:
+    results = {}
+    for name in ("lazy", "eager"):
+        root = tmp_path / name
+        stored = _ready(monkeypatch, root)._frame.drop(columns="_instrument")
+        stored["known_at"] = stored["date"].dt.tz_localize("UTC") + pd.Timedelta(hours=23)
+        _store_with_duplicate(stored, root)
+        run = _execute(root, execution.PriceBook.from_root(root, eager=name == "eager"))
+        track = execution.forward_track(root)
+        with TransactionalStore(track.store_root, read_only=True) as store:
+            written = [list(store.list(kind)) for kind in (track.plan_type, track.record_type, track.failure_type)]
+        results[name] = (run.status, run.reason, written)
+    assert results["eager"] == ("unavailable", "Price history has duplicate instrument sessions.", [[], [], []])
+    assert results["lazy"] == results["eager"]
+
+
+def test_a_duplicate_session_found_on_first_use_fails_closed_every_time(monkeypatch, tmp_path: Path) -> None:
+    stored = _ready(monkeypatch, tmp_path)._frame.drop(columns="_instrument")
+    stored["known_at"] = stored["date"].dt.tz_localize("UTC") + pd.Timedelta(hours=23)
+    _store_with_duplicate(stored, tmp_path)
+    book = execution.PriceBook.from_root(tmp_path)
+    for _ in range(2):  # the second use must not see an empty, clean history
+        with pytest.raises(ValueError, match="BBB: Price history has duplicate instrument sessions."):
+            book.bar("BBB", SESSIONS[5])
+
+
+def test_a_duplicate_session_of_a_priced_instrument_makes_the_report_unavailable_as_the_eager_book(monkeypatch, tmp_path: Path) -> None:
+    from etf_cockpit.portfolio.paper_bots_report import build_track_report
+
+    stored = _ready(monkeypatch, tmp_path)._frame.drop(columns="_instrument")
+    stored["known_at"] = stored["date"].dt.tz_localize("UTC") + pd.Timedelta(hours=23)
+    path = tmp_path / execution.PRICE_FILE_RELATIVE
+    path.parent.mkdir(parents=True)
+    stored.to_parquet(path, index=False)
+    assert _execute(tmp_path, execution.PriceBook.from_root(tmp_path)).status == "available"
+    _store_with_duplicate(stored, tmp_path)
+    config = execution.load_execution_config()[1]
+    track = execution.forward_track(tmp_path)
+    reports = {name: build_track_report(tmp_path, track, config, RUN_AT, price_book=execution.PriceBook.from_root(tmp_path, eager=name == "eager"))
+               for name in ("lazy", "eager")}
+    assert (reports["eager"]["status"], reports["eager"]["reason"]) == ("unavailable", "Price history has duplicate instrument sessions.")
+    assert reports["lazy"] == reports["eager"]
+
+
 def _record_month(
     monkeypatch, root: Path, history: list[dict], board: pd.DataFrame, now: datetime, config_path: Path | None = None
 ) -> paper_bots.PaperBotRunResult:

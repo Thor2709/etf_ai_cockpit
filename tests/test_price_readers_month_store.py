@@ -96,7 +96,9 @@ def test_a_duplicate_session_of_an_instrument_that_is_asked_for_fails_closed(tmp
     book = execution.PriceBook.from_root(tmp_path)
 
     assert book.usable  # the benchmark is clean
-    assert book.bar("AAA", _DAYS[0].date()) is None and book.last_bar("AAA", _DAYS[4].date()) is None
+    for read in (lambda: book.bar("AAA", _DAYS[0].date()), lambda: book.last_bar("AAA", _DAYS[4].date())):
+        with pytest.raises(ValueError, match="AAA: Price history has duplicate instrument sessions"):
+            read()
     assert book.error == "Price history has duplicate instrument sessions." and not book.usable  # as the whole book did
     assert not execution.PriceBook.from_root(tmp_path, eager=True).usable
 
