@@ -51,6 +51,7 @@ from etf_cockpit.data.provenance import metadata_from_frame, sha256_dataframe
 from etf_cockpit.data.providers import ProviderResult
 from etf_cockpit.data.universe_store import load_universe
 from etf_cockpit.data.validation import validate_prices
+from etf_cockpit.data.yfinance_provider import YahooRateLimited, _refused
 
 
 @dataclass(frozen=True)
@@ -62,7 +63,8 @@ class FetchOptions:
     warmup_days: int = 400
     fill_days: int = 10
     workers: int = 4
-    rate_per_host: float = 1.0
+    rate_per_host: float = 1.0  # hosts other than Yahoo
+    yahoo_rate: float = 8.0  # all Yahoo hosts and processes together (measured 2026-12-11: about 9.2 calls/s per IP)
     promote: bool = False
     resume: bool = False
     only_missing: bool = False
@@ -72,8 +74,8 @@ class FetchOptions:
             raise ValueError("start <= end <= today is required")
         if self.warmup_days < 0 or self.fill_days < 0 or self.workers < 1:
             raise ValueError("padding must be non-negative and workers positive")
-        if not math.isfinite(self.rate_per_host) or self.rate_per_host <= 0:
-            raise ValueError("rate-per-host must be finite and positive")
+        if any(not math.isfinite(rate) or rate <= 0 for rate in (self.rate_per_host, self.yahoo_rate)):
+            raise ValueError("rate-per-host and yahoo-rate must be finite and positive")
         return self.start - timedelta(days=self.warmup_days), min(date.today(), self.end + timedelta(days=self.fill_days))
 
 
@@ -89,43 +91,97 @@ class FetchItem:
         return hashlib.sha256(json.dumps(self.__dict__, sort_keys=True).encode()).hexdigest()
 
 
+_YAHOO = "yahoo.com"
+_YAHOO_PAUSE_SECONDS, _YAHOO_MAX_BLOCKS = 70.0, 4  # as the daily refresh's YahooPacer
+
+
+def _bucket(host: str) -> str:
+    """Yahoo's budget belongs to the IP, not the host: every Yahoo host shares one bucket."""
+    host = host.casefold()
+    return _YAHOO if host == _YAHOO or host.endswith("." + _YAHOO) else host
+
+
 class SharedHostLimiter:
     """Native file locks share admission/cooldowns across all fetch processes.
 
-    Four attempts maximum; Retry-After seconds or HTTP dates are a lower bound
+    Other hosts: ``rate`` per host; four attempts maximum; Retry-After seconds or HTTP dates are a lower bound
     on exponential backoff. Sleep occurs outside the guard; admission rechecks
     shared cooldowns so another process cannot bypass a newly received 429.
+    Yahoo hosts: one bucket at ``yahoo_rate``. A refusal (HTTP 429 or a "Too Many Requests" crumb body) pauses every
+    process 70 s, lowers the shared rate by 1 call/s (floor 1) and the call is sent again; calls sent before that block
+    count as the same block. After 4 blocks no Yahoo call is sent (``YahooRateLimited``).
     """
 
-    def __init__(self, directory: Path, rate: float, *, clock=time.time, sleep=time.sleep, wall_clock=time.time):
-        self.directory, self.interval = directory, 1.0 / rate
+    def __init__(self, directory: Path, rate: float, *, yahoo_rate: float = 8.0, clock=time.time, sleep=time.sleep,
+                 wall_clock=time.time):
+        self.directory, self.rate, self.yahoo_rate = directory, rate, yahoo_rate
         self.clock, self.sleep, self.wall_clock = clock, sleep, wall_clock
 
     def _paths(self, host: str) -> tuple[Path, Path]:
-        key = hashlib.sha256(host.casefold().encode()).hexdigest()
+        key = hashlib.sha256(_bucket(host).encode()).hexdigest()
         return self.directory / f"{key}.guard", self.directory / f"{key}.json"
 
-    def acquire(self, host: str) -> None:
+    @staticmethod
+    def _load(state: Path) -> dict:
+        data = json.loads(state.read_text()) if state.exists() else {}
+        return data if isinstance(data, dict) else {"next": data}  # a bare number: the format before the Yahoo bucket
+
+    def acquire(self, host: str) -> float:
+        """Wait for the next free slot of ``host``; return the send time."""
         guard, state = self._paths(host)
         while True:
             with persistent_file_guard(guard):
-                now = self.clock()
-                delay = max(0.0, (float(state.read_text()) if state.exists() else now) - now)
+                now, data = self.clock(), self._load(state)
+                if data.get("blocks", 0) >= _YAHOO_MAX_BLOCKS:
+                    raise YahooRateLimited(f"Yahoo blocked this IP {_YAHOO_MAX_BLOCKS} times")
+                delay = max(0.0, data.get("next", now) - now)
                 if delay == 0:
-                    state.write_text(str(now + self.interval))
-                    return
+                    rate = data.get("rate", self.yahoo_rate if _bucket(host) == _YAHOO else self.rate)
+                    state.write_text(json.dumps({**data, "next": now + 1.0 / rate}))
+                    return now
             self.sleep(delay)
 
     def defer(self, host: str, seconds: float) -> None:
         guard, state = self._paths(host)
         with persistent_file_guard(guard):
-            previous = float(state.read_text()) if state.exists() else 0.0
-            state.write_text(str(max(previous, self.clock() + seconds)))
+            data = self._load(state)
+            state.write_text(json.dumps({**data, "next": max(data.get("next", 0.0), self.clock() + seconds)}))
+
+    def blocked(self, host: str, sent_at: float) -> None:
+        """Record a Yahoo refusal of a call sent at ``sent_at``."""
+        guard, state = self._paths(host)
+        with persistent_file_guard(guard):
+            data = self._load(state)
+            if sent_at <= data.get("block_start", float("-inf")):
+                return  # sent before this block was seen: the same block
+            now = self.clock()
+            state.write_text(json.dumps({**data, "block_start": now, "blocks": data.get("blocks", 0) + 1,
+                                         "next": max(data.get("next", 0.0), now + _YAHOO_PAUSE_SECONDS),
+                                         "rate": max(1.0, data.get("rate", self.yahoo_rate) - 1.0)}))
+
+    def exhausted(self) -> bool:
+        guard, state = self._paths(_YAHOO)
+        with persistent_file_guard(guard):
+            return self._load(state).get("blocks", 0) >= _YAHOO_MAX_BLOCKS
+
+    def new_run(self) -> None:
+        """A run starts at the full Yahoo rate with no blocks; a pause that still runs is kept."""
+        guard, state = self._paths(_YAHOO)
+        with persistent_file_guard(guard):
+            data = self._load(state)
+            state.write_text(json.dumps({"next": data["next"]} if "next" in data else {}))
 
     def request(self, call: Callable, url: str):
         host = urlsplit(url).hostname
         if not host:
             raise ValueError("provider URL needs a host")
+        while _bucket(host) == _YAHOO:
+            sent_at = self.acquire(host)
+            response = call()
+            if not _refused(response, url):
+                return response
+            self.blocked(host, sent_at)
+            response.close()
         for attempt in range(4):
             self.acquire(host)
             response = call()
@@ -178,28 +234,55 @@ class ProviderChain:
         self.config = load_config(root / "configs")
         self.limiter = limiter
         self.yahoo_session = None
+        self.quotes: dict[str, dict] = {}  # identifier -> symbol, currency and time zone of its Yahoo quote
 
     def close(self):
         if self.yahoo_session is not None:
             self.yahoo_session.close()
 
+    def _candidates(self, kind: str) -> list[tuple[str, object]]:
+        section = self.config.data_providers.section("prices" if kind == "prices" else "fx")
+        candidates, seen = [], set()
+        for name, settings in [(section.active_provider, section), *(
+            (entry.active_provider, entry) for key, entry in self.config.data_providers.providers.items()
+            if key == entry.active_provider and entry.active_provider not in {"none", ""}
+        )]:
+            name = name.strip().lower()
+            if name not in seen and name not in {"none", ""}:
+                seen.add(name)
+                candidates.append((name, settings))
+        return candidates
+
+    def quote_sweep(self, items: list[FetchItem]) -> tuple[dict[str, dict], set[str]]:
+        """Yahoo quotes of the price items, 500 symbols per call, when Yahoo is the only price provider: (symbol,
+        currency and time zone per identifier, identifiers unknown to Yahoo). As the daily refresh: a symbol without a
+        quote record or price is unknown; a failed batch decides nothing."""
+        from etf_cockpit.data.yfinance_provider import _QUOTE_BATCH, _fetch_quotes
+
+        candidates = self._candidates("prices")
+        if [name for name, _ in candidates] != ["yfinance"]:
+            return {}, set()
+        symbols = {item.identifier: candidates[0][1].symbols_map.get(item.identifier, item.symbol)
+                   for item in items if item.kind == "prices" and item.symbol}
+        if self.yahoo_session is None:
+            self.yahoo_session = _yahoo_session(self.limiter)
+        ordered, quotes, unknown = list(dict.fromkeys(symbols.values())), {}, set()
+        for offset in range(0, len(ordered), _QUOTE_BATCH):  # per batch: only three fields of each record are kept
+            batch, missing = _fetch_quotes(self.yahoo_session, ordered[offset:offset + _QUOTE_BATCH])
+            quotes.update((symbol, {key: quote.get(key) for key in ("symbol", "currency", "exchangeTimezoneName")})
+                          for symbol, quote in batch.items())
+            unknown |= missing
+        return ({key: quotes[symbol] for key, symbol in symbols.items() if symbol in quotes},
+                {key for key, symbol in symbols.items() if symbol in unknown})
+
     def fetch(self, item: FetchItem, start: date, end: date) -> pd.DataFrame:
         from etf_cockpit.data.stooq_provider import StooqProvider
         from etf_cockpit.data.tiingo_provider import TiingoProvider
         from etf_cockpit.data.twelvedata_provider import TwelveDataProvider
-        from etf_cockpit.data.yfinance_provider import YFinanceProvider
+        from etf_cockpit.data.yfinance_provider import YFinanceProvider, _seed_tz_cache
 
-        section = self.config.data_providers.section("prices" if item.kind == "prices" else "fx")
-        candidates = [(section.active_provider, section), *(
-            (entry.active_provider, entry) for key, entry in self.config.data_providers.providers.items()
-            if key == entry.active_provider and entry.active_provider not in {"none", ""}
-        )]
-        seen, reasons, attempts = set(), [], []
-        for name, settings in candidates:
-            name = name.strip().lower()
-            if name in seen or name in {"none", ""}:
-                continue
-            seen.add(name)
+        reasons, attempts = [], []
+        for name, settings in self._candidates(item.kind):
             try:
                 symbol = settings.symbols_map.get(item.identifier, item.symbol)
                 if name == "yfinance":
@@ -212,8 +295,12 @@ class ProviderChain:
                             raise ValueError(result.message)
                         frame = result.data
                     else:
+                        # The swept quote gives time zone and currency: no lookup call before the history call.
+                        quote = self.quotes.get(item.identifier) or {}
+                        _seed_tz_cache({symbol: quote})
                         frame = adapter._download_one(symbol=symbol, etf_id=item.identifier, start_date=start,
-                                                      end_date=end + timedelta(days=1), require_actions=True)
+                                                      end_date=end + timedelta(days=1), require_actions=True,
+                                                      quote_currency=quote.get("currency"))
                 elif item.kind == "prices" and name == "stooq":
                     frame = StooqProvider(settings, http_get=lambda url, **kw: _http_get(self.limiter, url, **kw)).fetch_daily_prices(symbol, start, end)
                 elif item.kind == "prices" and name in {"tiingo", "twelvedata"}:
@@ -411,15 +498,26 @@ def _stored_item(groups, item):
     return group.get_group(item.identifier) if group is not None and item.identifier in group.indices else pd.DataFrame()
 
 
-def _worker(items, options, start, end, result_path, factory):
-    limiter = SharedHostLimiter(options.staging / "limiter", options.rate_per_host)
+def _limiter(options: FetchOptions) -> SharedHostLimiter:
+    return SharedHostLimiter(options.staging / "limiter", options.rate_per_host, yahoo_rate=options.yahoo_rate)
+
+
+_RATE_LIMITED = "rate_limited: Yahoo blocked this IP 4 times; no rows fetched, resumable"
+
+
+def _worker(items, options, start, end, result_path, factory, quotes=None):
+    limiter = _limiter(options)
     rows = []
     provider = None
     try:
         provider = factory(options.root, limiter)
+        if quotes:
+            provider.quotes = quotes
         for item in items:
             row = {"kind": item.kind, "identifier": item.identifier, "pid": os.getpid(), "dropped_rows": []}
             try:
+                if limiter.exhausted():
+                    raise YahooRateLimited(_RATE_LIMITED)
                 if not item.symbol:
                     raise ValueError("canonical provider symbol is missing")
                 if not item.currency:
@@ -440,7 +538,8 @@ def _worker(items, options, start, end, result_path, factory):
                            first_date=dates.min().date().isoformat(), last_date=dates.max().date().isoformat(),
                            absent_weekdays=len(pd.bdate_range(start, end).difference(pd.DatetimeIndex(dates))))
             except Exception as exc:
-                row.update(status="missing", reason=redact_text(str(exc)))
+                # yfinance turns a refused call into an empty frame: after the 4th block it is a rate limit, never "no rows".
+                row.update(status="missing", reason=_RATE_LIMITED if limiter.exhausted() else redact_text(str(exc)))
                 row["provider_attempts"] = getattr(exc, "provider_attempts", row.get("provider_attempts", []))
             rows.append(row)
     except Exception as exc:
@@ -642,7 +741,8 @@ def fetch_full_universe(options: FetchOptions, *, provider_factory=ProviderChain
                         raise ValueError(f"staged checksum changed: {item.identifier}")
                     row = {**old, "status": "resumed_staging", "path": str(stage),
                            "dropped_rows": frame.attrs.get("dropped_rows", [])}
-                elif old["status"] == "resumed_canonical" and _covered(_stored_item(canonical, item), item, start, end):
+                elif old["status"] == "unknown_to_yahoo" or (
+                        old["status"] == "resumed_canonical" and _covered(_stored_item(canonical, item), item, start, end)):
                     row = dict(old)
                 else:
                     raise ValueError(f"--only-missing cannot reuse report status/evidence: {item.identifier}")
@@ -660,12 +760,29 @@ def fetch_full_universe(options: FetchOptions, *, provider_factory=ProviderChain
                 pending.append(item)
                 continue
             report["rows"].append(row)
+        quotes, unknown = {}, set()
+        if pending:
+            limiter = _limiter(options)
+            limiter.new_run()
+            sweeper = provider_factory(options.root, limiter)
+            try:
+                if callable(getattr(sweeper, "quote_sweep", None)):
+                    quotes, unknown = sweeper.quote_sweep(pending)
+            finally:
+                if callable(getattr(sweeper, "close", None)):
+                    sweeper.close()
+        report["rows"].extend({"kind": item.kind, "identifier": item.identifier, "status": "unknown_to_yahoo",
+                               "reason": "no Yahoo quote record or price; no history call", "dropped_rows": []}
+                              for item in pending if item.identifier in unknown and item.kind == "prices")
+        pending = [item for item in pending if not (item.kind == "prices" and item.identifier in unknown)]
         run_dir = options.staging / f"run-{uuid.uuid4().hex}"
         run_dir.mkdir()
         count = min(options.workers, len(pending))
         processes = []
         for index in range(count):
-            packet = (pending[index::count], options, start, end, run_dir / f"worker-{index}.json", provider_factory)
+            share = pending[index::count]
+            packet = (share, options, start, end, run_dir / f"worker-{index}.json", provider_factory,
+                      {item.identifier: quotes[item.identifier] for item in share if item.identifier in quotes})
             if options.workers == 1:
                 _worker(*packet)
             else:
@@ -683,6 +800,7 @@ def fetch_full_universe(options: FetchOptions, *, provider_factory=ProviderChain
             report["rows"].extend(results)
         report["rows"].sort(key=lambda row: (row["kind"], row["identifier"]))
         report["missing"] = sum(row["status"] == "missing" for row in report["rows"])
+        report["unknown_to_yahoo"] = sum(row["status"] == "unknown_to_yahoo" for row in report["rows"])
         report_path = options.staging / "report.json"
         try:
             if options.promote:

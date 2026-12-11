@@ -561,6 +561,17 @@ This describes the code of the branch.
   failure, not read as "no rows". The rate and the block count return to the
   start values 600 s after the last block. The pacer replaces the old limit of
   600 calls per 60 s.
+- **Full-universe acquisition.** `scripts/fetch_full_universe.py`
+  (`application/universe_fetch.py`) uses the same quote sweep once in the parent
+  process when Yahoo is the only price provider. An unknown symbol gets the
+  status `unknown_to_yahoo` and no history call; `--only-missing` does not select
+  it. Each live symbol gets one history call, with time zone and currency from
+  its quote. The pacing is `SharedHostLimiter`, because its file lock holds over
+  all worker processes: all Yahoo hosts share one bucket at `--yahoo-rate`
+  (default 8 calls per second) with the block rules of the pacer above, but
+  without the 600 s reset. After 4 blocks the remaining instruments are
+  `missing` with a `rate_limited` reason, and `--resume` fetches only them.
+  `--rate-per-host` is for the other hosts.
 
 A failed or unknown symbol is not a zero-filled row. It gets no rows in the
 delta.
