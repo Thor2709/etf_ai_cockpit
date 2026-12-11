@@ -6,16 +6,20 @@ skfolio the ``sk_min_cvar`` key is absent; ``gbdt_rank_63`` is always present, a
 
 from __future__ import annotations
 
+import json
 import math
+from collections.abc import Sequence
 from dataclasses import replace
 from datetime import datetime, timezone
 from importlib.util import find_spec
 from pathlib import Path
 
 import pandas as pd
+import pyarrow.parquet as pq
 
 from etf_cockpit.core.config import load_config
 from etf_cockpit.core.pandas_values import bool_like_or_none
+from etf_cockpit.data.duckdb_store import load_prices, price_manifest_path, read_price_manifest
 from etf_cockpit.data.fx_data import load_fx_rates
 from etf_cockpit.features.feature_pipeline import eur_basis_prices
 from etf_cockpit.features.feature_store import BUILTIN_FEATURES, FeatureStoreError, LocalFeatureStore
@@ -35,6 +39,9 @@ _FEATURES = tuple(
     replace(item, feature_id=f"vintage.{item.feature_id}", source_dataset="feature_vintages") for item in BUILTIN_FEATURES
 )
 _FEATURE_IDS = tuple(item.feature_id for item in _FEATURES)
+# The price columns the challengers read (with known_at, etf_id, date): the EUR basis (eur_basis_prices), the B2-o engine
+# (paper_bots.optimiser_challenger_engine) and the PIT panel labels (panel.build_pit_panel -> rank_validation._forward_returns).
+_PRICE_COLUMNS = ("adjusted_close", "close", "currency", "is_adjusted", "delisted", "delisting_return")
 # Folds count decision dates (one per forward run); the purge covers the 63-session label.
 _RANKER_SPEC = ValidationSpec(horizon=_HORIZON)
 
@@ -55,28 +62,39 @@ def build_challenger_engines(root: Path, cutoff: datetime) -> tuple[dict[str, ob
     return engines, report
 
 
-def known_prices(root: Path, cutoff: datetime) -> pd.DataFrame:
-    """Stored price rows dated and known at or before ``cutoff``; a row (or store) without ``known_at`` is not admitted."""
+def known_prices(root: Path, cutoff: datetime, columns: Sequence[str] | None = None) -> pd.DataFrame:
+    """Stored price rows dated and known at or before ``cutoff``; a row (or store) without ``known_at`` is not admitted.
+
+    ``columns`` keeps only those of them the store has, plus ``known_at``, ``etf_id`` and ``date``; ``None`` keeps all.
+    """
 
     path = Path(root) / PRICE_FILE_RELATIVE
-    if not path.is_file():
+    if not (path.is_file() or price_manifest_path(path).is_file()):
         return pd.DataFrame()
-    frame = pd.read_parquet(path)
+    cut = cutoff.astimezone(timezone.utc)
+    wanted = None if columns is None else {*columns, "known_at", "etf_id", "date"}
+    frame = load_prices(
+        path, end=cut.date(), columns=None if wanted is None else [name for name in _stored_columns(path) if name in wanted],
+    )
     if "known_at" not in frame.columns or not {"etf_id", "date"}.issubset(frame.columns):
         return frame.iloc[0:0]
-    cut = cutoff.astimezone(timezone.utc)
     known = frame["known_at"].map(bots._parse_timestamp)
-    dates = pd.to_datetime(frame["date"], errors="coerce").dt.date
-    keep = known.map(lambda value: value is not None and value <= cut) & dates.map(lambda value: pd.notna(value) and value <= cut.date())
-    result = frame.loc[keep].copy()
-    result["date"] = dates.loc[keep]
-    return result
+    keep = known.map(lambda value: value is not None and value <= cut) & frame["date"].map(lambda value: pd.notna(value) and value <= cut.date())
+    return frame.loc[keep].copy()
+
+
+def _stored_columns(path: Path) -> list[str]:
+    manifest = read_price_manifest(path)
+    if manifest is None:
+        return pq.read_schema(path).names
+    first = next(iter(json.loads(manifest)["months"].values()), None)
+    return [] if first is None else pq.read_schema(price_manifest_path(path).parent / first["file"]).names
 
 
 def _eur_adjusted_prices(root: Path, cutoff: datetime) -> pd.DataFrame:
     """Adjusted rows known by the cut-off, in EUR; a session without an FX rate drops out (never zero-filled)."""
 
-    frame = known_prices(root, cutoff)
+    frame = known_prices(root, cutoff, _PRICE_COLUMNS)
     if frame.empty or "is_adjusted" not in frame.columns:
         return frame.iloc[0:0]
     frame = frame.loc[frame["is_adjusted"].map(bool_like_or_none).eq(True)]

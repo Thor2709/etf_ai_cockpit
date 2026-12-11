@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from etf_cockpit.application.feature_service import FeatureService
+from etf_cockpit.application.feature_service import _FEATURE_PRICE_COLUMNS, FeatureService
 from etf_cockpit.application.reference_context import _benchmark_reference_snapshot_inputs, _reference_context_from_inputs
 from etf_cockpit.core.atomic_io import atomic_write_bytes, parquet_payload, validate_parquet_file
 from etf_cockpit.core.config import load_config
@@ -33,7 +33,7 @@ def record_feature_observations(
     context = _reference_context_from_inputs(
         _benchmark_reference_snapshot_inputs(config, session, None), purpose="comparison", analysis_id=f"backfill:{session.isoformat()}",
     )
-    prices = known_prices(root, known_at)
+    prices = known_prices(root, known_at, ("known_at", *_FEATURE_PRICE_COLUMNS))  # compute_features reads only these
     prices = prices.loc[prices["date"] <= session] if not prices.empty else prices
     if prices.empty:
         return None

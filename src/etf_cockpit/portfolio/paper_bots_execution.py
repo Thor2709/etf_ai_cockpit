@@ -26,6 +26,7 @@ import yaml
 
 from etf_cockpit.core.config import load_config
 from etf_cockpit.core.paths import CONFIG_DIR, ROOT
+from etf_cockpit.data.duckdb_store import load_prices
 from etf_cockpit.data.fx_data import build_fx_rate_snapshot, fx_cross_rate, load_fx_rates
 from etf_cockpit.data.import_pipeline import reconstructed_price_availability
 from etf_cockpit.data.local_storage import (
@@ -143,11 +144,14 @@ class PriceBook:
 
     ``observations`` are the session-opens rows (SDD C7). When they are given, a forward fill takes its open only from
     them; ``None`` keeps the daily-bar open (the replay track and explicit in-memory books).
+
+    ``instrument_rows`` (``from_root``): ``frame`` holds the benchmark only; any other instrument is read, checked and
+    turned into bar dicts the first time a bar, a last bar or its action bars are asked for.
     """
 
     def __init__(
         self, frame: pd.DataFrame | None, *, known_at: datetime | None, benchmark_id: str = "VWCE", error: str | None = None,
-        observations: pd.DataFrame | None = None,
+        observations: pd.DataFrame | None = None, instrument_rows: Callable[[str], pd.DataFrame] | None = None,
     ) -> None:
         self.known_at = known_at.astimezone(timezone.utc) if isinstance(known_at, datetime) and known_at.tzinfo else None
         self.benchmark_id = benchmark_id
@@ -168,17 +172,31 @@ class PriceBook:
         self._bars: dict[str, dict[date, dict[str, Any]]] = {}
         self._dates: dict[str, list[date]] = {}
         self._frame = pd.DataFrame()
+        self._rows_of: Callable[[str], pd.DataFrame] | None = None
         self._per_bar_knowledge = isinstance(frame, pd.DataFrame) and "known_at" in frame.columns
         basis = frame["pit_basis"].dropna().unique() if isinstance(frame, pd.DataFrame) and "pit_basis" in frame.columns else ()
         self.pit_basis: str | None = str(basis[0]) if len(basis) == 1 else None
         if not isinstance(frame, pd.DataFrame) or frame.empty:
-            self.error = self.error or "Price history is empty."
+            if instrument_rows is None:
+                self.error = self.error or "Price history is empty."
+            else:
+                self._rows_of = instrument_rows  # no benchmark rows: the book is unusable, other instruments still read
             return
+        data, problem = self._prepared(frame)
+        if data is None:
+            self.error = problem
+            return
+        self._frame = data
+        self._index(data)
+        self._rows_of = instrument_rows
+
+    def _prepared(self, frame: pd.DataFrame) -> tuple[pd.DataFrame | None, str | None]:
+        """The sorted, normalised copy of ``frame`` with ``_instrument`` (and ``_known_at``), or the reason it is unusable."""
+
         data = frame.copy()
         id_column = next((name for name in ("instrument_id", "etf_id") if name in data.columns), None)
         if id_column is None or not {"date", "close"}.issubset(data.columns):
-            self.error = "Price history lacks the date, close or instrument columns."
-            return
+            return None, "Price history lacks the date, close or instrument columns."
         data["_instrument"] = data[id_column].astype(str).str.strip().str.upper()
         data["date"] = pd.to_datetime(data["date"], errors="coerce")
         if getattr(data["date"].dt, "tz", None) is not None:
@@ -189,32 +207,53 @@ class PriceBook:
             data["_known_at"] = data["known_at"].map(bots._parse_timestamp)
         data = data.dropna(subset=["date"]).sort_values(["_instrument", "date"], kind="stable")
         if data.duplicated(["_instrument", "date"]).any():
-            self.error = "Price history has duplicate instrument sessions."
-            return
-        self._frame = data.reset_index(drop=True)
-        for instrument, group in self._frame.groupby("_instrument", sort=False):
+            return None, "Price history has duplicate instrument sessions."
+        return data.reset_index(drop=True), None
+
+    def _index(self, data: pd.DataFrame) -> None:
+        for instrument, group in data.groupby("_instrument", sort=False):
             rows = {item["date"].date(): item for item in group.to_dict("records")}
             self._bars[str(instrument)] = rows
             self._dates[str(instrument)] = sorted(rows)
 
+    def _load(self, instrument: str) -> None:
+        """Index ``instrument`` on its first use; an instrument nobody asks for is never read."""
+
+        if self._rows_of is None or instrument in self._dates:
+            return
+        rows = self._rows_of(instrument)
+        data, problem = (None, None) if rows.empty else self._prepared(rows)
+        if problem is not None:
+            raise ValueError(f"{instrument}: {problem}")
+        self._bars[instrument], self._dates[instrument] = {}, []
+        if data is not None:
+            self._index(data)
+
     @classmethod
     def from_root(
         cls, root: Path, *, benchmark_id: str = "VWCE", with_observations: bool = False, reconstructed: bool = False,
+        eager: bool = False,
     ) -> "PriceBook":
-        """``reconstructed`` (replay readers only): bars are read under the reconstructed PIT rule (OD-1 = b)."""
+        """The stored price book: the benchmark is read now, every other instrument when it is first asked for.
+
+        ``reconstructed`` (replay readers only): bars are read under the reconstructed PIT rule (OD-1 = b).
+        ``eager`` reads and indexes the whole store, as ``first_price_dates`` needs.
+        """
 
         path = Path(root) / PRICE_FILE_RELATIVE
         opens = Path(root) / SESSION_OPENS_RELATIVE
         try:
-            frame = pd.read_parquet(path)
+            frame = load_prices(path, etf_ids=None if eager else [benchmark_id.upper()])
             observations = (pd.read_parquet(opens) if opens.is_file() else pd.DataFrame()) if with_observations else None
         except (OSError, ValueError) as exc:
             return cls(None, known_at=None, benchmark_id=benchmark_id, error=f"Price history unavailable: {type(exc).__name__}.")
         if "known_at" not in frame.columns:
             return cls(None, known_at=None, benchmark_id=benchmark_id, error="Per-bar price known_at is unavailable.")
-        if reconstructed:
-            frame = reconstructed_price_availability(frame)
-        return cls(frame, known_at=None, benchmark_id=benchmark_id, observations=observations)
+        stamp = reconstructed_price_availability if reconstructed else (lambda rows: rows)
+        return cls(
+            stamp(frame), known_at=None, benchmark_id=benchmark_id, observations=observations,
+            instrument_rows=None if eager else (lambda instrument: stamp(load_prices(path, etf_ids=[instrument]))),
+        )
 
     @property
     def sessions(self) -> list[date]:
@@ -234,7 +273,9 @@ class PriceBook:
         return sessions[index] if index < len(sessions) else None
 
     def bar(self, instrument_id: str, day: date, *, known_by: datetime | None = None) -> dict[str, Any] | None:
-        bar = self._bars.get(str(instrument_id).upper(), {}).get(day)
+        key = str(instrument_id).upper()
+        self._load(key)
+        bar = self._bars.get(key, {}).get(day)
         if bar is not None and self._per_bar_knowledge:
             known = bar.get("_known_at")
             if not isinstance(known, datetime) or pd.isna(known) or (known_by is not None and known > known_by):
@@ -256,7 +297,9 @@ class PriceBook:
         return newest
 
     def last_bar(self, instrument_id: str, day: date, *, known_by: datetime | None = None) -> dict[str, Any] | None:
-        dates = self._dates.get(str(instrument_id).upper(), [])
+        key = str(instrument_id).upper()
+        self._load(key)
+        dates = self._dates.get(key, [])
         index = bisect_right(dates, day)
         for candidate in reversed(dates[:index]):
             bar = self.bar(instrument_id, candidate, known_by=known_by)
@@ -267,6 +310,8 @@ class PriceBook:
     def first_price_dates(self) -> dict[str, date]:
         """The first available price session of every instrument (known on that day, never earlier)."""
 
+        if self._rows_of is not None:
+            raise ValueError("first_price_dates needs the whole store: build the book with PriceBook.from_root(..., eager=True).")
         return {instrument: dates[0] for instrument, dates in self._dates.items() if dates}
 
     def action_available_at(self, bar: Mapping[str, Any]) -> datetime | None:
@@ -276,7 +321,9 @@ class PriceBook:
         )
 
     def action_bars(self, instrument: str) -> list[dict[str, Any]]:
-        return list(self._bars.get(instrument.upper(), {}).values())
+        key = instrument.upper()
+        self._load(key)
+        return list(self._bars.get(key, {}).values())
 
     @staticmethod
     def require_actions(bar: Mapping[str, Any], instrument: str) -> None:
