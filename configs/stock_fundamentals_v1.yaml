@@ -187,6 +187,8 @@ reporting:
   ttm_span_days: [240, 300]
   minor_currency_units: {GBp: [GBP, 0.01], GBX: [GBP, 0.01], ILA: [ILS, 0.01], ZAc: [ZAR, 0.01]}
   max_balance_staleness_days: 400
+  # The valuation price may be at most this many business days older than the decision time (as data_readiness_v1.yaml max_stale_business_days).
+  max_valuation_price_age_business_days: 5
   # Maximum fiscal-calendar drift when combining balance-sheet claims and flows.
   balance_flow_tolerance_days: 45
 

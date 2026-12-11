@@ -137,7 +137,7 @@ def test_a05_f5_fx_rows_known_after_session_are_excluded() -> None:
                 "quote_currency": "EUR",
                 "rate": 0.09,
                 "source": "synthetic_sample",
-                "ingested_at": "2024-01-02T12:00:00Z",
+                "ingested_at": "2024-01-03T01:00:00Z",  # T-K11a (AUD-021.a): after the end of session day 2024-01-02, so still unknown for that session
             }
         ]
     )

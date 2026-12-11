@@ -68,7 +68,7 @@ from etf_cockpit.portfolio.benchmark_reference_contract import (
     unavailable_reference_projection,
     validate_execution_disabled,
 )
-from etf_cockpit.signals.canonical_scoring import CanonicalScoreError, load_score_policy, policy_snapshot
+from etf_cockpit.signals.canonical_scoring import FORMULA_PATH, CanonicalScoreError, load_score_policy, policy_snapshot
 from etf_cockpit.signals.quality_momentum import FRAME_COLUMNS, QUALITY_MOMENTUM_VERSION, build_quality_momentum_frame, quality_momentum_weights
 from etf_cockpit.signals.signal_pipeline import generate_signals
 
@@ -109,14 +109,17 @@ class BacktestReport:
         """Return the persisted, exact-instrument operational projection."""
 
         rows = self.metadata.get("operational_evidence_rows", [])
-        if not isinstance(rows, list):
+        if not isinstance(rows, list) or any(not isinstance(row, Mapping) for row in rows):
             return pd.DataFrame()
-        # Built once per rows list (callers ask once per instrument); each caller gets its own copy.
+        # Built once per rows content (callers ask once per instrument); each caller gets its own copy.
+        # The key is the content: a change inside a row reaches the next read (SW-C03).
+        try:
+            key: str | None = hashlib.sha256(json.dumps([dict(row) for row in rows], sort_keys=True, default=str).encode("utf-8")).hexdigest()
+        except (TypeError, ValueError):
+            key = None  # no stable key: build each time, never a stale frame
         cached = self.__dict__.get("_operational_evidence_cache")
-        if cached is not None and cached[0] is rows and cached[1] == len(rows):
-            return cached[2].copy()
-        if any(not isinstance(row, Mapping) for row in rows):
-            return pd.DataFrame()
+        if key is not None and cached is not None and cached[0] == key:
+            return cached[1].copy()
         frame = pd.DataFrame([dict(row) for row in rows])
         for field_name in (
             "execution_delay_sessions",
@@ -128,7 +131,8 @@ class BacktestReport:
                     [row.get(field_name) for row in rows],
                     dtype=object,
                 )
-        self.__dict__["_operational_evidence_cache"] = (rows, len(rows), frame.copy())
+        if key is not None:
+            self.__dict__["_operational_evidence_cache"] = (key, frame.copy())
         return frame
 
 
@@ -136,11 +140,21 @@ class BacktestDataUnavailableError(ValueError):
     """Raised when a backtest cannot be evaluated from a complete price panel."""
 
 
+BACKTEST_INPUT_CHECKSUM_REVISION = 2  # +1 in each change that alters a backtest result or a metadata value
+
+
+def _file_digest(path: Path) -> str | None:
+    """SHA-256 of a text file with LF line ends (an LF and a CRLF copy are one input); None when absent."""
+
+    return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest() if path.is_file() else None
+
+
 def backtest_input_checksum(
     config: AppConfig,
     prices: pd.DataFrame,
     fundamentals: pd.DataFrame | None,
     *,
+    fx_rates: pd.DataFrame | None = None,
     structure_document_registry: object = None,
     structure_report_records: object = None,
     structure_supplemental_rows: object = None,
@@ -157,6 +171,10 @@ def backtest_input_checksum(
             result = result.sort_values(sort_columns, kind="stable").reset_index(drop=True)
         return sha256_dataframe(result)
 
+    try:
+        fx = fx_rates if fx_rates is not None else fx_rates_for_prices(prices)
+    except Exception:  # an unreadable FX store is an empty frame (the engine reads it the same way)
+        fx = None
     universe_payload = {
         "enabled_ids": list(config.universe.enabled_ids),
         "sectors": {
@@ -167,6 +185,7 @@ def backtest_input_checksum(
         "costs": config.costs.model_dump(mode="json"),
     }
     payload = {
+        "revision": BACKTEST_INPUT_CHECKSUM_REVISION,
         "prices": _stable(prices, ("date", "etf_id", "instrument_id")),
         "fundamentals": _stable(fundamentals, ("instrument_id", "as_of_date", "available_at", "evidence_checksum")),
         "structure": structure_input_checksum(
@@ -176,6 +195,9 @@ def backtest_input_checksum(
             holdings=structure_holdings,
         ),
         "universe": universe_payload,
+        "fx_rates": _stable(fx, ("as_of_date", "base_currency", "quote_currency", "available_at", "ingested_at")),
+        "backtest_default": _file_digest(_BACKTEST_DEFAULT_PATH),
+        "score_policy": _file_digest(FORMULA_PATH),
     }
     return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode("utf-8")).hexdigest()
 
@@ -319,9 +341,9 @@ def _fx_known_by(prices: pd.DataFrame, reference_identity: Mapping[str, object] 
 
 
 def _fx_session_cutoff(session: object, known_by: object) -> datetime | None:
-    """Cap FX knowledge at this session's decision timestamp and any declared decision time."""
+    """Cap FX knowledge at the end of the session day (the close is converted with a rate known by then) and any declared decision time."""
 
-    session_cutoff = pd.Timestamp(session).normalize()
+    session_cutoff = pd.Timestamp(session).normalize() + pd.Timedelta(days=1)
     session_cutoff = (
         session_cutoff.tz_localize(timezone.utc)
         if session_cutoff.tzinfo is None
@@ -356,7 +378,7 @@ def _fx_rate_pivot(
     """EUR per unit of listing currency by session and instrument (canonical ``EurRateBook``).
 
     EUR listings are 1; a session without a usable point-in-time rate stays NaN
-    (fx_unavailable), never a defaulted 1.
+    (fx_unavailable), never a defaulted 1. An instrument without a known quote currency stays NaN too.
     """
 
     rates = pd.DataFrame(np.nan, index=index, columns=columns, dtype=float)
@@ -365,7 +387,7 @@ def _fx_rate_pivot(
     by_currency: dict[str, np.ndarray] = {}
     quote_dates: pd.Series | None = None  # parsed once, only when a non-EUR listing needs a book
     for column in columns:
-        currency = major_currency(currency_by_id.get(column, "EUR"))
+        currency = major_currency(currency_by_id.get(column))
         if currency is None:
             continue
         if currency == "EUR":
@@ -557,6 +579,8 @@ def _drift_to_execution(signal_weights: pd.Series, execution_returns: pd.Series)
     drifted book, never with the signal-day weights.
     """
 
+    if not signal_weights.index.equals(execution_returns.index):
+        raise ValueError("weights and returns must share one index order")
     # Both callers pass Series on the same ``columns`` index, so one numpy pass on the native dtypes gives the
     # pandas result (``nansum`` skips a NaN product such as inf * 0, as ``Series.sum`` does).
     weights = signal_weights.to_numpy()
@@ -1772,6 +1796,7 @@ def run_backtest(
             structure_report_records=structure_report_records,
             structure_supplemental_rows=structure_supplemental_rows,
             structure_holdings=structure_holdings,
+            fx_rates=fx_rates,
         ),
     }
     if missing_observation_rows:
@@ -1814,6 +1839,7 @@ def run_backtest(
         cost_regime = COST_REGIME_MODELLED
     metadata["cost_regime"] = cost_regime
     metadata["cost_stress_multiplier"] = stress_multiplier
+    metadata["cost_stress_method"] = "fixed_path_doubled_cost_approximation"
     metadata["is_execution_evidence"] = False
     metadata["cost_regime_note"] = (
         _FLAT_COST_NOT_EVIDENCE
@@ -1828,10 +1854,14 @@ def run_backtest(
         volume_pivot = pd.DataFrame(np.nan, index=pivot.index, columns=columns)
     raw_close_pivot = _raw_close_pivot(prices, pivot.index, columns, pivot) if enforce_capacity else None
     capacity_active = enforce_capacity and volume_pivot is not None and raw_close_pivot is not None
-    instrument_currency = {item.id: str(item.currency or "EUR").upper() for item in config.universe.etfs}
-    configured_currency = {item.id: str(item.currency or "EUR") for item in config.universe.etfs}
-    _, currency_problems = _resolve_quote_currencies(prices, configured_currency)
-    needs_fx = any(instrument_currency.get(column, "EUR") != "EUR" for column in columns)
+    # Only a currency the entry states counts; the model default "EUR" is not a statement (SW-FX-004).
+    configured_currency = {
+        item.id: str(item.currency)
+        for item in config.universe.etfs
+        if "currency" in item.model_fields_set and str(item.currency or "").strip()
+    }
+    instrument_currency, currency_problems = _resolve_quote_currencies(prices, configured_currency)
+    needs_fx = any(instrument_currency.get(column) != "EUR" for column in columns)
     fx_known_by = _fx_known_by(prices, reference_identity)
     fx_frame = fx_rates if fx_rates is not None else pd.DataFrame()
     if fx_rates is None and needs_fx:
@@ -2340,6 +2370,8 @@ def run_backtest(
                     min_history_days=180,
                 )
                 if checked.status == "Blocked":
+                    # AUD-021.c (policy): a backtest starts before every instrument has 180 days; the feature windows then give no
+                    # score for it, so the report is built again without insufficient_history. Other blocking issues stay.
                     checked = DataQualityReport(
                         as_of_date=dt.date(),
                         issues=[issue for issue in checked.issues if issue.code != "insufficient_history"],
@@ -2668,7 +2700,7 @@ def run_backtest(
         else None
     )
     pbo_probability = _pbo_probability_proxy(equity_curves, strategies)
-    parameter_sensitivity = _parameter_sensitivity_status(equity_curves, trade_rows, strategies)
+    subperiod_stability = _subperiod_cost_stability_status(equity_curves, trade_rows, strategies)
     result_rows = []
     years = max((len(equity_curves) - 1) / TRADING_DAYS_PER_YEAR, 1e-9)
     # Only rebalances the execution loop can act on count: the next session must exist.
@@ -2686,7 +2718,9 @@ def run_backtest(
     for name in strategies:
         assert_long_only(weights[name])
     for name in strategies:
-        metrics = performance_metrics(equity_curves[name], benchmark=benchmark, turnover=turnover[name], cost_drag=cost_drag[name])
+        metrics = performance_metrics(
+            equity_curves[name], benchmark=benchmark, turnover=turnover[name], cost_drag=cost_drag[name], sessions=selected_raw.index
+        )
         metrics["benchmark_id"] = canonical_benchmark_id
         metrics["benchmark_status"] = "available" if canonical_benchmark_id else "unavailable"
         if canonical_benchmark_id is None:
@@ -2700,7 +2734,9 @@ def run_backtest(
         filled_trades = [row for row in strategy_trades if float(row["turnover"]) > 0.0]
         metrics["trade_count"] = len(filled_trades)
         metrics["average_trade_eur"] = float(initial_value_eur * (sum(float(row["turnover"]) for row in filled_trades) / max(len(filled_trades), 1)))
-        metrics["median_holding_period_days"] = float(rebalance_frequency_days)
+        # The engine has no position ledger: the holding period is not available; the rebalance interval is what is known.
+        metrics["median_holding_period_days"] = None
+        metrics["rebalance_interval_days"] = float(rebalance_frequency_days)
         metrics["turnover_annualised"] = float(turnover[name] / years)
         # Fewer than 253 equity observations have no 12-month window: unavailable, never 0.
         worst_12m_available = bool(returns_252d.notna().any())
@@ -2711,18 +2747,19 @@ def run_backtest(
         )
         strategy_returns = _log_equity_returns(equity_curves[name])
         metrics["probabilistic_sharpe"] = _probabilistic_sharpe(strategy_returns)
-        metrics["deflated_sharpe"] = _deflated_sharpe(metrics["sharpe"], len(strategies), len(strategy_returns))
+        metrics["sharpe_noise_margin"] = _sharpe_noise_margin(metrics["sharpe"], len(strategies), len(strategy_returns))
         metrics["pbo_probability_backtest_overfitting"] = pbo_probability
-        metrics["parameter_sensitivity_status"] = parameter_sensitivity.get(name, "not_available")
+        metrics["pbo_method"] = PBO_METHOD
+        metrics["subperiod_cost_stability_status"] = subperiod_stability.get(name, "not_available")
         metrics["overfitting_warning"] = _overfitting_warning(
             pbo_probability,
-            parameter_sensitivity.get(name, "not_available"),
+            subperiod_stability.get(name, "not_available"),
         )
         metrics["data_quality_status"] = metadata["data_status"]
         metrics["benchmark_strategy"] = metadata["benchmark_strategy"]
         metrics["backtest_quality"] = _backtest_quality_label(
             pbo_probability,
-            parameter_sensitivity.get(name, "not_available"),
+            subperiod_stability.get(name, "not_available"),
             rebalance_count,
         )
         metrics["strategy_name"] = name
@@ -2887,10 +2924,12 @@ def _log_equity_returns(equity: pd.Series) -> pd.Series:
     return np.log(observed / observed.shift(1)).replace([np.inf, -np.inf], np.nan).dropna()
 
 
-def _probabilistic_sharpe(returns: pd.Series, *, benchmark_sharpe: float = 0.0) -> float:
+def _probabilistic_sharpe(returns: pd.Series, *, benchmark_sharpe: float = 0.0) -> float | None:
+    """Probabilistic Sharpe ratio that treats the daily returns as independent (sqrt(n - 1)); None for fewer than 4 returns or no deviation."""
+
     returns = returns.dropna()
-    if len(returns) < 4 or float(returns.std()) <= 0:
-        return 0.5
+    if len(returns) < 4 or not float(returns.std()) > 1e-12:  # equal returns leave float noise, not zero
+        return None
     sharpe_daily = float(returns.mean() / returns.std())
     benchmark_daily = benchmark_sharpe / np.sqrt(TRADING_DAYS_PER_YEAR)
     skew = float(returns.skew()) if len(returns) > 2 else 0.0
@@ -2900,17 +2939,25 @@ def _probabilistic_sharpe(returns: pd.Series, *, benchmark_sharpe: float = 0.0) 
     return float(np.clip(NormalDist().cdf(z_score), 0.0, 1.0))
 
 
-def _deflated_sharpe(annualised_sharpe: float | None, n_trials: int, n_observations: int) -> float | None:
+def _sharpe_noise_margin(annualised_sharpe: float | None, n_trials: int, n_observations: int) -> float | None:
+    """The annual Sharpe ratio less the expected best noise Sharpe of the tested strategies, in annual Sharpe units.
+
+    Not a probability and not a deflated Sharpe ratio. None for fewer than 4 observations.
+    """
+
     if annualised_sharpe is None or isinstance(annualised_sharpe, bool) or not math.isfinite(float(annualised_sharpe)):
         return None
     if n_observations < 4:
-        return 0.0
+        return None
     trials = max(int(n_trials), 1)
     # Conservative expected best noise Sharpe across tested strategies.
     trial_probability = 1.0 - 1.0 / max(trials + 1, 2)
     expected_noise_daily = NormalDist().inv_cdf(trial_probability) / np.sqrt(max(n_observations - 1, 1))
     expected_noise_annual = expected_noise_daily * np.sqrt(TRADING_DAYS_PER_YEAR)
     return float(float(annualised_sharpe) - expected_noise_annual)
+
+
+PBO_METHOD = "4-fold rank proxy, no purge; not CSCV"  # a tie counts for the selected strategy (rank method "min")
 
 
 def _pbo_probability_proxy(equity_curves: pd.DataFrame, strategies: list[str], *, folds: int = 4) -> float:
@@ -2937,7 +2984,9 @@ def _pbo_probability_proxy(equity_curves: pd.DataFrame, strategies: list[str], *
     return float(failures / total) if total else 1.0
 
 
-def _parameter_sensitivity_status(equity_curves: pd.DataFrame, trade_rows: list[dict[str, object]], strategies: list[str]) -> dict[str, str]:
+def _subperiod_cost_stability_status(equity_curves: pd.DataFrame, trade_rows: list[dict[str, object]], strategies: list[str]) -> dict[str, str]:
+    """Four-fold and doubled-cost stability of absolute returns; no parameter is changed and no benchmark is read."""
+
     returns = np.log(equity_curves[strategies] / equity_curves[strategies].shift(1)).replace([np.inf, -np.inf], np.nan).dropna()
     if len(returns) < 40:
         return {strategy: "insufficient_history" for strategy in strategies}
@@ -2964,7 +3013,9 @@ def _doubled_cost_final_value(equity: pd.Series, trades: list[dict[str, object]]
 
     The extra cost taken on a trade date compounds with the growth (or loss) the book
     experienced after it, so an early cost weighs more than a late one; subtracting
-    the summed costs from the final NAV would ignore that timing.
+    the summed costs from the final NAV would ignore that timing. A fixed-path approximation for the
+    sensitivity label only: positions, fills and capacity are not recomputed (a promotion decision uses
+    the replay with stressed costs).
     """
 
     observed = pd.to_numeric(equity, errors="coerce").dropna()
@@ -2988,10 +3039,10 @@ def _doubled_cost_final_value(equity: pd.Series, trades: list[dict[str, object]]
     return max(stressed, 0.0)
 
 
-def _overfitting_warning(pbo_probability: float, parameter_sensitivity_status: str) -> str:
+def _overfitting_warning(pbo_probability: float, subperiod_cost_stability_status: str) -> str:
     if pbo_probability >= 0.66:
         return "high_overfitting_risk: selected results often fail out-of-sample rank checks"
-    if pbo_probability >= 0.33 or parameter_sensitivity_status in {"fragile", "mixed"}:
+    if pbo_probability >= 0.33 or subperiod_cost_stability_status in {"fragile", "mixed"}:
         return "review_required: performance is sensitive to folds or transaction-cost stress"
     return "no_material_warning_in_local_proxy: out-of-sample evidence remains limited"
 
@@ -3011,12 +3062,12 @@ def _single_series_sharpe(returns: pd.Series) -> float:
     return float((clean.mean() / std) * np.sqrt(TRADING_DAYS_PER_YEAR))
 
 
-def _backtest_quality_label(pbo_probability: float, parameter_sensitivity_status: str, rebalance_count: int) -> str:
+def _backtest_quality_label(pbo_probability: float, subperiod_cost_stability_status: str, rebalance_count: int) -> str:
     if rebalance_count < 3:
         return "low"
-    if parameter_sensitivity_status == "stable" and pbo_probability <= 0.33:
+    if subperiod_cost_stability_status == "stable" and pbo_probability <= 0.33:
         return "medium"
-    if parameter_sensitivity_status in {"stable", "mixed"} and pbo_probability <= 0.66:
+    if subperiod_cost_stability_status in {"stable", "mixed"} and pbo_probability <= 0.66:
         return "medium"
     return "low"
 

@@ -28,6 +28,7 @@ from etf_cockpit.core.frame_signature import columns_key
 from etf_cockpit.core.pandas_values import aware_utc_timestamp_or_none
 from etf_cockpit.core.paths import ROOT
 from etf_cockpit.data import stock_fundamentals as store
+from etf_cockpit.data.validation import _business_days_between
 from etf_cockpit.data.stock_peer_picks import load_user_peers
 
 LIVE_GRACE_DAYS = 5
@@ -378,6 +379,9 @@ def market_inputs(
         return MarketInputs(unavailable_reason="no stored price is known at the decision time")
     last = known.iloc[-1]
     price_date = last["date"].date()
+    max_age = int((config.get("reporting", {}) or {}).get("max_valuation_price_age_business_days", 5))
+    if _business_days_between(price_date, decision_time.date()) > max_age:
+        return MarketInputs(unavailable_reason=f"the newest stored price ({price_date.isoformat()}) is more than {max_age} business days before the decision time")
     ambiguous_dates: set[date] = set()
     if {"source", "currency"} <= set(known.columns):
         # Older Yahoo bars can retain the pence label after scaling the values.

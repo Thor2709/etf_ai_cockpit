@@ -36,6 +36,12 @@ def _prices() -> pd.DataFrame:
     })
 
 
+def _stale_ok_config():
+    # T-R03 (J-13): these two tests read a bar that is far older than the decision time; the valuation-price age limit is lifted for them.
+    config = load_stock_config()
+    return {**config, "reporting": {**config["reporting"], "max_valuation_price_age_business_days": 100_000}}
+
+
 def _market(prices, decision="2022-10-18T12:00:00+00:00", config=None):
     return market_inputs(prices, None, "USD", datetime.fromisoformat(decision), pd.DataFrame(), config or load_stock_config())
 
@@ -74,7 +80,7 @@ def test_pre_split_date_uses_as_traded_price_and_reported_shares():
 @pytest.mark.parametrize("day, expected", [(date(2024, 6, 10), 121.0), (date(2024, 6, 11), 120.0)])
 def test_split_day_and_post_split_date_are_unchanged(day, expected):
     assert as_traded_close(_prices(), day) == (expected, None)
-    market = _market(_prices(), f"{day.isoformat()}T23:59:59+00:00")
+    market = _market(_prices(), f"{day.isoformat()}T23:59:59+00:00", config=_stale_ok_config())  # T-R03 (J-13): age limit lifted
     # A bar is first known the next day; the helper itself uses the exact date.
     assert market.price_date < day
     next_day = (pd.Timestamp(day) + pd.Timedelta(days=1)).date()
@@ -136,7 +142,7 @@ def test_month_end_history_uses_as_traded_prices_and_original_bar_dates():
     prices.loc[1, "date"] = pd.Timestamp("2022-10-20")
     prices.loc[1, "stock_splits"] = 2.0
     prices.loc[0, "date"] = pd.Timestamp("2022-09-30")
-    market = _market(prices, "2022-12-01T12:00:00+00:00")
+    market = _market(prices, "2022-12-01T12:00:00+00:00", config=_stale_ok_config())  # T-R03 (J-13): age limit lifted
     assert market.price_series == ((date(2022, 9, 30), 237.76), (date(2022, 10, 20), 120.0))
 
 

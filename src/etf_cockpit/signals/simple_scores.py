@@ -4799,7 +4799,8 @@ def _backtest_trust_lookup(
     quality = str(row.get("backtest_quality") or "low")
     wf_periods = int(_safe_float(row.get("n_walk_forward_periods")) or 0)
     pbo = _safe_float(row.get("pbo_probability_backtest_overfitting"))
-    sensitivity = str(row.get("parameter_sensitivity_status") or "unknown")
+    # T-E03b (IT-052): a results file written before the rename has the old column (the same quantity)
+    sensitivity = str(row.get("subperiod_cost_stability_status") or row.get("parameter_sensitivity_status") or "unknown")
     base_score = _backtest_quality_score(quality, wf_periods, pbo, sensitivity)
     signal_counts: dict[str, int] = {}
     if signal_path.exists() and _cache_revision_matches(signal_path, universe_revision):

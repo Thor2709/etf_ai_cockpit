@@ -10,9 +10,9 @@ import pytest
 def test_hunt_s13c_2_nan_backtest_metric_is_normalised():
     from etf_cockpit.audit.local_llm import _normalise_context_snapshot
 
-    context = {"backtest": {"deflated_sharpe": float("nan")}}
+    context = {"backtest": {"sharpe_noise_margin": float("nan")}}
     snapshot = _normalise_context_snapshot(context)
-    assert snapshot["backtest"]["deflated_sharpe"] is None
+    assert snapshot["backtest"]["sharpe_noise_margin"] is None
 
 
 def test_hunt_s13c_3_relative_forbidden_import_is_reported(tmp_path):

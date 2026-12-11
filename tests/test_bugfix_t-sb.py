@@ -94,7 +94,7 @@ def test_k01() -> None:
         "date": pd.to_datetime(["2026-10-01"]), "close": [15.0], "currency": ["GBP"],
         "stock_splits": [0.0], "actions_evidenced": [True],
     })
-    decision = datetime(2026, 10, 9, 12, 0, tzinfo=timezone.utc)
+    decision = datetime(2026, 10, 8, 12, 0, tzinfo=timezone.utc)  # T-R03 (J-13): 5 business days after the 2026-10-01 bar, the oldest price the valuation accepts
     market = su.market_inputs(prices, {"quote_currency": "GBp"}, "GBP", decision, pd.DataFrame(columns=store.FX_COLUMNS), config)
     # The stored close is already in major units, so it must be labelled GBP (not GBp, which would divide by 100 again).
     assert market.price == 15.0 and market.price_currency == "GBP"

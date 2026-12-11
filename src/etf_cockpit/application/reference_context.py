@@ -9,6 +9,7 @@ from collections.abc import (
 from datetime import date
 import math
 from pathlib import Path
+import numpy as np
 import pandas as pd
 
 from etf_cockpit.core.config import AppConfig
@@ -279,6 +280,10 @@ def _backtest_calculation_context(
         frame = prices.loc[:, ["date", "etf_id", "adjusted_close"]].copy()
         frame["date"] = pd.to_datetime(frame["date"], errors="coerce")
         frame["adjusted_close"] = pd.to_numeric(frame["adjusted_close"], errors="coerce")
+        # An infinite, zero or negative price is not usable: the window starts where every price is.
+        frame["adjusted_close"] = frame["adjusted_close"].where(
+            np.isfinite(frame["adjusted_close"]) & (frame["adjusted_close"] > 0)
+        )
         present = set(frame["etf_id"].astype(str))
         columns = [item for item in config.universe.enabled_ids if item in present]
         pivot = frame[frame["etf_id"].astype(str).isin(columns)].pivot(
