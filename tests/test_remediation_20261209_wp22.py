@@ -257,3 +257,53 @@ def test_k07_8_pins_of_the_agreement_term_and_the_confidence_floor(monkeypatch) 
     assert (row["score_momentum"], row["score_trend"]) == (pytest.approx(1.0), pytest.approx(-1.0))
     assert row["confidence"] == pytest.approx(_confidence_without_agreement(row), abs=1e-12)
     assert 0.25 + 0.20 * 0.70 == pytest.approx(0.39, abs=1e-12)
+
+
+# ---- T-K08: friction-adjusted return and the replay cost (AUD-018.a, .b, .d) ----
+
+
+def test_k08_1_friction_gate_counts_the_stressed_spread_once() -> None:
+    from etf_cockpit.signals.friction_edge import evaluate_friction_gate
+
+    # Spread 20 bps, stress 2: the total is 40 and holds the stressed spread (O-K08-1).
+    def required(spread_range: tuple[float, float]) -> float | None:
+        estimate = {"order_value_eur": 1_000.0, "total_cost_bps": 40.0, "spread_bps": 20.0, "spread_range_bps": spread_range}
+        return evaluate_friction_gate(100.0, order_value_eur=1_000.0, cost_estimate=estimate, uncertainty_bps=0.0).required_bps
+
+    assert required((20.0, 20.0)) == 40.0  # known spread: the range high is the spread
+    assert required((20.0, 40.0)) == 60.0  # unknown spread: the stressed point 40 plus the range 20 (not a double count)
+
+
+def test_k08_2_net_quantile_is_not_below_minus_one() -> None:
+    import math
+
+    from etf_cockpit.signals.friction_edge import estimate_friction_adjusted_return
+
+    # AUD-018.b: simple return -0.995 less 100 bps is -1.005 without the floor (O-K08-3).
+    result = estimate_friction_adjusted_return(
+        {"q10_return": math.log(0.005), "q50_return": 0.0, "q90_return": 0.01, "horizon_days": 20},
+        order_value_eur=1_000.0,
+        cost_estimate={"order_value_eur": 1_000.0, "total_cost_bps": 100.0, "total_cost_eur": 10.0},
+    )
+    assert result.status == "available"
+    assert result.q10_return == pytest.approx(-0.995)
+    assert result.net_q10_return == -1.0
+    assert result.net_expected_return == pytest.approx(-0.01)  # a quantile above the floor is unchanged
+    assert result.net_q90_return == pytest.approx(math.expm1(0.01) - 0.01)
+
+
+def test_k08_3_replay_charges_one_round_trip_per_record() -> None:
+    from etf_cockpit.analysis.decision.rank_validation import replay_rank_panel
+    from tests.test_decision_rank_validation import _pit_inputs
+
+    # AUD-018.d (H-24, pin): the replay holds one position over one period and charges one round trip.
+    inputs = _pit_inputs()
+    inputs["costs"] = inputs["costs"].assign(round_trip_cost_bps=25.0)
+    replay = replay_rank_panel(
+        inputs["evidence"], inputs["memberships"], inputs["prices"], inputs["costs"],
+        inputs["benchmark_returns"], inputs["cash_returns"], inputs["decision_times"], policy=inputs["policy"],
+    )
+    row = replay.rows.loc[replay.rows["ranker"].eq("QV") & replay.rows["instrument_id"].eq("SURVIVOR")].iloc[0]
+    assert row["gross_return"] == pytest.approx(0.02)  # 100 at the entry, 102 at the exit
+    assert row["round_trip_cost_bps"] == 25.0
+    assert row["net_return"] == pytest.approx(0.0175)
