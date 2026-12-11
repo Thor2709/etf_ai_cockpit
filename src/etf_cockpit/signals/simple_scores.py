@@ -3500,6 +3500,7 @@ def _corwin_schultz_spread(high: pd.Series, low: pd.Series, *, min_pairs: int) -
 
     Negative pair estimates are floored at zero (the published convention); a non-positive or inverted high/low pair is skipped.
     A mean of zero (every pair floored: a flat or non-noisy window) is an unidentified estimate, not a zero spread: None.
+    There is no overnight adjustment: close-to-open gaps between the two days stay in the high/low ranges (AUD-020.e).
     """
 
     root2 = 2.0 ** 0.5

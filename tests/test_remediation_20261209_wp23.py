@@ -1,4 +1,4 @@
-"""WP23 remediation tests: financial sector adapter and bank gates (AUD-019)."""
+"""WP23 remediation tests: financial sector adapter and bank gates (AUD-019), decision-domain currency and cohorts (AUD-020)."""
 
 from __future__ import annotations
 
@@ -119,3 +119,57 @@ def test_k09_6_joint_stock_bank_gets_bank_stock_class() -> None:
         "capital": "PASS",
         "owner_claim": "INSUFFICIENT_EVIDENCE",
     }
+
+
+# K10-1 (AUD-020.a, H-28 default EUR): the mismatch is measured against the base currency, not the listing currency.
+def test_k10_1_currency_mismatch_uses_the_base_currency() -> None:
+    from etf_cockpit.analysis.decision import etf as decision_etf
+    from tests.test_bug_ec1_etf_inputs import DECISION as ETF_DECISION
+    from tests.test_bug_ec1_etf_inputs import _context as etf_context
+
+    look_through = {
+        "status": "available", "freshness": "fresh", "decision_time": ETF_DECISION,
+        "holdings_date": "2026-01-05", "lineage": {"known_at": ETF_DECISION},
+        "exposures": {"currency": {"USD": 1.0}},
+    }
+    registry, _, _ = decision_etf._load_etf_registries(decision_etf._DEFAULT_REGISTRY_PATH)
+    definitions = {item.metric_id: item for item in registry.metrics}
+
+    def mismatch(**context_values: str) -> float | None:
+        evidence: dict = {}
+        decision_etf._add_currency_metric(evidence, definitions, look_through, etf_context(**context_values), base_currency="EUR")
+        return evidence["currency_mismatch"].raw_value if "currency_mismatch" in evidence else None
+
+    assert mismatch(trading_currency="EUR") == 1.0
+    assert mismatch(trading_currency="USD") == 1.0  # the USD listing of a USD fund is no longer 0.0
+    assert mismatch(trading_currency="USD", hedging_currency="EUR") == 0.0
+    assert mismatch(trading_currency="EUR", hedging_currency="EUR") == 0.0
+    assert mismatch(trading_currency="USD", hedging_currency="USD") == 1.0
+    assert mismatch(trading_currency="EUR", hedging_currency="USD") == 1.0
+
+
+# K10-2 (AUD-020.c, H-29 policy pin, O-K10-1): the rank clips at median +/- 3 MAD; the top four tie at the limit.
+def test_k10_2_percentile_of_the_clipped_cohort_is_pinned() -> None:
+    from etf_cockpit.analysis.peer_cohorts import calculate_peer_metric, construct_cohort
+    from tests.test_peer_cohorts import AS_OF, DECISION as PEER_DECISION, _context as peer_context, _observation
+
+    values = [round(10.0 + 0.1 * step, 1) for step in range(16)] + [25.0, 30.0, 40.0, 80.0]
+    cohort = construct_cohort(
+        peer_context("TARGET"),
+        tuple(_observation(f"P{index:02d}", value) for index, value in enumerate(values)),
+        metric="quality",
+        effective_at=AS_OF,
+        decision_time=PEER_DECISION,
+    )
+    result = calculate_peer_metric("quality", 80.0, cohort, applicable=True)
+    assert result.median == pytest.approx(10.95)
+    assert result.mad == pytest.approx(0.5)
+    assert result.winsorized_value == pytest.approx(12.45)
+    assert result.percentile == pytest.approx(0.90)
+
+
+# K10-3 (AUD-020.e): the spread estimator states that it has no overnight adjustment.
+def test_k10_3_corwin_schultz_docstring_names_the_missing_overnight_adjustment() -> None:
+    from etf_cockpit.signals.simple_scores import _corwin_schultz_spread
+
+    assert "no overnight adjustment" in (_corwin_schultz_spread.__doc__ or "")
