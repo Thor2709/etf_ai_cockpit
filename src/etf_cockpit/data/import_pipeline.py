@@ -87,6 +87,15 @@ def stamp_price_availability(
     month get the session returns of the whole store.
     """
 
+    return _with_stamps(incoming, _stamps(stored, incoming, retrieved_at, stored_before, incoming_before))
+
+
+def _stamps(
+    stored: pd.DataFrame | None, incoming: pd.DataFrame, retrieved_at: datetime, stored_before: pd.DataFrame | None,
+    incoming_before: pd.DataFrame | None,
+) -> dict[str, pd.Series]:
+    """The stamp columns ``stamp_price_availability`` gives ``incoming``, in its row order."""
+
     now = pd.Timestamp(retrieved_at).tz_convert("UTC").as_unit("ns")  # the stored stamps' unit: copies stay exact
     new = incoming.copy(deep=False)  # read only: a positional index without copying the data
     new.index = pd.RangeIndex(len(new))
@@ -98,9 +107,7 @@ def stamp_price_availability(
         old = stored.copy(deep=False)  # read only: a positional index without copying the data
         old.index = pd.RangeIndex(len(old))
         old_keys = _keys(old)
-        ingested = _utc(old, "ingested_at")
-        kept_stamps = {"ingested_at": ingested, "known_at": _utc(old, "known_at").fillna(ingested),
-                       "available_at": _utc(old, "available_at"), "actions_evidenced": _true(old, "actions_evidenced")}
+        kept_stamps = _stored_stamps(old)
         lookup = pd.Series(old.index, index=old_keys)
         position = lookup[~lookup.index.duplicated(keep="last")].reindex(new_keys)
         rows, at = np.flatnonzero(position.notna().to_numpy()), position.dropna().astype(int).to_numpy()
@@ -117,7 +124,19 @@ def stamp_price_availability(
         for name, values in kept_stamps.items():
             stamps[name].iloc[rows[~changed]] = values.array[at[~changed]]  # no Timestamp object per row
         stamps["actions_evidenced"] |= incoming_evidence  # the same bar with its actions from this fetch is evidenced
-    out = incoming.copy(deep=False)  # the stamp columns are replaced, never written in place
+    return stamps
+
+
+def _stored_stamps(stored: pd.DataFrame) -> dict[str, pd.Series]:
+    """The stamps an unchanged stored bar keeps: a ``known_at`` gap takes ``ingested_at``."""
+
+    ingested = _utc(stored, "ingested_at")
+    return {"ingested_at": ingested, "known_at": _utc(stored, "known_at").fillna(ingested),
+            "available_at": _utc(stored, "available_at"), "actions_evidenced": _true(stored, "actions_evidenced")}
+
+
+def _with_stamps(frame: pd.DataFrame, stamps: dict[str, pd.Series]) -> pd.DataFrame:
+    out = frame.copy(deep=False)  # the stamp columns are replaced, never written in place
     for name, values in stamps.items():
         # An all-NaT (or empty) column keeps the dtype pandas inferred from objects before: no zone (object if empty).
         out[name] = values.array if values.notna().any() else values.to_numpy()
@@ -179,7 +198,7 @@ def _keys(frame: pd.DataFrame) -> pd.MultiIndex:
 def _utc(frame: pd.DataFrame, column: str) -> pd.Series:
     if column not in frame:
         return pd.Series(pd.NaT, index=frame.index, dtype="datetime64[ns, UTC]")
-    return pd.to_datetime(frame[column], errors="coerce", utc=True)
+    return pd.to_datetime(frame[column], errors="coerce", utc=True, cache=False)  # no Timestamp per row of a month
 
 
 def _true(frame: pd.DataFrame, column: str) -> pd.Series:
@@ -355,7 +374,7 @@ def _commit_months(
         entry = stored.get(month)
         if month not in touched:  # delta: unchanged month, only its last bars
             bars = pq.read_table(directory / entry["file"], columns=[id_column, "date", "adjusted_close"]).to_pandas()
-            if _same_bars(old_last, new_last, set(bars[id_column].astype(str))):
+            if not _changed_bars(old_last, new_last) & set(bars[id_column].astype(str)):
                 last = _last_bars(bars, id_column)
                 old_last, new_last, months[month] = _later(old_last, last), _later(new_last, last), entry
                 continue
@@ -365,34 +384,54 @@ def _commit_months(
         if replaced is None and rows is None:  # whole store: a month it lacks is removed
             old_last = _later(old_last, _last_bars(old, id_column))
             continue
+        mine, passed, affected = old, None, None
         if replaced is not None and old is not None:
-            keep = ~old[id_column].astype(str).isin(replaced) & ~_keys(old).isin(_keys(new))
-            new = pd.concat([old[keep], new], ignore_index=True)
-            missing = (set(old[id_column].astype(str)) & set(new[id_column].astype(str))) - replaced - searched
+            # Only the instruments of the delta and those with a changed earlier bar can change: the stored rows of
+            # every other instrument pass through with the stamps an unchanged bar keeps.
+            affected = replaced | set(new[id_column].astype(str)) | _changed_bars(old_last, new_last)
+            ours = old[id_column].astype(str).isin(affected).to_numpy()
+            mine, passed = old[ours], old[~ours]
+            keep = ~mine[id_column].astype(str).isin(replaced) & ~_keys(mine).isin(_keys(new))
+            new = pd.concat([mine[keep], new], ignore_index=True)
+            missing = (set(mine[id_column].astype(str)) & set(new[id_column].astype(str))) - replaced - searched
             missing -= set() if old_last is None else set(old_last["id"])
             if missing:
                 searched |= missing
                 found = _bars_before(directory, stored, earlier, id_column, missing)
                 old_last, new_last = _later(found, old_last), _later(found, new_last)  # found bars are older
-        stamped = stamp_price_availability(old, new, retrieved_at=now, stored_before=old_last, incoming_before=new_last)
-        old_last, new_last = _later(old_last, _last_bars(old, id_column)), _later(new_last, _last_bars(stamped, id_column))
+        stamps = _stamps(mine, new, now, _of(old_last, affected), _of(new_last, affected))
+        last = _last_bars(old, id_column)
+        old_last = _later(old_last, last)
+        if passed is not None and last is not None:  # a passed instrument's last bar is its stored one
+            new_last = _later(new_last, last[~last["id"].isin(affected)])
+        new_last = _later(new_last, _last_bars(new, id_column))
+        if passed is not None:
+            kept = _stored_stamps(passed)
+            stamps = {name: pd.concat([kept[name].astype(values.dtype), values], ignore_index=True)
+                      for name, values in stamps.items()}
+            new = pd.concat([passed, new], ignore_index=True)
+        stamped = _with_stamps(new, stamps)
         if stamped.empty:
             continue
         months[month] = write_price_part(directory, month, generation, stamped, unchanged=entry)
     return months
 
 
-def _same_bars(old: pd.DataFrame | None, new: pd.DataFrame | None, ids: set[str]) -> bool:
-    """Whether the carried last bars of ``ids`` (session and adjusted close) are equal in the old and the new store."""
+def _changed_bars(old: pd.DataFrame | None, new: pd.DataFrame | None) -> set[str]:
+    """The instruments whose carried last bar (session and adjusted close) differs in the old and the new store."""
 
-    def of(bars: pd.DataFrame | None) -> pd.DataFrame:
-        if bars is None:
-            return pd.DataFrame({"id": [], "date": [], "adjusted_close": []})
-        return bars[bars["id"].isin(ids)].sort_values("id").reset_index(drop=True)
+    none = pd.DataFrame({"id": pd.Series(dtype=object), "date": pd.Series(dtype="datetime64[ns]"),
+                         "adjusted_close": pd.Series(dtype=float)})
+    both = (none if old is None else old).merge(none if new is None else new, on="id", how="outer", indicator=True)
+    differs = (both["_merge"].ne("both").to_numpy() | both["date_x"].ne(both["date_y"]).to_numpy()
+               | _differs(both["adjusted_close_x"], both["adjusted_close_y"], rtol=0.0))
+    return set(both.loc[differs, "id"])
 
-    left, right = of(old), of(new)
-    return (left["id"].tolist() == right["id"].tolist() and left["date"].tolist() == right["date"].tolist()
-            and not _differs(left["adjusted_close"], right["adjusted_close"], rtol=0.0).any())
+
+def _of(bars: pd.DataFrame | None, ids: set[str] | None) -> pd.DataFrame | None:
+    """The carried bars of ``ids`` (None: all)."""
+
+    return bars if bars is None or ids is None else bars[bars["id"].isin(ids)]
 
 
 def _last_bars(frame: pd.DataFrame | None, id_column: str) -> pd.DataFrame | None:
@@ -401,7 +440,7 @@ def _last_bars(frame: pd.DataFrame | None, id_column: str) -> pd.DataFrame | Non
     if frame is None or frame.empty or "adjusted_close" not in frame:
         return None
     bars = pd.DataFrame({"id": frame[id_column].astype(str).to_numpy(),
-                         "date": pd.to_datetime(frame["date"]).dt.normalize().to_numpy(),
+                         "date": pd.to_datetime(frame["date"], cache=False).dt.normalize().to_numpy(),
                          "adjusted_close": frame["adjusted_close"].to_numpy()})
     return bars.sort_values(["id", "date"], kind="stable").groupby("id", sort=False).tail(1)
 

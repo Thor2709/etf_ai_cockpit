@@ -606,3 +606,59 @@ def test_a_spill_left_after_the_manifest_is_removed_by_the_next_migration_call_o
     (spill / "2026-01.parquet").write_bytes(b"a crash after the manifest write")
     _commit(monkeypatch, tmp_path, _bars(_IDS[:2], [_NEW_DAY]), _T1, replace_ids=())
     assert not spill.exists()
+
+
+def test_a_delta_stores_the_stamps_of_todays_commit_for_every_kind_of_change(monkeypatch, tmp_path):
+    """Revised, back-filled, shortened, new, keyed in a month without rows, and unstamped stored rows (U)."""
+
+    plain = pd.concat([_bars(_IDS[:2] + _IDS[3:4] + _IDS[5:], _DAYS), _bars([_IDS[2]], _DAYS[_DAYS >= "2026-01-15"]),
+                       _bars([_IDS[4]], _DAYS[_DAYS >= "2026-02-02"])], ignore_index=True)
+    plain = plain[~(plain["etf_id"].eq("I03") & plain["date"].eq("2026-01-15"))]
+    unstamped = _bars(["U"], _DAYS).assign(actions_evidenced=False)
+    none = pd.Series(pd.NaT, index=unstamped.index, dtype="datetime64[ns, UTC]")
+    stored = pd.concat([import_pipeline.stamp_price_availability(None, plain, retrieved_at=_T0),
+                        unstamped.assign(ingested_at=none, known_at=none, available_at=none)], ignore_index=True)
+    paths = _paths(tmp_path)
+    paths["clean_path"].parent.mkdir(parents=True)
+    stored.to_parquet(paths["clean_path"], index=False)  # migrated by the commit
+    rows = pd.concat([plain, unstamped], ignore_index=True)
+    revised = rows[(rows["etf_id"].eq("I00") & rows["date"].eq("2026-03-02"))
+                   | (rows["etf_id"].eq("I01") & rows["date"].eq("2026-01-01"))].assign(
+        adjusted_close=lambda frame: frame["adjusted_close"] * 1.01)
+    upserted = pd.concat([revised, _bars(["I03"], [pd.Timestamp("2026-01-15")]),
+                          _bars(["I04"], pd.bdate_range("2025-12-01", "2025-12-05"))], ignore_index=True)
+    replaced = pd.concat([_bars(["I02"], _DAYS[_DAYS >= "2026-01-20"], scale=0.98),
+                          _bars(["NEW"], pd.bdate_range("2026-02-02", "2026-03-03"))], ignore_index=True)
+    upserted_keys = pd.MultiIndex.from_frame(upserted[["etf_id", "date"]])
+    whole = pd.concat([rows[~rows["etf_id"].eq("I02")
+                            & ~pd.MultiIndex.from_frame(rows[["etf_id", "date"]]).isin(upserted_keys)],
+                       upserted, replaced], ignore_index=True)
+    expected = _todays_store(stored, whole, _T1, tmp_path / "today.parquet")
+
+    _commit(monkeypatch, tmp_path, pd.concat([upserted, replaced], ignore_index=True), _T1, replace_ids=["I02", "NEW"])
+
+    actual = _sorted(_load(tmp_path))
+    pd.testing.assert_frame_equal(actual, _sorted(expected))
+    assert actual.loc[actual["etf_id"].eq("U"), "known_at"].isna().all()
+    restamped = actual[actual["known_at"] == pd.Timestamp(_T1)]
+    assert {("I03", date(2026, 1, 16)), ("I04", date(2025, 12, 1))} <= set(zip(restamped["etf_id"], restamped["date"]))
+
+
+def test_a_delta_stamps_only_the_rows_of_its_instruments(monkeypatch, tmp_path):
+    ids = [f"M{number:02d}" for number in range(50)]
+    days = pd.bdate_range("2026-01-02", "2026-02-27")
+    base = _bars(ids, days)
+    _commit(monkeypatch, tmp_path, base, _T0)
+    delta = base[base["etf_id"].isin(ids[:2]) & base["date"].ge("2026-02-01")]
+    delta = delta.assign(adjusted_close=delta["adjusted_close"] * 1.01)
+    real, seen = import_pipeline._session_gross, []
+
+    def spy(frame, keys, before=None):
+        seen.append((set(keys.get_level_values(0)), len(frame), 0 if before is None else len(before)))
+        return real(frame, keys, before)
+
+    monkeypatch.setattr(import_pipeline, "_session_gross", spy)
+
+    _commit(monkeypatch, tmp_path, delta, _T1, replace_ids=())
+
+    assert seen == [(set(ids[:2]), len(delta), 2)] * 2  # the new and the stored rows, each with one bar before
