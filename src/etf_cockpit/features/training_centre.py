@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 import hashlib
 import json
 import math
@@ -241,7 +241,9 @@ class LocalTrainingRegistry:
         # development report (no final-test value in it); None keeps the unconditional first inspection.
         holdout_gate = options.pop("holdout_gate", None)
         spec = options.get("spec") or ValidationSpec()
-        arrays = {str(key): np.asarray(value, dtype=float) for key, value in scores.items()}
+        if any(not isinstance(key, str) for key in scores):
+            raise ValueError("trial ids must be strings")
+        arrays = {key: np.asarray(value, dtype=float) for key, value in scores.items()}
         if not arrays or any(values.ndim != 1 or not len(values) or not np.isfinite(values).all() for values in arrays.values()):
             raise ValueError("trial scores must be finite nonempty one-dimensional series")
         if len({len(values) for values in arrays.values()}) != 1:
@@ -459,13 +461,28 @@ class LocalTrainingRegistry:
         store.put_in_transaction(connection, _ENTITY_VALIDATION_HOLDOUT_USE, payload["use_id"], payload, immutable=True)
         return payload
 
-    def record_validation_holdout_use(self, holdout_id: str, *, run_id: str, candidate_id: str, comparator_ids: Sequence[str]) -> dict[str, object]:
-        """Append a conservative use declaration; declarations are never scoring tokens."""
+    def record_validation_holdout_use(
+        self, holdout_id: str, *, run_id: str, candidate_id: str, comparator_ids: Sequence[str],
+        holdout_dates: Sequence[object],
+    ) -> dict[str, object]:
+        """Append a conservative use declaration; declarations are never scoring tokens.
+
+        The window is required: a use without its dates blocks every later holdout (``holdout_window_history_unverifiable``).
+        """
+        try:
+            dates = [date.fromisoformat(str(value)).isoformat() for value in holdout_dates]
+        except ValueError as exc:
+            raise TrainingRegistryError(f"holdout_dates must be ISO dates: {exc}") from exc
+        if not dates:
+            raise TrainingRegistryError("holdout_dates are required: a holdout use without its window blocks later holdouts")
         with TransactionalStore(self.root) as store, store.transaction() as connection:
             run = store.get(_ENTITY_RUN, run_id)
             if run is None:
                 raise TrainingRegistryError(f"unknown run: {run_id}")
-            return self._append_holdout_use(store, connection, run.payload, holdout_id, candidate_id, comparator_ids)
+            return self._append_holdout_use(
+                store, connection, run.payload, holdout_id, candidate_id, comparator_ids,
+                holdout_dates=dates, holdout_fingerprint=_hash_payload(dates),
+            )
 
     def list_validation_holdout_uses(self, holdout_id: str | None = None) -> tuple[dict[str, object], ...]:
         return tuple(sorted(
