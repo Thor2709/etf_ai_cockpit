@@ -1,29 +1,29 @@
-name: Native research source export
+name: Native research dependency export
 on:
   push:
     branches: [research/native-source-export-20261211]
 permissions:
   contents: read
 jobs:
-  source:
+  wheels:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           ref: 82959093750765343c522496d35afb70db152c43
           persist-credentials: false
-      - name: Export pinned tracked source
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.13.5"
+      - name: Build offline runtime wheelhouse
         run: |
-          git rev-parse HEAD > source-commit.txt
-          git archive --format=tar.gz --output=source.tar.gz HEAD
-          sha256sum source.tar.gz > source.sha256
+          mkdir -p wheelhouse
+          python -m pip wheel -r requirements.txt -c requirements-release.txt --wheel-dir wheelhouse
+          (cd wheelhouse && sha256sum *.whl > SHA256SUMS)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: native-source-8295909
-          path: |
-            source.tar.gz
-            source-commit.txt
-            source.sha256
+          name: native-runtime-cp313-8295909
+          path: wheelhouse
           retention-days: 1
           if-no-files-found: error
