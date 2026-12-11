@@ -22,6 +22,6 @@ def rolling_max_drawdown(prices: pd.Series, window: int, *, offsets: np.ndarray 
     ``window`` observations or any missing price are NaN. ``offsets`` splits a frame sorted by (id, date) into instrument groups ``[offsets[g], offsets[g + 1])``.
     """
 
-    values = np.ascontiguousarray(prices.astype(float).to_numpy())
+    values = np.ascontiguousarray(prices.astype(float).where(lambda price: price > 0).to_numpy())  # T-K06a (AUD-016.b): undefined for a price <= 0
     out = etf_kernels.rolling_max_drawdown(values, np.array([0, len(values)], dtype=np.int64) if offsets is None else offsets, window)
     return pd.Series(out, index=prices.index, name=prices.name)
