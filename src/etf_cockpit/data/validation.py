@@ -204,7 +204,9 @@ def validate_prices(
         parsed_dates = parsed_dates.loc[~missing_date]
         if frame.empty:
             return DataQualityReport(as_of_date=as_of_date or date.today(), issues=issues)
-    frame["date"] = parsed_dates.dt.date
+    # One date object per distinct session, shared by its rows: the same values as `parsed_dates.dt.date`.
+    codes, sessions = pd.factorize(parsed_dates)
+    frame["date"] = pd.Series(pd.Series(sessions).dt.date.to_numpy(object)[codes], index=parsed_dates.index)
     effective_as_of = as_of_date or max(frame["date"])
     future_rows = frame["date"] > effective_as_of
     future_counts = frame.loc[future_rows].groupby("etf_id", sort=False).size()

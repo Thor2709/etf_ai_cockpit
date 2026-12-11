@@ -544,9 +544,16 @@ Two behaviours of the refresh follow from the delta commit:
     1,655 MB, 68 s, against above 7,376 MB for the same gate with
     `load_inputs`; feature vintage read 471 MB, 4 s; read of the enabled ids
     with the configuration 5,227 MB, 42 s; `known_prices` for the challengers
-    5,630 MB, 24 s. The score run went above its limit (6,798 MB, after 48 s),
-    its stage-by-stage replay above 6,551 MB and the snapshot build above
-    7,290 MB: their peaks below 9,000 MB are not measured.
+    5,630 MB, 24 s. The score run reads the store twice (one generation): a few
+    columns of every enabled id, then every column of the ids its sessions can
+    keep; forward run of 2026-12-08: 6,244 MB, 268 s (before: above its limit of
+    6,798 MB, after 48 s). With the shared session dates, compact digest codes
+    and the vectorised score cutoff it stopped at 6,233 MB in the score stage,
+    when the machine fell below 2 GB free. A second read in batches of 100 ids
+    was measured (105.5 s, 4,857 MB against 17.3 s, 4,223 MB for one read) and
+    not adopted. Its stage-by-stage replay went above 6,551 MB. The snapshot
+    build stopped above 6,846 MB in the price validation, after a read that
+    peaked at 5,174 MB and held 4,408 MB (2026-12-11).
 - A dividend or split writes every month in which the instrument has rows, each
   month whole. Real refresh of 2026-12-11 (197 instruments with a full history
   again, 780 months rewritten): `commit_price_import` 124 s, store index 15 s.

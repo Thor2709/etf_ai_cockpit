@@ -34,7 +34,7 @@ from etf_cockpit.application.feature_service import FeatureService
 from etf_cockpit.analysis.stock_universe import with_as_traded_factors
 from etf_cockpit.data.replay_membership import (
     DELISTING_UNVERIFIED_STATUS, ETF_UNIVERSE_CAVEAT, ListingHistory, MAX_STALE_BUSINESS_DAYS, MEMBERSHIP_POLICY,
-    OBSERVED_TRADING_STATUS, STRICT_MODE, SURVIVORSHIP_MODES, delisting_unverified_instruments,
+    OBSERVED_TRADING_COLUMNS, OBSERVED_TRADING_STATUS, STRICT_MODE, SURVIVORSHIP_MODES, delisting_unverified_instruments,
     unverified_instruments,
 )
 from etf_cockpit.application.reference_context import (
@@ -44,6 +44,7 @@ from etf_cockpit.application.reference_context import (
 from etf_cockpit.core.config import AppConfig, load_config
 from etf_cockpit.core.values import finite_float_or_none
 from etf_cockpit.core.versioning import build_version_registry
+from etf_cockpit.data import duckdb_store
 from etf_cockpit.data.duckdb_store import load_prices
 from etf_cockpit.data.fx_data import fx_cross_rate_memo, fx_rates_for_prices, fx_run_memo
 from etf_cockpit.data.reference_data import load_reference_dataset
@@ -275,9 +276,18 @@ def backfill_score_history(
     membership = ListingHistory.from_root(root, reconstructed=True)  # replay track: licensed history at its effective dates (OD-1 = b)
     config = _historical_config(config, membership)
     # Only the enabled ids, whole history: the next lines keep exactly these ids, and the split factors and the inputs hash read each one's full series.
-    # (`or None`: load_prices cannot filter on an empty id list.)
-    frame = load_prices(config=config, etf_ids=config.universe.enabled_ids or None) if prices is None else prices.copy()
-    if frame.empty or not {"etf_id", "date", "adjusted_close"}.issubset(frame.columns):
+    # (`or None`: load_prices cannot filter on an empty id list.) From the store two reads of one generation: here the
+    # columns that the membership, the sessions and the FX choice read; every column only for the ids a session can keep
+    # (below: score_as_of reads no other row). The whole read of 4,260 ids peaked above 5 GB (2026-12-11).
+    store = duckdb_store.PRICE_PARQUET
+    names = duckdb_store.stored_price_columns(store) if prices is None and duckdb_store.price_store_exists(store) else None
+    digest = None if names is None else duckdb_store.price_store_digest(store)
+    if names is None:
+        frame = load_prices(config=config, etf_ids=config.universe.enabled_ids or None) if prices is None else prices.copy()
+    else:
+        frame = load_prices(config=config, etf_ids=config.universe.enabled_ids or None,
+                            columns=[name for name in (*OBSERVED_TRADING_COLUMNS, "currency") if name in names])
+    if frame.empty or not {"etf_id", "date", "adjusted_close"}.issubset(names or frame.columns):
         return BackfillResult("unavailable", None, reason="No stored price history to score.")
     frame["date"] = _as_dates(frame["date"])
     enabled = frame["etf_id"].astype(str).isin(set(config.universe.enabled_ids))
@@ -384,6 +394,21 @@ def backfill_score_history(
             eligibility=existing_eligibility,
             survivorship_unverified=unverified_instruments(existing_eligibility),
         )
+    if names is not None:  # every column for the ids a session to score can keep, with the row labels of the first read
+        enabled_ids = config.universe.enabled_ids
+        dropped = [set(membership.snapshot(session, enabled_ids).reasons) for _index, session in todo]
+        keep = {key for gone in dropped for key in enabled_ids if key not in gone} or set(enabled_ids)  # none: the whole read
+    if names is not None and keep:
+        first = frame.loc[frame["etf_id"].astype(str).isin(keep).to_numpy(), ["etf_id", "date"]]
+        del frame
+        frame = load_prices(config=config, etf_ids=sorted(keep))
+        frame["date"] = _as_dates(frame["date"])
+        if (duckdb_store.price_store_digest(store) != digest or len(frame) != len(first)
+                or not (frame["etf_id"].to_numpy() == first["etf_id"].to_numpy()).all()
+                or not (frame["date"].to_numpy() == first["date"].to_numpy()).all()):
+            raise RuntimeError("The price store changed between the score run's two reads; run it again.")
+        frame.index = first.index
+        del first
     try:
         # As-traded factors once per run (S6); score_as_of reuses them (with_as_traded_factors is idempotent).
         try:
@@ -666,13 +691,14 @@ def score_as_of(
     # baseline forecasts and peer cohorts. Preserve the full input for the log.
     log_known = known
     report = validate_prices(known, as_of_date=as_of, min_history_days=MIN_HISTORY_ROWS, block_stale_business_days=MAX_STALE_BUSINESS_DAYS, config=config)
-    basis = eur_basis_prices(
-        known, fx_rates,
+    # Only the FX gaps are read: the columns they depend on, and no full converted copy held for the rest of the run.
+    fx_unavailable = eur_basis_prices(
+        known[[name for name in ("etf_id", "date", "adjusted_close", "currency") if name in known.columns]], fx_rates,
         configured_currency={item.id: item.currency for item in config.universe.etfs},
         known_by=decision_time,
-    )
+    ).unavailable
     admission_features = pd.DataFrame()
-    admission_features.attrs["fx_unavailable"] = basis.unavailable
+    admission_features.attrs["fx_unavailable"] = fx_unavailable
     admission = _eligibility_log(
         log_config, as_of, known, report, admission_features, [], excluded, fx_rates, set(), require_score=False,
     )
@@ -747,7 +773,7 @@ def score_as_of(
         backtest_trust={},
     )
     no_lineage = {score.display_id for score in scores if score.canonical_score is None}
-    features.attrs["fx_unavailable"] = {**basis.unavailable, **features.attrs.get("fx_unavailable", {})}
+    features.attrs["fx_unavailable"] = {**fx_unavailable, **features.attrs.get("fx_unavailable", {})}
     eligibility = _eligibility_log(log_config, as_of, log_known, report, features, scores, excluded, fx_rates, no_lineage)
     eligibility = _membership_log(eligibility, snapshot)
     eligible_ids = set(eligibility.loc[eligibility["eligible"], "instrument_id"])
@@ -876,7 +902,9 @@ def _liquidity_gate(config: AppConfig, known: pd.DataFrame, fx_rates: pd.DataFra
 
     enabled = set(config.universe.enabled_ids)
     gated = {item.id for item in config.universe.etfs if item.instrument_type in LIQUIDITY_GATED_TYPES and item.id in enabled}
-    window = known.loc[known["etf_id"].astype(str).isin(gated)]
+    # The columns the gate and its EUR conversion read: no copy of every price column of the gated rows.
+    columns = [name for name in ("etf_id", "date", "adjusted_close", "close", "volume", "currency") if name in known.columns]
+    window = known.loc[known["etf_id"].astype(str).isin(gated), columns]
     if window.empty:
         return {}
     window = window.sort_values(["etf_id", "date"], kind="stable").groupby("etf_id", sort=False).tail(LIQUIDITY_WINDOW_SESSIONS)
