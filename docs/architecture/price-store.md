@@ -300,7 +300,9 @@ reason ("Price history has duplicate instrument sessions.") before it writes a
 plan, intent, fill or miss record, and the track report returns that reason, as
 with the whole-store book. The fallback raises `ValueError` ("<id>: Price
 history has duplicate instrument sessions.") at each use of such an instrument,
-as at commit d03fcc08. A duplicate in an instrument that the run does not price
+as at commit d03fcc08. The historical replay preloads every instrument of its
+score history and checks `book.error` before it writes any replay state. A
+duplicate in an instrument that the run does not price
 is not read, so it no longer makes the run unavailable; the whole-store book
 (before this branch) failed the whole run for it.
 `PriceBook.from_root(..., eager=True)` reads all instruments, as
