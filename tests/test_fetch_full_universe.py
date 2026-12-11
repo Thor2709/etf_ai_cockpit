@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import asdict, replace
 from datetime import date
 import json
@@ -58,6 +59,92 @@ class FakeProvider:
 class NoFetch:
     def __init__(self, root, limiter):
         raise AssertionError("covered instruments must not construct a provider")
+
+
+class _Response:
+    def __init__(self, status, payload=None, text=None, url=""):
+        self.status_code, self.url, self.headers = status, url, {}
+        self.text = text if text is not None else json.dumps(payload)
+        self.content = self.text.encode()
+
+    def json(self):
+        return json.loads(self.text)
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise RuntimeError(f"HTTP {self.status_code}")
+
+    def close(self):
+        pass
+
+
+class FakeYahoo:
+    """Offline Yahoo under the real yfinance code (patched over curl_cffi's Session.request); counts every request.
+
+    ``live``: Yahoo symbol -> (currency, time zone, quote type); any other symbol is unknown to Yahoo (half without a
+    quote record, half with a shell record without a price) and its chart calls answer 404. ``refuse(kind, count)``
+    True answers HTTP 429. A quote call that asks for a symbol in ``fail_quotes`` answers HTTP 401 (no crumb). The
+    chart has no bar on a day in ``holidays``."""
+
+    def __init__(self, live, refuse=lambda kind, count: False):
+        self.live, self.refuse, self.sent, self.fail_quotes, self.holidays = live, refuse, [], set(), set()
+
+    @staticmethod
+    def kind(url, params):
+        if "/v7/finance/quote" in url:
+            return "quote"
+        if "/v8/finance/chart/" in url:
+            return "history" if "period1" in params else f"chart range={params.get('range')}"
+        if "getcrumb" in url:
+            return "crumb"
+        return "quoteSummary" if "quoteSummary" in url else url.split("/")[2]
+
+    def __call__(self, _session, method, url, *args, **kwargs):
+        params = dict(kwargs.get("params") or {})
+        kind = self.kind(url, params)
+        symbol = url.split("/v8/finance/chart/")[-1] if "/v8/finance/chart/" in url else url.rsplit("/", 1)[-1]
+        self.sent.append((kind, symbol if kind != "quote" else params.get("symbols", "")))
+        if self.refuse(kind, sum(sent[0] == kind for sent in self.sent)):
+            return _Response(429, text="Too Many Requests", url=url)
+        if kind == "quote":
+            asked = str(params["symbols"]).split(",")
+            if self.fail_quotes & set(asked):
+                return _Response(401, {"finance": {"result": None, "error": {"code": "Unauthorized"}}}, url=url)
+            records = [{"symbol": s, "regularMarketPrice": 10.0, "currency": self.live[s][0], "exchangeTimezoneName": self.live[s][1],
+                        "quoteType": self.live[s][2]} if s in self.live else {"symbol": s, "quoteType": "NONE"}
+                       for i, s in enumerate(asked) if s in self.live or i % 2]
+            return _Response(200, {"quoteResponse": {"result": records, "error": None}}, url=url)
+        if kind == "crumb":
+            return _Response(200, text="fake-crumb", url=url)
+        if not kind.startswith(("history", "chart")):
+            return _Response(404 if kind == "quoteSummary" else 200, text="{}" if kind == "quoteSummary" else "", url=url)
+        if symbol not in self.live:
+            return _Response(404, {"chart": {"result": None, "error": {"code": "Not Found", "description": "delisted"}}}, url=url)
+        return _Response(200, self.chart(symbol, params), url=url)
+
+    def chart(self, symbol, params):
+        currency, tz, quote_type = self.live[symbol]
+        if "period1" in params:
+            first, after = (pd.Timestamp(int(params[key]), unit="s", tz="UTC").tz_convert(tz).tz_localize(None).normalize()
+                            for key in ("period1", "period2"))
+            days = pd.bdate_range(first, after - pd.Timedelta(days=1))
+            days = days[~days.isin(list(self.holidays))]
+        else:
+            days = pd.bdate_range(end="2026-12-10", periods=1)
+        stamps = [int((day.tz_localize(tz) + pd.Timedelta(hours=9)).timestamp()) for day in days]
+        base = 10.0 + sum(map(ord, symbol)) % 50 * (100 if currency == "GBp" else 1)
+        bars = {"open": [base] * len(days), "high": [base + 1] * len(days), "low": [base - 1] * len(days),
+                "close": [base + 0.5] * len(days), "volume": [1000 + i for i in range(len(days))]}
+        events = {"dividends": {str(stamps[1]): {"amount": base / 100, "date": stamps[1]}}} if len(stamps) > 2 else {}
+        if len(stamps) > 3 and quote_type == "EQUITY":
+            events["splits"] = {str(stamps[2]): {"date": stamps[2], "numerator": 2, "denominator": 1, "splitRatio": "2:1"}}
+        meta = {"currency": currency, "symbol": symbol, "exchangeName": "FAKE", "fullExchangeName": "FAKE", "instrumentType": quote_type,
+                "firstTradeDate": 946684800, "regularMarketTime": stamps[-1], "hasPrePostMarketData": False, "gmtoffset": 0,
+                "timezone": "UTC", "exchangeTimezoneName": tz, "regularMarketPrice": base + 0.5, "priceHint": 2,
+                "dataGranularity": "1d", "range": "", "validRanges": ["1d", "5d"]}
+        return {"chart": {"result": [{"meta": meta, "timestamp": stamps, "events": events,
+                                      "indicators": {"quote": [bars], "adjclose": [{"adjclose": [c * 0.98 for c in bars["close"]]}]}}],
+                          "error": None}}
 
 
 def _root(path):
@@ -509,6 +596,7 @@ def test_missing_high_cannot_hide_invalid_volume_or_actions(tmp_path, monkeypatc
     _, raw, _, item, options = _quarantine_fixture(tmp_path, monkeypatch)
     settings = DataProvidersConfig(providers={"prices": ProviderSection(active_provider="yfinance")})
     monkeypatch.setattr(fetch, "load_config", lambda _: SimpleNamespace(data_providers=settings))
+    monkeypatch.setattr(fetch.ProviderChain, "quote_sweep", lambda self, items: ({}, set()))  # the offline fake has no quote
     raw.iloc[10, raw.columns.get_loc("High")] = float("nan")
     raw.iloc[10, raw.columns.get_loc(column)] = -1.0
     report = fetch.fetch_full_universe(options)
@@ -681,3 +769,253 @@ def test_only_missing_zero_selection_is_clean_cli_noop(tmp_path, monkeypatch, ca
     assert report["promotion"] == "not_requested"
     assert not list(options.staging.glob("run-*"))
     assert _store_bytes(root) == {}
+
+
+# Catch-up path (lever C1): quote sweep first, one history call per live symbol, one Yahoo bucket over all processes.
+_LIVE = {"EEE.DE": ("EUR", "Europe/Berlin", "ETF"), "GGG.DE": ("EUR", "Europe/Berlin", "EQUITY"),
+         "HHH.L": ("GBp", "Europe/London", "EQUITY"), "GBPEUR=X": ("EUR", "Europe/London", "CURRENCY")}
+
+
+class _TzCache(dict):
+    def lookup(self, key):
+        return self.get(key)
+
+    def store(self, key, value):
+        self[key] = value
+
+
+def _yahoo_root(path, monkeypatch, fake, dead=0):
+    """A root with the live symbols of ``_LIVE`` and ``dead`` symbols unknown to Yahoo, served by ``fake``."""
+    import yfinance
+    from curl_cffi.requests import Session as CurlSession
+
+    config = path / "configs"
+    config.mkdir(parents=True)
+    symbols = [*(s for s in _LIVE if not s.endswith("=X")), *(f"D{i}.DE" for i in range(dead))]
+    records = [UniverseRecord(s.split(".")[0], s, isin_status="needs_verification", ticker=s,
+                              currency="GBP" if s.endswith(".L") else "EUR") for s in symbols]
+    payload = {"schema_version": 2, "records": [asdict(row) for row in records], "allow_cross_tier_duplicates": False}
+    payload["revision"] = universe_payload_revision(payload)
+    (config / "universe_store.json").write_text(json.dumps(payload))
+    (config / "paper_bots_v1.yaml").write_text("benchmark:\n  instrument_id: EEE\n")
+    providers = DataProvidersConfig(providers={"prices": ProviderSection(active_provider="yfinance"),
+                                               "fx": ProviderSection(active_provider="yfinance")})
+    monkeypatch.setattr(fetch, "load_config", lambda _: SimpleNamespace(data_providers=providers))
+    monkeypatch.setattr(CurlSession, "request", lambda session, *args, **kwargs: fake(session, *args, **kwargs))
+    monkeypatch.setattr(yfinance.cache, "get_tz_cache", lambda cache=_TzCache(): cache)
+    monkeypatch.setattr(yfinance.cache, "get_cookie_cache", lambda: yfinance.cache._CookieCacheDummy())
+    monkeypatch.setattr(type(yfinance.data.YfData), "_instances", {})  # a fresh cookie and crumb for this test
+    return fetch.FetchOptions(path, date(2026, 11, 2), date(2026, 12, 9), path / "staging", warmup_days=0, fill_days=0,
+                              workers=1, rate_per_host=1000.0, yahoo_rate=1000.0)
+
+
+def _price_calls(fake):
+    return [(kind, symbol) for kind, symbol in fake.sent if not symbol.endswith("=X")]
+
+
+def test_quote_sweep_first_then_one_history_call_per_live_symbol_and_unknown_is_final(tmp_path, monkeypatch):
+    fake = FakeYahoo(_LIVE)
+    options = _yahoo_root(tmp_path, monkeypatch, fake, dead=498)  # 3 live + 498 dead = 501 symbols
+
+    report = fetch.fetch_full_universe(options)
+
+    calls = _price_calls(fake)
+    assert [kind for kind, _ in calls].count("quote") == 2  # ceil(501 / 500)
+    assert sorted(symbol for kind, symbol in calls if kind == "history") == ["EEE.DE", "GGG.DE", "HHH.L"]
+    assert {kind for kind, _ in calls} <= {"quote", "history", "crumb", "fc.yahoo.com"}  # no time-zone or currency lookup
+    # One crumb per process. The fake sets no cookie, so yfinance asks fc.yahoo.com again before each call; Yahoo's
+    # cookie is kept in yfinance's cookie cache and is asked for once.
+    assert [kind for kind, _ in calls].count("crumb") == 1
+    status = {row["identifier"]: row["status"] for row in report["rows"]}
+    assert [key for key, value in status.items() if value == "staged"] == ["GBP/EUR", "EEE", "GGG", "HHH"]
+    assert {status[f"D{i}"] for i in range(498)} == {"unknown_to_yahoo"} and report["missing"] == 0
+    assert report["unknown_to_yahoo"] == 498
+    assert len(list(options.staging.glob("*.parquet"))) == 4  # nothing staged for an unknown symbol
+    staged = pd.read_parquet(next(row["path"] for row in report["rows"] if row["identifier"] == "HHH"))
+    assert staged["currency"].eq("GBP").all() and staged["close"].lt(100).all()  # pence scaled with the quote currency
+    fake.sent.clear()
+    again = fetch.fetch_full_universe(replace(options, only_missing=True))  # unknown is final: not selected again
+    assert fake.sent == [] and again["selected"] == 0
+
+
+def test_staged_frames_equal_the_path_with_per_symbol_lookups(tmp_path, monkeypatch):
+    stamps = ["fetched_at", "ingested_at", "available_at"]
+    frames = {}
+    for name in ("lookups", "sweep"):
+        fake = FakeYahoo(_LIVE)
+        options = _yahoo_root(tmp_path / name, monkeypatch, fake)
+        if name == "lookups":  # the path before the sweep: time zone and currency per symbol
+            monkeypatch.setattr(fetch.ProviderChain, "quote_sweep", lambda self, items: ({}, set()))
+        report = fetch.fetch_full_universe(options)
+        monkeypatch.undo()
+        frames[name] = {row["identifier"]: pd.read_parquet(row["path"]) for row in report["rows"]}
+        kinds = {kind for kind, _ in _price_calls(fake)}
+        assert ("chart range=1d" in kinds) == (name == "lookups")
+    assert frames["lookups"].keys() == frames["sweep"].keys() and len(frames["sweep"]) == 4
+    for key, old in frames["lookups"].items():
+        new = frames["sweep"][key]
+        pd.testing.assert_frame_equal(old.drop(columns=stamps), new.drop(columns=stamps))
+        assert list(old.columns) == list(new.columns) and list(old.dtypes) == list(new.dtypes)
+        if "/" not in key:  # prices: stamped at retrieval (FX keeps its own availability rule)
+            assert all(frame[column].eq(frame["fetched_at"]).all() for frame in (old, new) for column in stamps)
+
+
+class _Clock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+def test_yahoo_hosts_share_one_bucket_at_8_calls_per_second_across_limiters(tmp_path):
+    clock = _Clock()
+    one, two = (fetch.SharedHostLimiter(tmp_path, 1.0, clock=clock, sleep=clock.sleep) for _ in range(2))
+    hosts = ["query1.finance.yahoo.com", "query2.finance.yahoo.com", "fc.yahoo.com"]
+    sent = []
+    for index in range(40):
+        (one, two)[index % 2].acquire(hosts[index % 3])
+        sent.append(clock())
+    assert max(sum(start <= time < start + 1 for time in sent) for start in sent) == 8
+    assert sent[-1] - sent[0] == pytest.approx(39 / 8)
+    other = clock()
+    one.acquire("example.test")
+    two.acquire("example.test")
+    assert clock() - other == pytest.approx(1.0)  # other hosts keep rate_per_host
+    with pytest.raises(ValueError):
+        replace(fetch.FetchOptions(tmp_path, date(2024, 1, 2), date(2024, 1, 5), tmp_path / "s"), yahoo_rate=0.0).window()
+
+
+def test_yahoo_refusal_pauses_every_limiter_lowers_the_rate_and_the_fourth_block_stops(tmp_path):
+    from etf_cockpit.data.yfinance_provider import YahooRateLimited
+
+    clock = _Clock()
+    one, two = (fetch.SharedHostLimiter(tmp_path, 1.0, clock=clock, sleep=clock.sleep) for _ in range(2))
+    answers = [_Response(429, text=""), _Response(200, text="Too Many Requests"), _Response(200, text="crumb")]
+    sent = []
+
+    def send():
+        sent.append(clock())
+        return answers.pop(0)
+
+    assert one.request(send, "https://query1.finance.yahoo.com/v1/test/getcrumb").text == "crumb"
+    assert sent[1] - sent[0] >= 70.0 and sent[2] - sent[1] >= 70.0  # a 429 and a crumb body each pause 70 s
+    start = clock()
+    two.acquire("query2.finance.yahoo.com")
+    two.acquire("query2.finance.yahoo.com")
+    assert clock() - start == pytest.approx(2 / 6)  # two blocks: 8 - 2 calls/s, shared by the other limiter
+    for _ in range(2):
+        two.blocked("fc.yahoo.com", two.acquire("fc.yahoo.com"))
+    with pytest.raises(YahooRateLimited):
+        one.acquire("query1.finance.yahoo.com")
+    assert one.exhausted() and two.exhausted()
+    one.acquire("example.test")  # other hosts are not stopped
+
+
+def test_rate_limit_stop_leaves_items_resumable_and_only_missing_fetches_only_them(tmp_path, monkeypatch):
+    monkeypatch.setattr(fetch, "_YAHOO_PAUSE_SECONDS", 0.01)
+    fake = FakeYahoo(_LIVE, refuse=lambda kind, count: kind == "history" and count > 1)
+    fake.holidays = {pd.Timestamp("2026-11-26")}  # an exchange holiday in the window: no staged file is "covered"
+    options = _yahoo_root(tmp_path, monkeypatch, fake)
+
+    report = fetch.fetch_full_universe(options)
+
+    rows = {row["identifier"]: row for row in report["rows"]}
+    assert rows["GBP/EUR"]["status"] == "staged"  # FX comes first and gets the one answered history call
+    limited = {key for key, row in rows.items() if row["status"] == "missing"}
+    assert limited == {"EEE", "GGG", "HHH"} and report["missing"] == 3
+    assert all(rows[key]["reason"].startswith("rate_limited") and "--only-missing" in rows[key]["reason"] for key in limited)
+    assert len(list(options.staging.glob("*.parquet"))) == 1  # nothing staged for them
+    assert sum(kind == "history" for kind, _ in fake.sent) <= 1 + 4  # 4 blocks, then no Yahoo call
+
+    fake.refuse, fake.sent = (lambda kind, count: False), []
+    resumed = fetch.fetch_full_universe(replace(options, only_missing=True))
+
+    assert sorted(symbol for kind, symbol in fake.sent if kind == "history") == ["EEE.DE", "GGG.DE", "HHH.L"]
+    assert {row["identifier"]: row["status"] for row in resumed["rows"]} == {
+        "GBP/EUR": "resumed_staging", "EEE": "staged", "GGG": "staged", "HHH": "staged"}
+
+
+def test_a_quote_sweep_that_answers_for_no_batch_stops_before_any_fetch_and_only_missing_fetches_all(tmp_path, monkeypatch):
+    fake = FakeYahoo(_LIVE)
+    fake.fail_quotes, fake.holidays = set(_LIVE), {pd.Timestamp("2026-11-26")}  # an exchange holiday in the window
+    options = _yahoo_root(tmp_path, monkeypatch, fake)
+
+    report = fetch.fetch_full_universe(replace(options, promote=True))
+
+    assert report["quote_sweep"] == "failed"
+    assert "401" in report["message"] and "nothing was fetched" in report["message"]
+    assert "--only-missing" in report["message"] and "--resume" not in report["message"]
+    assert report["promotion"].startswith("skipped")
+    assert not any(kind == "history" or kind.startswith("chart") for kind, _ in fake.sent)
+    assert {row["status"] for row in report["rows"]} == {"missing"} and report["missing"] == 4
+    assert not list(options.staging.glob("*.parquet"))
+    assert json.loads((options.staging / "report.json").read_text())["quote_sweep"] == "failed"
+
+    fake.fail_quotes, fake.sent = set(), []
+    resumed = fetch.fetch_full_universe(replace(options, only_missing=True))
+
+    assert {row["status"] for row in resumed["rows"]} == {"staged"} and resumed["missing"] == 0
+    assert resumed["quote_sweep"] == "ok"  # the new run's sweep state, not the failure of the run before
+    assert sorted(symbol for kind, symbol in _price_calls(fake) if kind == "history") == ["EEE.DE", "GGG.DE", "HHH.L"]
+
+
+def test_a_failed_batch_among_answered_ones_keeps_history_calls_with_per_symbol_lookups(tmp_path, monkeypatch):
+    fake = FakeYahoo(_LIVE)
+    fake.fail_quotes = {"HHH.L"}  # the second batch: D0.DE .. D497.DE, EEE.DE, GGG.DE are the first 500
+    options = _yahoo_root(tmp_path, monkeypatch, fake, dead=498)
+
+    report = fetch.fetch_full_universe(options)
+
+    calls = Counter(_price_calls(fake))
+    assert report["quote_sweep"] == "ok"
+    assert calls[("history", "HHH.L")] == 1 and calls[("chart range=1d", "HHH.L")] == 1  # time zone looked up as before
+    assert not any(kind == "chart range=1d" for kind, symbol in calls if symbol in {"EEE.DE", "GGG.DE"})
+    assert {row["identifier"] for row in report["rows"] if row["status"] == "staged"} == {"GBP/EUR", "EEE", "GGG", "HHH"}
+
+
+def test_a_fourth_block_during_the_quote_sweep_reports_rate_limited_rows(tmp_path, monkeypatch):
+    monkeypatch.setattr(fetch, "_YAHOO_PAUSE_SECONDS", 0.01)
+    fake = FakeYahoo(_LIVE, refuse=lambda kind, count: kind == "quote")
+    options = _yahoo_root(tmp_path, monkeypatch, fake)
+
+    report = fetch.fetch_full_universe(options)
+
+    assert report["quote_sweep"] == "failed"
+    assert {row["reason"].split(":")[0] for row in report["rows"]} == {"rate_limited"}
+    assert "rate_limited" in report["message"] and "cookie" not in report["message"]
+    assert not any(kind == "history" for kind, _ in fake.sent)
+
+
+def test_a_corrupt_limiter_state_starts_the_next_run_with_a_70_s_pause(tmp_path):
+    clock = _Clock()
+    limiter = fetch.SharedHostLimiter(tmp_path, 1.0, clock=clock, sleep=clock.sleep)
+    limiter._paths("query1.finance.yahoo.com")[1].write_text('{"next": 10')  # a process killed inside the write
+
+    limiter.new_run()
+    start = clock()
+    limiter.acquire("query1.finance.yahoo.com")
+
+    assert clock() - start == pytest.approx(70.0)  # a block may have been in the lost write: wait it out once
+    assert not limiter.exhausted()
+
+
+def test_an_unknown_symbol_with_a_recent_stored_bar_still_gets_its_history_call(tmp_path, monkeypatch):
+    fake = FakeYahoo(_LIVE)
+    options = _yahoo_root(tmp_path, monkeypatch, fake, dead=2)
+    known = pd.Timestamp("2026-12-01T12:00:00Z")
+    _commit(tmp_path, pd.DataFrame({  # D0 traded 4 days before the window end, D1 a month before
+        "date": pd.to_datetime(["2026-12-05", "2026-11-09"]), "etf_id": ["D0", "D1"], "open": 10.0, "high": 12.0,
+        "low": 9.0, "close": 11.0, "adjusted_close": 10.5, "volume": 100, "currency": "EUR", "is_adjusted": True,
+        "source": "fake", "dividends": 0.0, "stock_splits": 0.0, "fetched_at": known, "available_at": known}))
+
+    report = fetch.fetch_full_universe(options)
+
+    status = {row["identifier"]: row["status"] for row in report["rows"]}
+    assert status["D1"] == "unknown_to_yahoo"
+    assert status["D0"] == "missing"  # sent to the workers; the fake has no history for it
+    assert ("chart range=1d", "D0.DE") in fake.sent  # per-symbol lookups, as for a failed batch
+    assert not any(symbol == "D1.DE" for kind, symbol in fake.sent if kind != "quote")

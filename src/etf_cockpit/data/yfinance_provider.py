@@ -731,10 +731,11 @@ _QUOTE_BATCH = 500
 _FUND_TYPES = {"ETF", "MUTUALFUND"}  # quote types with a fund family and category (quoteSummary only)
 
 
-def _quote_records(session: Any, symbols: list[str], params: dict[str, str] | None = None) -> dict[str, dict | None]:
+def _quote_records(session: Any, symbols: list[str], params: dict[str, str] | None = None,
+                   errors: list[str] | None = None) -> dict[str, dict | None]:
     """Yahoo v7 quote records in batches of 500, for the symbols of the batches that answered: the record whose symbol
     matches (case-insensitive), else None. A batch that fails, or answers no record of its symbols, decides nothing:
-    its symbols are left out."""
+    its symbols are left out; ``errors`` (if given) gets the reason of each such batch."""
     records: dict[str, dict | None] = {}
     for offset in range(0, len(symbols), _QUOTE_BATCH):
         batch = symbols[offset:offset + _QUOTE_BATCH]
@@ -748,20 +749,22 @@ def _quote_records(session: Any, symbols: list[str], params: dict[str, str] | No
             found = {str(quote["symbol"]).upper(): quote for quote in answer["result"]}
             if not any(symbol.upper() in found for symbol in batch):
                 raise ValueError("no quote record for this batch")
-        except Exception:
+        except Exception as exc:
+            if errors is not None:
+                errors.append(redact_text(f"{type(exc).__name__}: {exc}"))
             continue
         records.update((symbol, found.get(symbol.upper())) for symbol in batch)
     return records
 
 
-def _fetch_quotes(session: Any, symbols: list[str]) -> tuple[dict[str, dict], set[str]]:
+def _fetch_quotes(session: Any, symbols: list[str], errors: list[str] | None = None) -> tuple[dict[str, dict], set[str]]:
     """Yahoo v7 quotes in batches of 500: (quote per symbol, symbols unknown to Yahoo).
 
     A symbol without a record or with a record without ``regularMarketPrice`` (a shell for a dead symbol) is
     unknown. Only a successful batch with at least one matching record decides; any other batch keeps all its symbols."""
     quotes: dict[str, dict] = {}
     unknown: set[str] = set()
-    for symbol, quote in _quote_records(session, symbols).items():
+    for symbol, quote in _quote_records(session, symbols, errors=errors).items():
         if quote is not None and quote.get("regularMarketPrice") is not None:
             quotes[symbol] = quote
         else:
