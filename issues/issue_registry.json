@@ -34881,7 +34881,57 @@
           "text": "After the last stage batch that holds tasks of this issue, programme_execution.py --check exits 0 and the independent readback of the lifecycle transaction shows zero actions."
         }
       ],
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        },
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "T-A16b operation (ISSUE-0216): store re-derived (546,621 rows, backup kept), the four checks of spec 16.4 step 5 pass (C:/dev/remediation/a16b-check/REPORT.md, check 3 against main d2033a05); nightly checkout moved to BASE1 0b50a00e on 2026-12-11",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md",
+            "Start step PR #1277 merged as 4f6597334e717620cb7c5964e07459f8d9210fb9 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 4f6597334e717620cb7c5964e07459f8d9210fb9: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "implemented_initially"
+        },
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "T-A16b operation (ISSUE-0216): store re-derived (546,621 rows, backup kept), the four checks of spec 16.4 step 5 pass (C:/dev/remediation/a16b-check/REPORT.md, check 3 against main d2033a05); nightly checkout moved to BASE1 0b50a00e on 2026-12-11",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md",
+            "Start step PR #1277 merged as 4f6597334e717620cb7c5964e07459f8d9210fb9 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 4f6597334e717620cb7c5964e07459f8d9210fb9: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "integrated"
+        }
+      ],
       "activation_dependencies": [],
       "blocking_dependencies": [],
       "canonical_id": "ISSUE-0215",
@@ -34937,7 +34987,7 @@
       "package_status": "",
       "phase": "phase-09-quality-release-security",
       "priority": "P1",
-      "programme_status": "planned",
+      "programme_status": "integrated",
       "provenance": {
         "amendment_references": [],
         "final_release_spec_sha256": "7a1d122e0bdbcb68dcd2b202a6f628f33718b2b9ae81cc2305649a7016d95810",
@@ -34968,8 +35018,8 @@
           "Golden files tests/fixtures/refactor_parity/*.json change only for keys that a task declares (SPEC 3.4.3)."
         ]
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10",
+      "verified_commit": "4f6597334e717620cb7c5964e07459f8d9210fb9",
+      "verified_date": "2026-12-11",
       "write_conflict_group": "quality-release"
     },
     {
@@ -35071,7 +35121,57 @@
           "text": "After the last stage batch that holds tasks of this issue, programme_execution.py --check exits 0 and the independent readback of the lifecycle transaction shows zero actions."
         }
       ],
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        },
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "T-A16b operation (ISSUE-0216): store re-derived (546,621 rows, backup kept), the four checks of spec 16.4 step 5 pass (C:/dev/remediation/a16b-check/REPORT.md, check 3 against main d2033a05); nightly checkout moved to BASE1 0b50a00e on 2026-12-11",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md",
+            "Start step PR #1277 merged as 4f6597334e717620cb7c5964e07459f8d9210fb9 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 4f6597334e717620cb7c5964e07459f8d9210fb9: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "implemented_initially"
+        },
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "T-A16b operation (ISSUE-0216): store re-derived (546,621 rows, backup kept), the four checks of spec 16.4 step 5 pass (C:/dev/remediation/a16b-check/REPORT.md, check 3 against main d2033a05); nightly checkout moved to BASE1 0b50a00e on 2026-12-11",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md",
+            "Start step PR #1277 merged as 4f6597334e717620cb7c5964e07459f8d9210fb9 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 4f6597334e717620cb7c5964e07459f8d9210fb9: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "integrated"
+        }
+      ],
       "activation_dependencies": [],
       "blocking_dependencies": [
         "ISSUE-0215"
@@ -35114,7 +35214,7 @@
       "package_status": "",
       "phase": "phase-03-stock-research",
       "priority": "P1",
-      "programme_status": "planned",
+      "programme_status": "integrated",
       "provenance": {
         "amendment_references": [],
         "final_release_spec_sha256": "7a1d122e0bdbcb68dcd2b202a6f628f33718b2b9ae81cc2305649a7016d95810",
@@ -35167,8 +35267,8 @@
           "Golden files tests/fixtures/refactor_parity/*.json change only for keys that a task declares (SPEC 3.4.3)."
         ]
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10",
+      "verified_commit": "4f6597334e717620cb7c5964e07459f8d9210fb9",
+      "verified_date": "2026-12-11",
       "write_conflict_group": "stock-research"
     },
     {
@@ -35214,7 +35314,57 @@
           "text": "After the last stage batch that holds tasks of this issue, programme_execution.py --check exits 0 and the independent readback of the lifecycle transaction shows zero actions."
         }
       ],
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        },
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "T-A16b operation (ISSUE-0216): store re-derived (546,621 rows, backup kept), the four checks of spec 16.4 step 5 pass (C:/dev/remediation/a16b-check/REPORT.md, check 3 against main d2033a05); nightly checkout moved to BASE1 0b50a00e on 2026-12-11",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md",
+            "Start step PR #1277 merged as 4f6597334e717620cb7c5964e07459f8d9210fb9 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 4f6597334e717620cb7c5964e07459f8d9210fb9: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "implemented_initially"
+        },
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "T-A16b operation (ISSUE-0216): store re-derived (546,621 rows, backup kept), the four checks of spec 16.4 step 5 pass (C:/dev/remediation/a16b-check/REPORT.md, check 3 against main d2033a05); nightly checkout moved to BASE1 0b50a00e on 2026-12-11",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md",
+            "Start step PR #1277 merged as 4f6597334e717620cb7c5964e07459f8d9210fb9 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 4f6597334e717620cb7c5964e07459f8d9210fb9: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "integrated"
+        }
+      ],
       "activation_dependencies": [],
       "blocking_dependencies": [
         "ISSUE-0215"
@@ -35255,7 +35405,7 @@
       "package_status": "",
       "phase": "phase-03-stock-research",
       "priority": "P1",
-      "programme_status": "planned",
+      "programme_status": "integrated",
       "provenance": {
         "amendment_references": [],
         "final_release_spec_sha256": "7a1d122e0bdbcb68dcd2b202a6f628f33718b2b9ae81cc2305649a7016d95810",
@@ -35294,8 +35444,8 @@
           "Golden files tests/fixtures/refactor_parity/*.json change only for keys that a task declares (SPEC 3.4.3)."
         ]
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10",
+      "verified_commit": "4f6597334e717620cb7c5964e07459f8d9210fb9",
+      "verified_date": "2026-12-11",
       "write_conflict_group": "stock-research"
     },
     {
@@ -35321,7 +35471,57 @@
           "text": "After the last stage batch that holds tasks of this issue, programme_execution.py --check exits 0 and the independent readback of the lifecycle transaction shows zero actions."
         }
       ],
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        },
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "T-A16b operation (ISSUE-0216): store re-derived (546,621 rows, backup kept), the four checks of spec 16.4 step 5 pass (C:/dev/remediation/a16b-check/REPORT.md, check 3 against main d2033a05); nightly checkout moved to BASE1 0b50a00e on 2026-12-11",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md",
+            "Start step PR #1277 merged as 4f6597334e717620cb7c5964e07459f8d9210fb9 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 4f6597334e717620cb7c5964e07459f8d9210fb9: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "implemented_initially"
+        },
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "T-A16b operation (ISSUE-0216): store re-derived (546,621 rows, backup kept), the four checks of spec 16.4 step 5 pass (C:/dev/remediation/a16b-check/REPORT.md, check 3 against main d2033a05); nightly checkout moved to BASE1 0b50a00e on 2026-12-11",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md",
+            "Start step PR #1277 merged as 4f6597334e717620cb7c5964e07459f8d9210fb9 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 4f6597334e717620cb7c5964e07459f8d9210fb9: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "integrated"
+        }
+      ],
       "activation_dependencies": [],
       "blocking_dependencies": [
         "ISSUE-0215"
@@ -35363,7 +35563,7 @@
       "package_status": "",
       "phase": "phase-03-stock-research",
       "priority": "P1",
-      "programme_status": "planned",
+      "programme_status": "integrated",
       "provenance": {
         "amendment_references": [],
         "final_release_spec_sha256": "7a1d122e0bdbcb68dcd2b202a6f628f33718b2b9ae81cc2305649a7016d95810",
@@ -35397,8 +35597,8 @@
           "Golden files tests/fixtures/refactor_parity/*.json change only for keys that a task declares (SPEC 3.4.3)."
         ]
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10",
+      "verified_commit": "4f6597334e717620cb7c5964e07459f8d9210fb9",
+      "verified_date": "2026-12-11",
       "write_conflict_group": "stock-research"
     },
     {
@@ -35440,7 +35640,57 @@
           "text": "After the last stage batch that holds tasks of this issue, programme_execution.py --check exits 0 and the independent readback of the lifecycle transaction shows zero actions."
         }
       ],
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        },
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "T-A16b operation (ISSUE-0216): store re-derived (546,621 rows, backup kept), the four checks of spec 16.4 step 5 pass (C:/dev/remediation/a16b-check/REPORT.md, check 3 against main d2033a05); nightly checkout moved to BASE1 0b50a00e on 2026-12-11",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md",
+            "Start step PR #1277 merged as 4f6597334e717620cb7c5964e07459f8d9210fb9 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 4f6597334e717620cb7c5964e07459f8d9210fb9: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "implemented_initially"
+        },
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "T-A16b operation (ISSUE-0216): store re-derived (546,621 rows, backup kept), the four checks of spec 16.4 step 5 pass (C:/dev/remediation/a16b-check/REPORT.md, check 3 against main d2033a05); nightly checkout moved to BASE1 0b50a00e on 2026-12-11",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md",
+            "Start step PR #1277 merged as 4f6597334e717620cb7c5964e07459f8d9210fb9 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 4f6597334e717620cb7c5964e07459f8d9210fb9: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "integrated"
+        }
+      ],
       "activation_dependencies": [],
       "blocking_dependencies": [
         "ISSUE-0215"
@@ -35481,7 +35731,7 @@
       "package_status": "",
       "phase": "phase-02-data-policy-identity",
       "priority": "P1",
-      "programme_status": "planned",
+      "programme_status": "integrated",
       "provenance": {
         "amendment_references": [],
         "final_release_spec_sha256": "7a1d122e0bdbcb68dcd2b202a6f628f33718b2b9ae81cc2305649a7016d95810",
@@ -35519,8 +35769,8 @@
           "Golden files tests/fixtures/refactor_parity/*.json change only for keys that a task declares (SPEC 3.4.3)."
         ]
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10",
+      "verified_commit": "4f6597334e717620cb7c5964e07459f8d9210fb9",
+      "verified_date": "2026-12-11",
       "write_conflict_group": "data-platform"
     },
     {
@@ -35550,7 +35800,57 @@
           "text": "After the last stage batch that holds tasks of this issue, programme_execution.py --check exits 0 and the independent readback of the lifecycle transaction shows zero actions."
         }
       ],
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        },
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "T-A16b operation (ISSUE-0216): store re-derived (546,621 rows, backup kept), the four checks of spec 16.4 step 5 pass (C:/dev/remediation/a16b-check/REPORT.md, check 3 against main d2033a05); nightly checkout moved to BASE1 0b50a00e on 2026-12-11",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md",
+            "Start step PR #1277 merged as 4f6597334e717620cb7c5964e07459f8d9210fb9 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 4f6597334e717620cb7c5964e07459f8d9210fb9: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "implemented_initially"
+        },
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "T-A16b operation (ISSUE-0216): store re-derived (546,621 rows, backup kept), the four checks of spec 16.4 step 5 pass (C:/dev/remediation/a16b-check/REPORT.md, check 3 against main d2033a05); nightly checkout moved to BASE1 0b50a00e on 2026-12-11",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md",
+            "Start step PR #1277 merged as 4f6597334e717620cb7c5964e07459f8d9210fb9 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 4f6597334e717620cb7c5964e07459f8d9210fb9: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "integrated"
+        }
+      ],
       "activation_dependencies": [],
       "blocking_dependencies": [
         "ISSUE-0215"
@@ -35593,7 +35893,7 @@
       "package_status": "",
       "phase": "phase-02-data-policy-identity",
       "priority": "P1",
-      "programme_status": "planned",
+      "programme_status": "integrated",
       "provenance": {
         "amendment_references": [],
         "final_release_spec_sha256": "7a1d122e0bdbcb68dcd2b202a6f628f33718b2b9ae81cc2305649a7016d95810",
@@ -35628,8 +35928,8 @@
           "Golden files tests/fixtures/refactor_parity/*.json change only for keys that a task declares (SPEC 3.4.3)."
         ]
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10",
+      "verified_commit": "4f6597334e717620cb7c5964e07459f8d9210fb9",
+      "verified_date": "2026-12-11",
       "write_conflict_group": "data-platform"
     },
     {
@@ -35723,7 +36023,57 @@
           "text": "After the last stage batch that holds tasks of this issue, programme_execution.py --check exits 0 and the independent readback of the lifecycle transaction shows zero actions."
         }
       ],
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        },
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "T-A16b operation (ISSUE-0216): store re-derived (546,621 rows, backup kept), the four checks of spec 16.4 step 5 pass (C:/dev/remediation/a16b-check/REPORT.md, check 3 against main d2033a05); nightly checkout moved to BASE1 0b50a00e on 2026-12-11",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md",
+            "Start step PR #1277 merged as 4f6597334e717620cb7c5964e07459f8d9210fb9 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 4f6597334e717620cb7c5964e07459f8d9210fb9: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "implemented_initially"
+        },
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "T-A16b operation (ISSUE-0216): store re-derived (546,621 rows, backup kept), the four checks of spec 16.4 step 5 pass (C:/dev/remediation/a16b-check/REPORT.md, check 3 against main d2033a05); nightly checkout moved to BASE1 0b50a00e on 2026-12-11",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md",
+            "Start step PR #1277 merged as 4f6597334e717620cb7c5964e07459f8d9210fb9 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 4f6597334e717620cb7c5964e07459f8d9210fb9: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "integrated"
+        }
+      ],
       "activation_dependencies": [],
       "blocking_dependencies": [
         "ISSUE-0215",
@@ -35797,7 +36147,7 @@
       "package_status": "",
       "phase": "phase-06-model-research",
       "priority": "P1",
-      "programme_status": "planned",
+      "programme_status": "integrated",
       "provenance": {
         "amendment_references": [],
         "final_release_spec_sha256": "7a1d122e0bdbcb68dcd2b202a6f628f33718b2b9ae81cc2305649a7016d95810",
@@ -35848,8 +36198,8 @@
           "Golden files tests/fixtures/refactor_parity/*.json change only for keys that a task declares (SPEC 3.4.3)."
         ]
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10",
+      "verified_commit": "4f6597334e717620cb7c5964e07459f8d9210fb9",
+      "verified_date": "2026-12-11",
       "write_conflict_group": "model-governance"
     },
     {
@@ -35907,7 +36257,23 @@
           "text": "After the last stage batch that holds tasks of this issue, programme_execution.py --check exits 0 and the independent readback of the lifecycle transaction shows zero actions."
         }
       ],
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        }
+      ],
       "activation_dependencies": [],
       "blocking_dependencies": [
         "ISSUE-0215",
@@ -35969,7 +36335,7 @@
       "package_status": "",
       "phase": "phase-07-backtest-paper-execution",
       "priority": "P1",
-      "programme_status": "planned",
+      "programme_status": "in_progress",
       "provenance": {
         "amendment_references": [],
         "final_release_spec_sha256": "7a1d122e0bdbcb68dcd2b202a6f628f33718b2b9ae81cc2305649a7016d95810",
@@ -36011,8 +36377,8 @@
           "Golden files tests/fixtures/refactor_parity/*.json change only for keys that a task declares (SPEC 3.4.3)."
         ]
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10",
+      "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff",
+      "verified_date": "2026-12-11",
       "write_conflict_group": "backtest-and-paper"
     },
     {
@@ -36058,7 +36424,57 @@
           "text": "After the last stage batch that holds tasks of this issue, programme_execution.py --check exits 0 and the independent readback of the lifecycle transaction shows zero actions."
         }
       ],
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        },
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "T-A16b operation (ISSUE-0216): store re-derived (546,621 rows, backup kept), the four checks of spec 16.4 step 5 pass (C:/dev/remediation/a16b-check/REPORT.md, check 3 against main d2033a05); nightly checkout moved to BASE1 0b50a00e on 2026-12-11",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md",
+            "Start step PR #1277 merged as 4f6597334e717620cb7c5964e07459f8d9210fb9 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 4f6597334e717620cb7c5964e07459f8d9210fb9: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "implemented_initially"
+        },
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "T-A16b operation (ISSUE-0216): store re-derived (546,621 rows, backup kept), the four checks of spec 16.4 step 5 pass (C:/dev/remediation/a16b-check/REPORT.md, check 3 against main d2033a05); nightly checkout moved to BASE1 0b50a00e on 2026-12-11",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md",
+            "Start step PR #1277 merged as 4f6597334e717620cb7c5964e07459f8d9210fb9 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 4f6597334e717620cb7c5964e07459f8d9210fb9: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "integrated"
+        }
+      ],
       "activation_dependencies": [],
       "blocking_dependencies": [
         "ISSUE-0215"
@@ -36104,7 +36520,7 @@
       "package_status": "",
       "phase": "phase-06-model-research",
       "priority": "P0",
-      "programme_status": "planned",
+      "programme_status": "integrated",
       "provenance": {
         "amendment_references": [],
         "final_release_spec_sha256": "7a1d122e0bdbcb68dcd2b202a6f628f33718b2b9ae81cc2305649a7016d95810",
@@ -36143,8 +36559,8 @@
           "Golden files tests/fixtures/refactor_parity/*.json change only for keys that a task declares (SPEC 3.4.3)."
         ]
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10",
+      "verified_commit": "4f6597334e717620cb7c5964e07459f8d9210fb9",
+      "verified_date": "2026-12-11",
       "write_conflict_group": "model-governance"
     },
     {
@@ -36234,7 +36650,57 @@
           "text": "After the last stage batch that holds tasks of this issue, programme_execution.py --check exits 0 and the independent readback of the lifecycle transaction shows zero actions."
         }
       ],
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        },
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "T-A16b operation (ISSUE-0216): store re-derived (546,621 rows, backup kept), the four checks of spec 16.4 step 5 pass (C:/dev/remediation/a16b-check/REPORT.md, check 3 against main d2033a05); nightly checkout moved to BASE1 0b50a00e on 2026-12-11",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md",
+            "Start step PR #1277 merged as 4f6597334e717620cb7c5964e07459f8d9210fb9 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 4f6597334e717620cb7c5964e07459f8d9210fb9: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "implemented_initially"
+        },
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "T-A16b operation (ISSUE-0216): store re-derived (546,621 rows, backup kept), the four checks of spec 16.4 step 5 pass (C:/dev/remediation/a16b-check/REPORT.md, check 3 against main d2033a05); nightly checkout moved to BASE1 0b50a00e on 2026-12-11",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md",
+            "Start step PR #1277 merged as 4f6597334e717620cb7c5964e07459f8d9210fb9 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 4f6597334e717620cb7c5964e07459f8d9210fb9: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "integrated"
+        }
+      ],
       "activation_dependencies": [],
       "blocking_dependencies": [
         "ISSUE-0215",
@@ -36289,7 +36755,7 @@
       "package_status": "",
       "phase": "phase-05-returns-risk-portfolio",
       "priority": "P1",
-      "programme_status": "planned",
+      "programme_status": "integrated",
       "provenance": {
         "amendment_references": [],
         "final_release_spec_sha256": "7a1d122e0bdbcb68dcd2b202a6f628f33718b2b9ae81cc2305649a7016d95810",
@@ -36339,8 +36805,8 @@
           "Golden files tests/fixtures/refactor_parity/*.json change only for keys that a task declares (SPEC 3.4.3)."
         ]
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10",
+      "verified_commit": "4f6597334e717620cb7c5964e07459f8d9210fb9",
+      "verified_date": "2026-12-11",
       "write_conflict_group": "returns-and-risk"
     },
     {
@@ -36390,7 +36856,57 @@
           "text": "After the last stage batch that holds tasks of this issue, programme_execution.py --check exits 0 and the independent readback of the lifecycle transaction shows zero actions."
         }
       ],
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        },
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "T-A16b operation (ISSUE-0216): store re-derived (546,621 rows, backup kept), the four checks of spec 16.4 step 5 pass (C:/dev/remediation/a16b-check/REPORT.md, check 3 against main d2033a05); nightly checkout moved to BASE1 0b50a00e on 2026-12-11",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md",
+            "Start step PR #1277 merged as 4f6597334e717620cb7c5964e07459f8d9210fb9 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 4f6597334e717620cb7c5964e07459f8d9210fb9: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "implemented_initially"
+        },
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "T-A16b operation (ISSUE-0216): store re-derived (546,621 rows, backup kept), the four checks of spec 16.4 step 5 pass (C:/dev/remediation/a16b-check/REPORT.md, check 3 against main d2033a05); nightly checkout moved to BASE1 0b50a00e on 2026-12-11",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md",
+            "Start step PR #1277 merged as 4f6597334e717620cb7c5964e07459f8d9210fb9 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 4f6597334e717620cb7c5964e07459f8d9210fb9: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "integrated"
+        }
+      ],
       "activation_dependencies": [],
       "blocking_dependencies": [
         "ISSUE-0215",
@@ -36451,7 +36967,7 @@
       "package_status": "",
       "phase": "phase-05-returns-risk-portfolio",
       "priority": "P1",
-      "programme_status": "planned",
+      "programme_status": "integrated",
       "provenance": {
         "amendment_references": [],
         "final_release_spec_sha256": "7a1d122e0bdbcb68dcd2b202a6f628f33718b2b9ae81cc2305649a7016d95810",
@@ -36491,8 +37007,8 @@
           "Golden files tests/fixtures/refactor_parity/*.json change only for keys that a task declares (SPEC 3.4.3)."
         ]
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10",
+      "verified_commit": "4f6597334e717620cb7c5964e07459f8d9210fb9",
+      "verified_date": "2026-12-11",
       "write_conflict_group": "portfolio-construction"
     },
     {
@@ -36566,7 +37082,57 @@
           "text": "After the last stage batch that holds tasks of this issue, programme_execution.py --check exits 0 and the independent readback of the lifecycle transaction shows zero actions."
         }
       ],
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        },
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "T-A16b operation (ISSUE-0216): store re-derived (546,621 rows, backup kept), the four checks of spec 16.4 step 5 pass (C:/dev/remediation/a16b-check/REPORT.md, check 3 against main d2033a05); nightly checkout moved to BASE1 0b50a00e on 2026-12-11",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md",
+            "Start step PR #1277 merged as 4f6597334e717620cb7c5964e07459f8d9210fb9 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 4f6597334e717620cb7c5964e07459f8d9210fb9: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "implemented_initially"
+        },
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "T-A16b operation (ISSUE-0216): store re-derived (546,621 rows, backup kept), the four checks of spec 16.4 step 5 pass (C:/dev/remediation/a16b-check/REPORT.md, check 3 against main d2033a05); nightly checkout moved to BASE1 0b50a00e on 2026-12-11",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md",
+            "Start step PR #1277 merged as 4f6597334e717620cb7c5964e07459f8d9210fb9 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 4f6597334e717620cb7c5964e07459f8d9210fb9: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "integrated"
+        }
+      ],
       "activation_dependencies": [],
       "blocking_dependencies": [
         "ISSUE-0215"
@@ -36607,7 +37173,7 @@
       "package_status": "",
       "phase": "phase-06-model-research",
       "priority": "P1",
-      "programme_status": "planned",
+      "programme_status": "integrated",
       "provenance": {
         "amendment_references": [],
         "final_release_spec_sha256": "7a1d122e0bdbcb68dcd2b202a6f628f33718b2b9ae81cc2305649a7016d95810",
@@ -36653,8 +37219,8 @@
           "Golden files tests/fixtures/refactor_parity/*.json change only for keys that a task declares (SPEC 3.4.3)."
         ]
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10",
+      "verified_commit": "4f6597334e717620cb7c5964e07459f8d9210fb9",
+      "verified_date": "2026-12-11",
       "write_conflict_group": "model-governance"
     },
     {
@@ -36688,7 +37254,57 @@
           "text": "After the last stage batch that holds tasks of this issue, programme_execution.py --check exits 0 and the independent readback of the lifecycle transaction shows zero actions."
         }
       ],
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        },
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "T-A16b operation (ISSUE-0216): store re-derived (546,621 rows, backup kept), the four checks of spec 16.4 step 5 pass (C:/dev/remediation/a16b-check/REPORT.md, check 3 against main d2033a05); nightly checkout moved to BASE1 0b50a00e on 2026-12-11",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md",
+            "Start step PR #1277 merged as 4f6597334e717620cb7c5964e07459f8d9210fb9 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 4f6597334e717620cb7c5964e07459f8d9210fb9: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "implemented_initially"
+        },
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "T-A16b operation (ISSUE-0216): store re-derived (546,621 rows, backup kept), the four checks of spec 16.4 step 5 pass (C:/dev/remediation/a16b-check/REPORT.md, check 3 against main d2033a05); nightly checkout moved to BASE1 0b50a00e on 2026-12-11",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md",
+            "Start step PR #1277 merged as 4f6597334e717620cb7c5964e07459f8d9210fb9 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 4f6597334e717620cb7c5964e07459f8d9210fb9: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "integrated"
+        }
+      ],
       "activation_dependencies": [],
       "blocking_dependencies": [
         "ISSUE-0215"
@@ -36729,7 +37345,7 @@
       "package_status": "",
       "phase": "phase-05-returns-risk-portfolio",
       "priority": "P1",
-      "programme_status": "planned",
+      "programme_status": "integrated",
       "provenance": {
         "amendment_references": [],
         "final_release_spec_sha256": "7a1d122e0bdbcb68dcd2b202a6f628f33718b2b9ae81cc2305649a7016d95810",
@@ -36765,8 +37381,8 @@
           "Golden files tests/fixtures/refactor_parity/*.json change only for keys that a task declares (SPEC 3.4.3)."
         ]
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10",
+      "verified_commit": "4f6597334e717620cb7c5964e07459f8d9210fb9",
+      "verified_date": "2026-12-11",
       "write_conflict_group": "returns-and-risk"
     },
     {
@@ -36804,7 +37420,57 @@
           "text": "After the last stage batch that holds tasks of this issue, programme_execution.py --check exits 0 and the independent readback of the lifecycle transaction shows zero actions."
         }
       ],
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        },
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "T-A16b operation (ISSUE-0216): store re-derived (546,621 rows, backup kept), the four checks of spec 16.4 step 5 pass (C:/dev/remediation/a16b-check/REPORT.md, check 3 against main d2033a05); nightly checkout moved to BASE1 0b50a00e on 2026-12-11",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md",
+            "Start step PR #1277 merged as 4f6597334e717620cb7c5964e07459f8d9210fb9 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 4f6597334e717620cb7c5964e07459f8d9210fb9: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "implemented_initially"
+        },
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "T-A16b operation (ISSUE-0216): store re-derived (546,621 rows, backup kept), the four checks of spec 16.4 step 5 pass (C:/dev/remediation/a16b-check/REPORT.md, check 3 against main d2033a05); nightly checkout moved to BASE1 0b50a00e on 2026-12-11",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md",
+            "Start step PR #1277 merged as 4f6597334e717620cb7c5964e07459f8d9210fb9 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 4f6597334e717620cb7c5964e07459f8d9210fb9: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "integrated"
+        }
+      ],
       "activation_dependencies": [],
       "blocking_dependencies": [
         "ISSUE-0215"
@@ -36845,7 +37511,7 @@
       "package_status": "",
       "phase": "phase-09-quality-release-security",
       "priority": "P1",
-      "programme_status": "planned",
+      "programme_status": "integrated",
       "provenance": {
         "amendment_references": [],
         "final_release_spec_sha256": "7a1d122e0bdbcb68dcd2b202a6f628f33718b2b9ae81cc2305649a7016d95810",
@@ -36882,8 +37548,8 @@
           "Golden files tests/fixtures/refactor_parity/*.json change only for keys that a task declares (SPEC 3.4.3)."
         ]
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10",
+      "verified_commit": "4f6597334e717620cb7c5964e07459f8d9210fb9",
+      "verified_date": "2026-12-11",
       "write_conflict_group": "quality-release"
     },
     {
@@ -36925,7 +37591,23 @@
           "text": "After the last stage batch that holds tasks of this issue, programme_execution.py --check exits 0 and the independent readback of the lifecycle transaction shows zero actions."
         }
       ],
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        }
+      ],
       "activation_dependencies": [],
       "blocking_dependencies": [
         "ISSUE-0215",
@@ -37244,7 +37926,7 @@
       "package_status": "",
       "phase": "phase-10-audit-documentation-governance",
       "priority": "P0",
-      "programme_status": "planned",
+      "programme_status": "in_progress",
       "provenance": {
         "amendment_references": [],
         "final_release_spec_sha256": "7a1d122e0bdbcb68dcd2b202a6f628f33718b2b9ae81cc2305649a7016d95810",
@@ -37282,8 +37964,8 @@
           "Golden files tests/fixtures/refactor_parity/*.json change only for keys that a task declares (SPEC 3.4.3)."
         ]
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10",
+      "verified_commit": "96c61e7289b9c795018ea078d73842cd72d0ebff",
+      "verified_date": "2026-12-11",
       "write_conflict_group": "programme-governance"
     },
     {
@@ -37305,7 +37987,57 @@
           "text": "After the last stage batch that holds tasks of this issue, programme_execution.py --check exits 0 and the independent readback of the lifecycle transaction shows zero actions."
         }
       ],
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        },
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "T-A16b operation (ISSUE-0216): store re-derived (546,621 rows, backup kept), the four checks of spec 16.4 step 5 pass (C:/dev/remediation/a16b-check/REPORT.md, check 3 against main d2033a05); nightly checkout moved to BASE1 0b50a00e on 2026-12-11",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md",
+            "Start step PR #1277 merged as 4f6597334e717620cb7c5964e07459f8d9210fb9 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 4f6597334e717620cb7c5964e07459f8d9210fb9: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "implemented_initially"
+        },
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "T-A16b operation (ISSUE-0216): store re-derived (546,621 rows, backup kept), the four checks of spec 16.4 step 5 pass (C:/dev/remediation/a16b-check/REPORT.md, check 3 against main d2033a05); nightly checkout moved to BASE1 0b50a00e on 2026-12-11",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md",
+            "Start step PR #1277 merged as 4f6597334e717620cb7c5964e07459f8d9210fb9 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 4f6597334e717620cb7c5964e07459f8d9210fb9: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "integrated"
+        }
+      ],
       "activation_dependencies": [],
       "blocking_dependencies": [
         "ISSUE-0215"
@@ -37346,7 +38078,7 @@
       "package_status": "",
       "phase": "phase-05-returns-risk-portfolio",
       "priority": "P1",
-      "programme_status": "planned",
+      "programme_status": "integrated",
       "provenance": {
         "amendment_references": [],
         "final_release_spec_sha256": "7a1d122e0bdbcb68dcd2b202a6f628f33718b2b9ae81cc2305649a7016d95810",
@@ -37379,8 +38111,8 @@
           "Golden files tests/fixtures/refactor_parity/*.json change only for keys that a task declares (SPEC 3.4.3)."
         ]
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10",
+      "verified_commit": "4f6597334e717620cb7c5964e07459f8d9210fb9",
+      "verified_date": "2026-12-11",
       "write_conflict_group": "returns-and-risk"
     },
     {
@@ -37406,7 +38138,57 @@
           "text": "After the last stage batch that holds tasks of this issue, programme_execution.py --check exits 0 and the independent readback of the lifecycle transaction shows zero actions."
         }
       ],
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        },
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "T-A16b operation (ISSUE-0216): store re-derived (546,621 rows, backup kept), the four checks of spec 16.4 step 5 pass (C:/dev/remediation/a16b-check/REPORT.md, check 3 against main d2033a05); nightly checkout moved to BASE1 0b50a00e on 2026-12-11",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md",
+            "Start step PR #1277 merged as 4f6597334e717620cb7c5964e07459f8d9210fb9 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 4f6597334e717620cb7c5964e07459f8d9210fb9: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "implemented_initially"
+        },
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "T-A16b operation (ISSUE-0216): store re-derived (546,621 rows, backup kept), the four checks of spec 16.4 step 5 pass (C:/dev/remediation/a16b-check/REPORT.md, check 3 against main d2033a05); nightly checkout moved to BASE1 0b50a00e on 2026-12-11",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md",
+            "Start step PR #1277 merged as 4f6597334e717620cb7c5964e07459f8d9210fb9 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 4f6597334e717620cb7c5964e07459f8d9210fb9: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "integrated"
+        }
+      ],
       "activation_dependencies": [],
       "blocking_dependencies": [
         "ISSUE-0215"
@@ -37447,7 +38229,7 @@
       "package_status": "",
       "phase": "phase-03-stock-research",
       "priority": "P1",
-      "programme_status": "planned",
+      "programme_status": "integrated",
       "provenance": {
         "amendment_references": [],
         "final_release_spec_sha256": "7a1d122e0bdbcb68dcd2b202a6f628f33718b2b9ae81cc2305649a7016d95810",
@@ -37481,8 +38263,8 @@
           "Golden files tests/fixtures/refactor_parity/*.json change only for keys that a task declares (SPEC 3.4.3)."
         ]
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10",
+      "verified_commit": "4f6597334e717620cb7c5964e07459f8d9210fb9",
+      "verified_date": "2026-12-11",
       "write_conflict_group": "stock-research"
     },
     {
@@ -37504,7 +38286,57 @@
           "text": "After the last stage batch that holds tasks of this issue, programme_execution.py --check exits 0 and the independent readback of the lifecycle transaction shows zero actions."
         }
       ],
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        },
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "T-A16b operation (ISSUE-0216): store re-derived (546,621 rows, backup kept), the four checks of spec 16.4 step 5 pass (C:/dev/remediation/a16b-check/REPORT.md, check 3 against main d2033a05); nightly checkout moved to BASE1 0b50a00e on 2026-12-11",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md",
+            "Start step PR #1277 merged as 4f6597334e717620cb7c5964e07459f8d9210fb9 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 4f6597334e717620cb7c5964e07459f8d9210fb9: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "implemented_initially"
+        },
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "T-A16b operation (ISSUE-0216): store re-derived (546,621 rows, backup kept), the four checks of spec 16.4 step 5 pass (C:/dev/remediation/a16b-check/REPORT.md, check 3 against main d2033a05); nightly checkout moved to BASE1 0b50a00e on 2026-12-11",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md",
+            "Start step PR #1277 merged as 4f6597334e717620cb7c5964e07459f8d9210fb9 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 4f6597334e717620cb7c5964e07459f8d9210fb9: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "integrated"
+        }
+      ],
       "activation_dependencies": [],
       "blocking_dependencies": [
         "ISSUE-0215"
@@ -37545,7 +38377,7 @@
       "package_status": "",
       "phase": "phase-04-etf-research",
       "priority": "P1",
-      "programme_status": "planned",
+      "programme_status": "integrated",
       "provenance": {
         "amendment_references": [],
         "final_release_spec_sha256": "7a1d122e0bdbcb68dcd2b202a6f628f33718b2b9ae81cc2305649a7016d95810",
@@ -37578,8 +38410,8 @@
           "Golden files tests/fixtures/refactor_parity/*.json change only for keys that a task declares (SPEC 3.4.3)."
         ]
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10",
+      "verified_commit": "4f6597334e717620cb7c5964e07459f8d9210fb9",
+      "verified_date": "2026-12-11",
       "write_conflict_group": "etf-research"
     },
     {
@@ -37597,7 +38429,57 @@
           "text": "After the last stage batch that holds tasks of this issue, programme_execution.py --check exits 0 and the independent readback of the lifecycle transaction shows zero actions."
         }
       ],
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        },
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "T-A16b operation (ISSUE-0216): store re-derived (546,621 rows, backup kept), the four checks of spec 16.4 step 5 pass (C:/dev/remediation/a16b-check/REPORT.md, check 3 against main d2033a05); nightly checkout moved to BASE1 0b50a00e on 2026-12-11",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md",
+            "Start step PR #1277 merged as 4f6597334e717620cb7c5964e07459f8d9210fb9 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 4f6597334e717620cb7c5964e07459f8d9210fb9: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "implemented_initially"
+        },
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "T-A16b operation (ISSUE-0216): store re-derived (546,621 rows, backup kept), the four checks of spec 16.4 step 5 pass (C:/dev/remediation/a16b-check/REPORT.md, check 3 against main d2033a05); nightly checkout moved to BASE1 0b50a00e on 2026-12-11",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md",
+            "Start step PR #1277 merged as 4f6597334e717620cb7c5964e07459f8d9210fb9 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 4f6597334e717620cb7c5964e07459f8d9210fb9: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "integrated"
+        }
+      ],
       "activation_dependencies": [],
       "blocking_dependencies": [
         "ISSUE-0215"
@@ -37638,7 +38520,7 @@
       "package_status": "",
       "phase": "phase-07-backtest-paper-execution",
       "priority": "P1",
-      "programme_status": "planned",
+      "programme_status": "integrated",
       "provenance": {
         "amendment_references": [],
         "final_release_spec_sha256": "7a1d122e0bdbcb68dcd2b202a6f628f33718b2b9ae81cc2305649a7016d95810",
@@ -37670,8 +38552,8 @@
           "Golden files tests/fixtures/refactor_parity/*.json change only for keys that a task declares (SPEC 3.4.3)."
         ]
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10",
+      "verified_commit": "4f6597334e717620cb7c5964e07459f8d9210fb9",
+      "verified_date": "2026-12-11",
       "write_conflict_group": "backtest-and-paper"
     },
     {
@@ -37697,7 +38579,57 @@
           "text": "After the last stage batch that holds tasks of this issue, programme_execution.py --check exits 0 and the independent readback of the lifecycle transaction shows zero actions."
         }
       ],
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        },
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "T-A16b operation (ISSUE-0216): store re-derived (546,621 rows, backup kept), the four checks of spec 16.4 step 5 pass (C:/dev/remediation/a16b-check/REPORT.md, check 3 against main d2033a05); nightly checkout moved to BASE1 0b50a00e on 2026-12-11",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md",
+            "Start step PR #1277 merged as 4f6597334e717620cb7c5964e07459f8d9210fb9 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 4f6597334e717620cb7c5964e07459f8d9210fb9: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "implemented_initially"
+        },
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "T-A16b operation (ISSUE-0216): store re-derived (546,621 rows, backup kept), the four checks of spec 16.4 step 5 pass (C:/dev/remediation/a16b-check/REPORT.md, check 3 against main d2033a05); nightly checkout moved to BASE1 0b50a00e on 2026-12-11",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md",
+            "Start step PR #1277 merged as 4f6597334e717620cb7c5964e07459f8d9210fb9 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 4f6597334e717620cb7c5964e07459f8d9210fb9: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "integrated"
+        }
+      ],
       "activation_dependencies": [],
       "blocking_dependencies": [
         "ISSUE-0215",
@@ -37748,7 +38680,7 @@
       "package_status": "",
       "phase": "phase-05-returns-risk-portfolio",
       "priority": "P1",
-      "programme_status": "planned",
+      "programme_status": "integrated",
       "provenance": {
         "amendment_references": [],
         "final_release_spec_sha256": "7a1d122e0bdbcb68dcd2b202a6f628f33718b2b9ae81cc2305649a7016d95810",
@@ -37782,8 +38714,8 @@
           "Golden files tests/fixtures/refactor_parity/*.json change only for keys that a task declares (SPEC 3.4.3)."
         ]
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10",
+      "verified_commit": "4f6597334e717620cb7c5964e07459f8d9210fb9",
+      "verified_date": "2026-12-11",
       "write_conflict_group": "returns-and-risk"
     },
     {
@@ -37813,7 +38745,57 @@
           "text": "After the last stage batch that holds tasks of this issue, programme_execution.py --check exits 0 and the independent readback of the lifecycle transaction shows zero actions."
         }
       ],
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        },
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "T-A16b operation (ISSUE-0216): store re-derived (546,621 rows, backup kept), the four checks of spec 16.4 step 5 pass (C:/dev/remediation/a16b-check/REPORT.md, check 3 against main d2033a05); nightly checkout moved to BASE1 0b50a00e on 2026-12-11",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md",
+            "Start step PR #1277 merged as 4f6597334e717620cb7c5964e07459f8d9210fb9 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 4f6597334e717620cb7c5964e07459f8d9210fb9: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "implemented_initially"
+        },
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "T-A16b operation (ISSUE-0216): store re-derived (546,621 rows, backup kept), the four checks of spec 16.4 step 5 pass (C:/dev/remediation/a16b-check/REPORT.md, check 3 against main d2033a05); nightly checkout moved to BASE1 0b50a00e on 2026-12-11",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md",
+            "Start step PR #1277 merged as 4f6597334e717620cb7c5964e07459f8d9210fb9 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 4f6597334e717620cb7c5964e07459f8d9210fb9: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "integrated"
+        }
+      ],
       "activation_dependencies": [],
       "blocking_dependencies": [
         "ISSUE-0215",
@@ -37864,7 +38846,7 @@
       "package_status": "",
       "phase": "phase-02-data-policy-identity",
       "priority": "P1",
-      "programme_status": "planned",
+      "programme_status": "integrated",
       "provenance": {
         "amendment_references": [],
         "final_release_spec_sha256": "7a1d122e0bdbcb68dcd2b202a6f628f33718b2b9ae81cc2305649a7016d95810",
@@ -37899,8 +38881,8 @@
           "Golden files tests/fixtures/refactor_parity/*.json change only for keys that a task declares (SPEC 3.4.3)."
         ]
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10",
+      "verified_commit": "4f6597334e717620cb7c5964e07459f8d9210fb9",
+      "verified_date": "2026-12-11",
       "write_conflict_group": "data-platform"
     },
     {
@@ -37926,7 +38908,57 @@
           "text": "After the last stage batch that holds tasks of this issue, programme_execution.py --check exits 0 and the independent readback of the lifecycle transaction shows zero actions."
         }
       ],
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        },
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "T-A16b operation (ISSUE-0216): store re-derived (546,621 rows, backup kept), the four checks of spec 16.4 step 5 pass (C:/dev/remediation/a16b-check/REPORT.md, check 3 against main d2033a05); nightly checkout moved to BASE1 0b50a00e on 2026-12-11",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md",
+            "Start step PR #1277 merged as 4f6597334e717620cb7c5964e07459f8d9210fb9 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 4f6597334e717620cb7c5964e07459f8d9210fb9: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "implemented_initially"
+        },
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "T-A16b operation (ISSUE-0216): store re-derived (546,621 rows, backup kept), the four checks of spec 16.4 step 5 pass (C:/dev/remediation/a16b-check/REPORT.md, check 3 against main d2033a05); nightly checkout moved to BASE1 0b50a00e on 2026-12-11",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md",
+            "Start step PR #1277 merged as 4f6597334e717620cb7c5964e07459f8d9210fb9 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 4f6597334e717620cb7c5964e07459f8d9210fb9: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "integrated"
+        }
+      ],
       "activation_dependencies": [],
       "blocking_dependencies": [
         "ISSUE-0215",
@@ -37977,7 +39009,7 @@
       "package_status": "",
       "phase": "phase-05-returns-risk-portfolio",
       "priority": "P0",
-      "programme_status": "planned",
+      "programme_status": "integrated",
       "provenance": {
         "amendment_references": [],
         "final_release_spec_sha256": "7a1d122e0bdbcb68dcd2b202a6f628f33718b2b9ae81cc2305649a7016d95810",
@@ -38011,8 +39043,8 @@
           "Golden files tests/fixtures/refactor_parity/*.json change only for keys that a task declares (SPEC 3.4.3)."
         ]
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10",
+      "verified_commit": "4f6597334e717620cb7c5964e07459f8d9210fb9",
+      "verified_date": "2026-12-11",
       "write_conflict_group": "returns-and-risk"
     },
     {
@@ -38038,7 +39070,57 @@
           "text": "After the last stage batch that holds tasks of this issue, programme_execution.py --check exits 0 and the independent readback of the lifecycle transaction shows zero actions."
         }
       ],
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        },
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "T-A16b operation (ISSUE-0216): store re-derived (546,621 rows, backup kept), the four checks of spec 16.4 step 5 pass (C:/dev/remediation/a16b-check/REPORT.md, check 3 against main d2033a05); nightly checkout moved to BASE1 0b50a00e on 2026-12-11",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md",
+            "Start step PR #1277 merged as 4f6597334e717620cb7c5964e07459f8d9210fb9 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 4f6597334e717620cb7c5964e07459f8d9210fb9: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "implemented_initially"
+        },
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "T-A16b operation (ISSUE-0216): store re-derived (546,621 rows, backup kept), the four checks of spec 16.4 step 5 pass (C:/dev/remediation/a16b-check/REPORT.md, check 3 against main d2033a05); nightly checkout moved to BASE1 0b50a00e on 2026-12-11",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md",
+            "Start step PR #1277 merged as 4f6597334e717620cb7c5964e07459f8d9210fb9 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 4f6597334e717620cb7c5964e07459f8d9210fb9: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "integrated"
+        }
+      ],
       "activation_dependencies": [],
       "blocking_dependencies": [
         "ISSUE-0215",
@@ -38089,7 +39171,7 @@
       "package_status": "",
       "phase": "phase-03-stock-research",
       "priority": "P1",
-      "programme_status": "planned",
+      "programme_status": "integrated",
       "provenance": {
         "amendment_references": [],
         "final_release_spec_sha256": "7a1d122e0bdbcb68dcd2b202a6f628f33718b2b9ae81cc2305649a7016d95810",
@@ -38123,8 +39205,8 @@
           "Golden files tests/fixtures/refactor_parity/*.json change only for keys that a task declares (SPEC 3.4.3)."
         ]
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10",
+      "verified_commit": "4f6597334e717620cb7c5964e07459f8d9210fb9",
+      "verified_date": "2026-12-11",
       "write_conflict_group": "stock-research"
     },
     {
@@ -38150,7 +39232,57 @@
           "text": "After the last stage batch that holds tasks of this issue, programme_execution.py --check exits 0 and the independent readback of the lifecycle transaction shows zero actions."
         }
       ],
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        },
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "T-A16b operation (ISSUE-0216): store re-derived (546,621 rows, backup kept), the four checks of spec 16.4 step 5 pass (C:/dev/remediation/a16b-check/REPORT.md, check 3 against main d2033a05); nightly checkout moved to BASE1 0b50a00e on 2026-12-11",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md",
+            "Start step PR #1277 merged as 4f6597334e717620cb7c5964e07459f8d9210fb9 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 4f6597334e717620cb7c5964e07459f8d9210fb9: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "implemented_initially"
+        },
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "T-A16b operation (ISSUE-0216): store re-derived (546,621 rows, backup kept), the four checks of spec 16.4 step 5 pass (C:/dev/remediation/a16b-check/REPORT.md, check 3 against main d2033a05); nightly checkout moved to BASE1 0b50a00e on 2026-12-11",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md",
+            "Start step PR #1277 merged as 4f6597334e717620cb7c5964e07459f8d9210fb9 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 4f6597334e717620cb7c5964e07459f8d9210fb9: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "integrated"
+        }
+      ],
       "activation_dependencies": [],
       "blocking_dependencies": [
         "ISSUE-0215",
@@ -38212,7 +39344,7 @@
       "package_status": "",
       "phase": "phase-07-backtest-paper-execution",
       "priority": "P1",
-      "programme_status": "planned",
+      "programme_status": "integrated",
       "provenance": {
         "amendment_references": [],
         "final_release_spec_sha256": "7a1d122e0bdbcb68dcd2b202a6f628f33718b2b9ae81cc2305649a7016d95810",
@@ -38246,8 +39378,8 @@
           "Golden files tests/fixtures/refactor_parity/*.json change only for keys that a task declares (SPEC 3.4.3)."
         ]
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10",
+      "verified_commit": "4f6597334e717620cb7c5964e07459f8d9210fb9",
+      "verified_date": "2026-12-11",
       "write_conflict_group": "backtest-and-paper"
     },
     {
@@ -38265,7 +39397,57 @@
           "text": "After the last stage batch that holds tasks of this issue, programme_execution.py --check exits 0 and the independent readback of the lifecycle transaction shows zero actions."
         }
       ],
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        },
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "T-A16b operation (ISSUE-0216): store re-derived (546,621 rows, backup kept), the four checks of spec 16.4 step 5 pass (C:/dev/remediation/a16b-check/REPORT.md, check 3 against main d2033a05); nightly checkout moved to BASE1 0b50a00e on 2026-12-11",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md",
+            "Start step PR #1277 merged as 4f6597334e717620cb7c5964e07459f8d9210fb9 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 4f6597334e717620cb7c5964e07459f8d9210fb9: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "implemented_initially"
+        },
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "T-A16b operation (ISSUE-0216): store re-derived (546,621 rows, backup kept), the four checks of spec 16.4 step 5 pass (C:/dev/remediation/a16b-check/REPORT.md, check 3 against main d2033a05); nightly checkout moved to BASE1 0b50a00e on 2026-12-11",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md",
+            "Start step PR #1277 merged as 4f6597334e717620cb7c5964e07459f8d9210fb9 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 4f6597334e717620cb7c5964e07459f8d9210fb9: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "integrated"
+        }
+      ],
       "activation_dependencies": [],
       "blocking_dependencies": [
         "ISSUE-0215"
@@ -38306,7 +39488,7 @@
       "package_status": "",
       "phase": "phase-06-model-research",
       "priority": "P2",
-      "programme_status": "planned",
+      "programme_status": "integrated",
       "provenance": {
         "amendment_references": [],
         "final_release_spec_sha256": "7a1d122e0bdbcb68dcd2b202a6f628f33718b2b9ae81cc2305649a7016d95810",
@@ -38338,8 +39520,8 @@
           "Golden files tests/fixtures/refactor_parity/*.json change only for keys that a task declares (SPEC 3.4.3)."
         ]
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10",
+      "verified_commit": "4f6597334e717620cb7c5964e07459f8d9210fb9",
+      "verified_date": "2026-12-11",
       "write_conflict_group": "model-governance"
     },
     {
@@ -38357,7 +39539,57 @@
           "text": "After the last stage batch that holds tasks of this issue, programme_execution.py --check exits 0 and the independent readback of the lifecycle transaction shows zero actions."
         }
       ],
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        },
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "T-A16b operation (ISSUE-0216): store re-derived (546,621 rows, backup kept), the four checks of spec 16.4 step 5 pass (C:/dev/remediation/a16b-check/REPORT.md, check 3 against main d2033a05); nightly checkout moved to BASE1 0b50a00e on 2026-12-11",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md",
+            "Start step PR #1277 merged as 4f6597334e717620cb7c5964e07459f8d9210fb9 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 4f6597334e717620cb7c5964e07459f8d9210fb9: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "implemented_initially"
+        },
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "T-A16b operation (ISSUE-0216): store re-derived (546,621 rows, backup kept), the four checks of spec 16.4 step 5 pass (C:/dev/remediation/a16b-check/REPORT.md, check 3 against main d2033a05); nightly checkout moved to BASE1 0b50a00e on 2026-12-11",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md",
+            "Start step PR #1277 merged as 4f6597334e717620cb7c5964e07459f8d9210fb9 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 4f6597334e717620cb7c5964e07459f8d9210fb9: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "integrated"
+        }
+      ],
       "activation_dependencies": [],
       "blocking_dependencies": [
         "ISSUE-0215"
@@ -38398,7 +39630,7 @@
       "package_status": "",
       "phase": "phase-05-returns-risk-portfolio",
       "priority": "P1",
-      "programme_status": "planned",
+      "programme_status": "integrated",
       "provenance": {
         "amendment_references": [],
         "final_release_spec_sha256": "7a1d122e0bdbcb68dcd2b202a6f628f33718b2b9ae81cc2305649a7016d95810",
@@ -38430,8 +39662,8 @@
           "Golden files tests/fixtures/refactor_parity/*.json change only for keys that a task declares (SPEC 3.4.3)."
         ]
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10",
+      "verified_commit": "4f6597334e717620cb7c5964e07459f8d9210fb9",
+      "verified_date": "2026-12-11",
       "write_conflict_group": "returns-and-risk"
     },
     {
@@ -38449,7 +39681,57 @@
           "text": "After the last stage batch that holds tasks of this issue, programme_execution.py --check exits 0 and the independent readback of the lifecycle transaction shows zero actions."
         }
       ],
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        },
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "T-A16b operation (ISSUE-0216): store re-derived (546,621 rows, backup kept), the four checks of spec 16.4 step 5 pass (C:/dev/remediation/a16b-check/REPORT.md, check 3 against main d2033a05); nightly checkout moved to BASE1 0b50a00e on 2026-12-11",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md",
+            "Start step PR #1277 merged as 4f6597334e717620cb7c5964e07459f8d9210fb9 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 4f6597334e717620cb7c5964e07459f8d9210fb9: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "implemented_initially"
+        },
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "T-A16b operation (ISSUE-0216): store re-derived (546,621 rows, backup kept), the four checks of spec 16.4 step 5 pass (C:/dev/remediation/a16b-check/REPORT.md, check 3 against main d2033a05); nightly checkout moved to BASE1 0b50a00e on 2026-12-11",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md",
+            "Start step PR #1277 merged as 4f6597334e717620cb7c5964e07459f8d9210fb9 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 4f6597334e717620cb7c5964e07459f8d9210fb9: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "integrated"
+        }
+      ],
       "activation_dependencies": [],
       "blocking_dependencies": [
         "ISSUE-0215"
@@ -38490,7 +39772,7 @@
       "package_status": "",
       "phase": "phase-09-quality-release-security",
       "priority": "P1",
-      "programme_status": "planned",
+      "programme_status": "integrated",
       "provenance": {
         "amendment_references": [],
         "final_release_spec_sha256": "7a1d122e0bdbcb68dcd2b202a6f628f33718b2b9ae81cc2305649a7016d95810",
@@ -38524,8 +39806,8 @@
           "Golden files tests/fixtures/refactor_parity/*.json change only for keys that a task declares (SPEC 3.4.3)."
         ]
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10",
+      "verified_commit": "4f6597334e717620cb7c5964e07459f8d9210fb9",
+      "verified_date": "2026-12-11",
       "write_conflict_group": "security-and-release"
     },
     {
@@ -38543,7 +39825,57 @@
           "text": "After the last stage batch that holds tasks of this issue, programme_execution.py --check exits 0 and the independent readback of the lifecycle transaction shows zero actions."
         }
       ],
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        },
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "T-A16b operation (ISSUE-0216): store re-derived (546,621 rows, backup kept), the four checks of spec 16.4 step 5 pass (C:/dev/remediation/a16b-check/REPORT.md, check 3 against main d2033a05); nightly checkout moved to BASE1 0b50a00e on 2026-12-11",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md",
+            "Start step PR #1277 merged as 4f6597334e717620cb7c5964e07459f8d9210fb9 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 4f6597334e717620cb7c5964e07459f8d9210fb9: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "implemented_initially"
+        },
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "T-A16b operation (ISSUE-0216): store re-derived (546,621 rows, backup kept), the four checks of spec 16.4 step 5 pass (C:/dev/remediation/a16b-check/REPORT.md, check 3 against main d2033a05); nightly checkout moved to BASE1 0b50a00e on 2026-12-11",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md",
+            "Start step PR #1277 merged as 4f6597334e717620cb7c5964e07459f8d9210fb9 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 4f6597334e717620cb7c5964e07459f8d9210fb9: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "integrated"
+        }
+      ],
       "activation_dependencies": [],
       "blocking_dependencies": [
         "ISSUE-0215"
@@ -38584,7 +39916,7 @@
       "package_status": "",
       "phase": "phase-09-quality-release-security",
       "priority": "P1",
-      "programme_status": "planned",
+      "programme_status": "integrated",
       "provenance": {
         "amendment_references": [],
         "final_release_spec_sha256": "7a1d122e0bdbcb68dcd2b202a6f628f33718b2b9ae81cc2305649a7016d95810",
@@ -38618,8 +39950,8 @@
           "Golden files tests/fixtures/refactor_parity/*.json change only for keys that a task declares (SPEC 3.4.3)."
         ]
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10",
+      "verified_commit": "4f6597334e717620cb7c5964e07459f8d9210fb9",
+      "verified_date": "2026-12-11",
       "write_conflict_group": "security-and-release"
     },
     {
@@ -38637,7 +39969,57 @@
           "text": "After the last stage batch that holds tasks of this issue, programme_execution.py --check exits 0 and the independent readback of the lifecycle transaction shows zero actions."
         }
       ],
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        },
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "T-A16b operation (ISSUE-0216): store re-derived (546,621 rows, backup kept), the four checks of spec 16.4 step 5 pass (C:/dev/remediation/a16b-check/REPORT.md, check 3 against main d2033a05); nightly checkout moved to BASE1 0b50a00e on 2026-12-11",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md",
+            "Start step PR #1277 merged as 4f6597334e717620cb7c5964e07459f8d9210fb9 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 4f6597334e717620cb7c5964e07459f8d9210fb9: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "implemented_initially"
+        },
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "T-A16b operation (ISSUE-0216): store re-derived (546,621 rows, backup kept), the four checks of spec 16.4 step 5 pass (C:/dev/remediation/a16b-check/REPORT.md, check 3 against main d2033a05); nightly checkout moved to BASE1 0b50a00e on 2026-12-11",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md",
+            "Start step PR #1277 merged as 4f6597334e717620cb7c5964e07459f8d9210fb9 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 4f6597334e717620cb7c5964e07459f8d9210fb9: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "integrated"
+        }
+      ],
       "activation_dependencies": [],
       "blocking_dependencies": [
         "ISSUE-0215",
@@ -38708,7 +40090,7 @@
       "package_status": "",
       "phase": "phase-08-frontend-api",
       "priority": "P2",
-      "programme_status": "planned",
+      "programme_status": "integrated",
       "provenance": {
         "amendment_references": [],
         "final_release_spec_sha256": "7a1d122e0bdbcb68dcd2b202a6f628f33718b2b9ae81cc2305649a7016d95810",
@@ -38740,8 +40122,8 @@
           "Golden files tests/fixtures/refactor_parity/*.json change only for keys that a task declares (SPEC 3.4.3)."
         ]
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10",
+      "verified_commit": "4f6597334e717620cb7c5964e07459f8d9210fb9",
+      "verified_date": "2026-12-11",
       "write_conflict_group": "frontend-api"
     },
     {
@@ -38771,7 +40153,57 @@
           "text": "After the last stage batch that holds tasks of this issue, programme_execution.py --check exits 0 and the independent readback of the lifecycle transaction shows zero actions."
         }
       ],
-      "acceptance_evidence": [],
+      "acceptance_evidence": [
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md"
+          ],
+          "review_reference": "Exact head 96c61e7289b9c795018ea078d73842cd72d0ebff: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "in_progress"
+        },
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "T-A16b operation (ISSUE-0216): store re-derived (546,621 rows, backup kept), the four checks of spec 16.4 step 5 pass (C:/dev/remediation/a16b-check/REPORT.md, check 3 against main d2033a05); nightly checkout moved to BASE1 0b50a00e on 2026-12-11",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md",
+            "Start step PR #1277 merged as 4f6597334e717620cb7c5964e07459f8d9210fb9 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 4f6597334e717620cb7c5964e07459f8d9210fb9: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "implemented_initially"
+        },
+        {
+          "evidence_references": [
+            "Owner instruction 2026-12-10: continue until the full remediation plan (audit/2026-12-09/REMEDIATION_SPEC.md section 3) is done; push, PR and merge authorised",
+            "PR #1208 (T-000, merge b0799ab2); release gate run 48647182753 passed on its head 29fac5c8",
+            "PR #1210 (stage 1, merge 0b50a00e); release gate run 48651065615 passed on its head dd97ce1d",
+            "PR #1211 (stage 2, merge e98f6c4a); release gate run 48656919964 passed on its head 3f4f6ea1",
+            "PR #1213 (stage 3, merge 82959093); release gate run 48686758234 passed on its head 82c783de",
+            "PR #1214 (stage 3b, merge 96c61e72); release gate run 48719823289 passed on its head c41357b7",
+            "T-A16b operation (ISSUE-0216): store re-derived (546,621 rows, backup kept), the four checks of spec 16.4 step 5 pass (C:/dev/remediation/a16b-check/REPORT.md, check 3 against main d2033a05); nightly checkout moved to BASE1 0b50a00e on 2026-12-11",
+            "Reviews: lane self-reviews and independent batch reviews S2-batch-review-A/B, S3-batch-review-A/B (C:/dev/remediation/reviews); findings without a fix are owner notes in ROOT-DECISIONS-20261210.md",
+            "Start step PR #1277 merged as 4f6597334e717620cb7c5964e07459f8d9210fb9 (planned -> in_progress)"
+          ],
+          "review_reference": "Exact head 4f6597334e717620cb7c5964e07459f8d9210fb9: Claude Code (claude-opus-5-5) root review with independent Claude review agents (S3-batch-review-A/B)",
+          "reviewed_date": "2026-12-11",
+          "reviewer": "Claude Code root orchestrator with independent Claude review agents",
+          "status": "integrated"
+        }
+      ],
       "activation_dependencies": [],
       "blocking_dependencies": [
         "ISSUE-0215",
@@ -38832,7 +40264,7 @@
       "package_status": "",
       "phase": "phase-06-model-research",
       "priority": "P1",
-      "programme_status": "planned",
+      "programme_status": "integrated",
       "provenance": {
         "amendment_references": [],
         "final_release_spec_sha256": "7a1d122e0bdbcb68dcd2b202a6f628f33718b2b9ae81cc2305649a7016d95810",
@@ -38867,8 +40299,8 @@
           "Golden files tests/fixtures/refactor_parity/*.json change only for keys that a task declares (SPEC 3.4.3)."
         ]
       },
-      "verified_commit": "d2033a056fe974aa9b1a531c9ede8fb551484d78",
-      "verified_date": "2026-12-10",
+      "verified_commit": "4f6597334e717620cb7c5964e07459f8d9210fb9",
+      "verified_date": "2026-12-11",
       "write_conflict_group": "model-governance"
     },
     {
@@ -40969,7 +42401,7 @@
     "package_registry_sha256": "42f401c32d2fddb17af97333303f4aeea0f2d2f8384e2b8da382529c0c7d107c",
     "package_reviewed_commit": "e149db50945401fb014955f0f79794a909796a75",
     "package_sha256": "39e30adc22c34a2f80640fa895caa21473457cea5bd0de872927051f8f99839b",
-    "programme_control_state_sha256": "391a1c17b84141ac427c1fda273d4b14910fac99d27a157750bcc6d1ddaa82d5",
+    "programme_control_state_sha256": "8a24dd430c6154e5ab2396171f4e0913b5e190264f3a050bb16cb13a6cd026da",
     "repository": "Thor2709/etf_ai_cockpit",
     "source_manifest_sha256": "6409f0f8047f1b558262f5970d9bde00fa18b8444adb4c68d53365f07a6eca89"
   }

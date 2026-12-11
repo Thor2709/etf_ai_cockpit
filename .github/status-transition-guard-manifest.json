@@ -1,50 +1,189 @@
 {
   "allow_downgrades": false,
   "allow_other_status_changes": false,
-  "allowed_status_transitions": [],
-  "base_commit": "0b50a00e9793071b7cf39719e4ba2e6a13351c6d",
-  "branch": "remediation/intake",
-  "issue_ids": [],
+  "allowed_status_transitions": [
+    {
+      "from": "in_progress",
+      "issue_id": "ISSUE-0215",
+      "to": "integrated"
+    },
+    {
+      "from": "in_progress",
+      "issue_id": "ISSUE-0216",
+      "to": "integrated"
+    },
+    {
+      "from": "in_progress",
+      "issue_id": "ISSUE-0217",
+      "to": "integrated"
+    },
+    {
+      "from": "in_progress",
+      "issue_id": "ISSUE-0218",
+      "to": "integrated"
+    },
+    {
+      "from": "in_progress",
+      "issue_id": "ISSUE-0219",
+      "to": "integrated"
+    },
+    {
+      "from": "in_progress",
+      "issue_id": "ISSUE-0220",
+      "to": "integrated"
+    },
+    {
+      "from": "in_progress",
+      "issue_id": "ISSUE-0221",
+      "to": "integrated"
+    },
+    {
+      "from": "in_progress",
+      "issue_id": "ISSUE-0223",
+      "to": "integrated"
+    },
+    {
+      "from": "in_progress",
+      "issue_id": "ISSUE-0224",
+      "to": "integrated"
+    },
+    {
+      "from": "in_progress",
+      "issue_id": "ISSUE-0225",
+      "to": "integrated"
+    },
+    {
+      "from": "in_progress",
+      "issue_id": "ISSUE-0226",
+      "to": "integrated"
+    },
+    {
+      "from": "in_progress",
+      "issue_id": "ISSUE-0227",
+      "to": "integrated"
+    },
+    {
+      "from": "in_progress",
+      "issue_id": "ISSUE-0228",
+      "to": "integrated"
+    },
+    {
+      "from": "in_progress",
+      "issue_id": "ISSUE-0230",
+      "to": "integrated"
+    },
+    {
+      "from": "in_progress",
+      "issue_id": "ISSUE-0231",
+      "to": "integrated"
+    },
+    {
+      "from": "in_progress",
+      "issue_id": "ISSUE-0232",
+      "to": "integrated"
+    },
+    {
+      "from": "in_progress",
+      "issue_id": "ISSUE-0233",
+      "to": "integrated"
+    },
+    {
+      "from": "in_progress",
+      "issue_id": "ISSUE-0234",
+      "to": "integrated"
+    },
+    {
+      "from": "in_progress",
+      "issue_id": "ISSUE-0235",
+      "to": "integrated"
+    },
+    {
+      "from": "in_progress",
+      "issue_id": "ISSUE-0236",
+      "to": "integrated"
+    },
+    {
+      "from": "in_progress",
+      "issue_id": "ISSUE-0237",
+      "to": "integrated"
+    },
+    {
+      "from": "in_progress",
+      "issue_id": "ISSUE-0238",
+      "to": "integrated"
+    },
+    {
+      "from": "in_progress",
+      "issue_id": "ISSUE-0239",
+      "to": "integrated"
+    },
+    {
+      "from": "in_progress",
+      "issue_id": "ISSUE-0240",
+      "to": "integrated"
+    },
+    {
+      "from": "in_progress",
+      "issue_id": "ISSUE-0241",
+      "to": "integrated"
+    },
+    {
+      "from": "in_progress",
+      "issue_id": "ISSUE-0242",
+      "to": "integrated"
+    },
+    {
+      "from": "in_progress",
+      "issue_id": "ISSUE-0243",
+      "to": "integrated"
+    },
+    {
+      "from": "in_progress",
+      "issue_id": "ISSUE-0244",
+      "to": "integrated"
+    }
+  ],
+  "base_commit": "4f6597334e717620cb7c5964e07459f8d9210fb9",
+  "branch": "lc/remediation-complete-20261211",
+  "issue_ids": [
+    "ISSUE-0215",
+    "ISSUE-0216",
+    "ISSUE-0217",
+    "ISSUE-0218",
+    "ISSUE-0219",
+    "ISSUE-0220",
+    "ISSUE-0221",
+    "ISSUE-0223",
+    "ISSUE-0224",
+    "ISSUE-0225",
+    "ISSUE-0226",
+    "ISSUE-0227",
+    "ISSUE-0228",
+    "ISSUE-0230",
+    "ISSUE-0231",
+    "ISSUE-0232",
+    "ISSUE-0233",
+    "ISSUE-0234",
+    "ISSUE-0235",
+    "ISSUE-0236",
+    "ISSUE-0237",
+    "ISSUE-0238",
+    "ISSUE-0239",
+    "ISSUE-0240",
+    "ISSUE-0241",
+    "ISSUE-0242",
+    "ISSUE-0243",
+    "ISSUE-0244"
+  ],
   "registry_migration": {
-    "added_issue_ids": [
-      "ISSUE-0215",
-      "ISSUE-0216",
-      "ISSUE-0217",
-      "ISSUE-0218",
-      "ISSUE-0219",
-      "ISSUE-0220",
-      "ISSUE-0221",
-      "ISSUE-0222",
-      "ISSUE-0223",
-      "ISSUE-0224",
-      "ISSUE-0225",
-      "ISSUE-0226",
-      "ISSUE-0227",
-      "ISSUE-0228",
-      "ISSUE-0229",
-      "ISSUE-0230",
-      "ISSUE-0231",
-      "ISSUE-0232",
-      "ISSUE-0233",
-      "ISSUE-0234",
-      "ISSUE-0235",
-      "ISSUE-0236",
-      "ISSUE-0237",
-      "ISSUE-0238",
-      "ISSUE-0239",
-      "ISSUE-0240",
-      "ISSUE-0241",
-      "ISSUE-0242",
-      "ISSUE-0243",
-      "ISSUE-0244"
-    ],
-    "base_registry_sha256": "51e57208227307a3f4df178ab5aa308257f9344e83862ab33871db03163912ef",
+    "added_issue_ids": [],
+    "base_registry_sha256": "518fbe8656aaaa13d5c9ccaccce71cb30399b22ffb8d7607b346c550eeb9d76d",
     "generator": "scripts/generate_issue_registry.py",
-    "mode": "canonical_schema_and_intake",
-    "proposed_registry_sha256": "8a2edafe16e0882f53ebf170e276e14b8d1df46fa286c59dc5a189d18aae475a",
-    "reason": "Register 30 planned remediation lane issues ISSUE-0215 to ISSUE-0244 (REMEDIATION_SPEC.md section 3.2: one issue per lane); definition-only intake.",
+    "mode": "generation_base_and_status_transitions",
+    "proposed_registry_sha256": "50d37fbffa4057eb3f468097989a1830a7013cd57f58ea795fe4c4a9bc13f9cf",
+    "reason": "Transition 28 remediation issues (complete); preserve dependencies, GitHub issue open state, external authority and execution_allowed=false.",
     "removed_issue_ids": [],
     "source_manifest_sha256": "6409f0f8047f1b558262f5970d9bde00fa18b8444adb4c68d53365f07a6eca89"
   },
-  "schema_version": "1.1"
+  "schema_version": "1.2"
 }
