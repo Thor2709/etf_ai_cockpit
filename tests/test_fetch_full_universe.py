@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import asdict, replace
 from datetime import date
 import json
@@ -82,10 +83,10 @@ class FakeYahoo:
 
     ``live``: Yahoo symbol -> (currency, time zone, quote type); any other symbol is unknown to Yahoo (half without a
     quote record, half with a shell record without a price) and its chart calls answer 404. ``refuse(kind, count)``
-    True answers HTTP 429."""
+    True answers HTTP 429. A quote call that asks for a symbol in ``fail_quotes`` answers HTTP 401 (no crumb)."""
 
     def __init__(self, live, refuse=lambda kind, count: False):
-        self.live, self.refuse, self.sent = live, refuse, []
+        self.live, self.refuse, self.sent, self.fail_quotes = live, refuse, [], set()
 
     @staticmethod
     def kind(url, params):
@@ -106,6 +107,8 @@ class FakeYahoo:
             return _Response(429, text="Too Many Requests", url=url)
         if kind == "quote":
             asked = str(params["symbols"]).split(",")
+            if self.fail_quotes & set(asked):
+                return _Response(401, {"finance": {"result": None, "error": {"code": "Unauthorized"}}}, url=url)
             records = [{"symbol": s, "regularMarketPrice": 10.0, "currency": self.live[s][0], "exchangeTimezoneName": self.live[s][1],
                         "quoteType": self.live[s][2]} if s in self.live else {"symbol": s, "quoteType": "NONE"}
                        for i, s in enumerate(asked) if s in self.live or i % 2]
@@ -591,6 +594,7 @@ def test_missing_high_cannot_hide_invalid_volume_or_actions(tmp_path, monkeypatc
     _, raw, _, item, options = _quarantine_fixture(tmp_path, monkeypatch)
     settings = DataProvidersConfig(providers={"prices": ProviderSection(active_provider="yfinance")})
     monkeypatch.setattr(fetch, "load_config", lambda _: SimpleNamespace(data_providers=settings))
+    monkeypatch.setattr(fetch.ProviderChain, "quote_sweep", lambda self, items: ({}, set()))  # the offline fake has no quote
     raw.iloc[10, raw.columns.get_loc("High")] = float("nan")
     raw.iloc[10, raw.columns.get_loc(column)] = -1.0
     report = fetch.fetch_full_universe(options)
@@ -930,3 +934,39 @@ def test_rate_limit_stop_leaves_items_resumable_and_resume_fetches_only_them(tmp
     assert sorted(symbol for kind, symbol in fake.sent if kind == "history") == ["EEE.DE", "GGG.DE", "HHH.L"]
     assert {row["identifier"]: row["status"] for row in resumed["rows"]} == {
         "GBP/EUR": "resumed_staging", "EEE": "staged", "GGG": "staged", "HHH": "staged"}
+
+
+def test_a_quote_sweep_that_answers_for_no_batch_stops_before_any_fetch_and_resume_fetches_all(tmp_path, monkeypatch):
+    fake = FakeYahoo(_LIVE)
+    fake.fail_quotes = set(_LIVE)
+    options = _yahoo_root(tmp_path, monkeypatch, fake)
+
+    report = fetch.fetch_full_universe(options)
+
+    assert report["quote_sweep"] == "failed"
+    assert "401" in report["message"] and "nothing was fetched" in report["message"]
+    assert "--resume" in report["message"]
+    assert not any(kind == "history" or kind.startswith("chart") for kind, _ in fake.sent)
+    assert {row["status"] for row in report["rows"]} == {"missing"} and report["missing"] == 4
+    assert not list(options.staging.glob("*.parquet"))
+    assert json.loads((options.staging / "report.json").read_text())["quote_sweep"] == "failed"
+
+    fake.fail_quotes, fake.sent = set(), []
+    resumed = fetch.fetch_full_universe(replace(options, resume=True))
+
+    assert {row["status"] for row in resumed["rows"]} == {"staged"} and resumed["missing"] == 0
+    assert sorted(symbol for kind, symbol in _price_calls(fake) if kind == "history") == ["EEE.DE", "GGG.DE", "HHH.L"]
+
+
+def test_a_failed_batch_among_answered_ones_keeps_history_calls_with_per_symbol_lookups(tmp_path, monkeypatch):
+    fake = FakeYahoo(_LIVE)
+    fake.fail_quotes = {"HHH.L"}  # the second batch: D0.DE .. D497.DE, EEE.DE, GGG.DE are the first 500
+    options = _yahoo_root(tmp_path, monkeypatch, fake, dead=498)
+
+    report = fetch.fetch_full_universe(options)
+
+    calls = Counter(_price_calls(fake))
+    assert "quote_sweep" not in report
+    assert calls[("history", "HHH.L")] == 1 and calls[("chart range=1d", "HHH.L")] == 1  # time zone looked up as before
+    assert not any(kind == "chart range=1d" for kind, symbol in calls if symbol in {"EEE.DE", "GGG.DE"})
+    assert {row["identifier"] for row in report["rows"] if row["status"] == "staged"} == {"GBP/EUR", "EEE", "GGG", "HHH"}

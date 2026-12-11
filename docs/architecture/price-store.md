@@ -566,7 +566,11 @@ This describes the code of the branch.
   process when Yahoo is the only price provider. An unknown symbol gets the
   status `unknown_to_yahoo` and no history call; `--only-missing` does not select
   it. Each live symbol gets one history call, with time zone and currency from
-  its quote. The pacing is `SharedHostLimiter`, because its file lock holds over
+  its quote. When no quote batch answers (no crumb, HTTP 401/403, network), the
+  run stops before any worker starts: nothing is fetched, all instruments stay
+  `missing` and resumable, and the report has `quote_sweep: failed` with the
+  reason. The symbols of one failed batch among answered ones still get their
+  history call, with per-symbol lookups. The pacing is `SharedHostLimiter`, because its file lock holds over
   all worker processes: all Yahoo hosts share one bucket at `--yahoo-rate`
   (default 8 calls per second) with the block rules of the pacer above, but
   without the 600 s reset. After 4 blocks the remaining instruments are

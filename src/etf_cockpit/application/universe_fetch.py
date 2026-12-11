@@ -256,7 +256,7 @@ class ProviderChain:
     def quote_sweep(self, items: list[FetchItem]) -> tuple[dict[str, dict], set[str]]:
         """Yahoo quotes of the price items, 500 symbols per call, when Yahoo is the only price provider: (symbol,
         currency and time zone per identifier, identifiers unknown to Yahoo). As the daily refresh: a symbol without a
-        quote record or price is unknown; a failed batch decides nothing."""
+        quote record or price is unknown; a failed batch decides nothing. ``QuoteSweepFailed`` when no batch answered."""
         from etf_cockpit.data.yfinance_provider import _QUOTE_BATCH, _fetch_quotes
 
         candidates = self._candidates("prices")
@@ -266,12 +266,14 @@ class ProviderChain:
                    for item in items if item.kind == "prices" and item.symbol}
         if self.yahoo_session is None:
             self.yahoo_session = _yahoo_session(self.limiter)
-        ordered, quotes, unknown = list(dict.fromkeys(symbols.values())), {}, set()
+        ordered, quotes, unknown, errors = list(dict.fromkeys(symbols.values())), {}, set(), []
         for offset in range(0, len(ordered), _QUOTE_BATCH):  # per batch: only three fields of each record are kept
-            batch, missing = _fetch_quotes(self.yahoo_session, ordered[offset:offset + _QUOTE_BATCH])
+            batch, missing = _fetch_quotes(self.yahoo_session, ordered[offset:offset + _QUOTE_BATCH], errors)
             quotes.update((symbol, {key: quote.get(key) for key in ("symbol", "currency", "exchangeTimezoneName")})
                           for symbol, quote in batch.items())
             unknown |= missing
+        if ordered and not quotes and not unknown:
+            raise QuoteSweepFailed("; ".join(dict.fromkeys(errors)) or "no batch answered")
         return ({key: quotes[symbol] for key, symbol in symbols.items() if symbol in quotes},
                 {key for key, symbol in symbols.items() if symbol in unknown})
 
@@ -330,6 +332,10 @@ class ProviderChain:
         if any(reason.endswith(": corporate_action_columns_missing") for reason in reasons):
             raise ProviderFetchError("corporate_action_columns_missing", attempts)
         raise ProviderFetchError("; ".join(reasons) or "no enabled provider", attempts)
+
+
+class QuoteSweepFailed(RuntimeError):
+    """The Yahoo quote sweep answered for no batch (no crumb, HTTP 401/403, network)."""
 
 
 class ProviderFetchError(ValueError):
@@ -768,6 +774,16 @@ def fetch_full_universe(options: FetchOptions, *, provider_factory=ProviderChain
             try:
                 if callable(getattr(sweeper, "quote_sweep", None)):
                     quotes, unknown = sweeper.quote_sweep(pending)
+            except QuoteSweepFailed as exc:
+                # Without any quote the run would fall back to per-symbol lookups for the whole universe: stop instead.
+                reason = f"Yahoo quote sweep answered for no batch ({redact_text(str(exc))})"
+                report["rows"].extend({"kind": item.kind, "identifier": item.identifier, "status": "missing",
+                                       "reason": reason + "; not fetched, resumable", "dropped_rows": []} for item in pending)
+                report["rows"].sort(key=lambda row: (row["kind"], row["identifier"]))
+                report.update(quote_sweep="failed", missing=sum(row["status"] == "missing" for row in report["rows"]),
+                              message=reason + "; nothing was fetched; fix the Yahoo cookie/crumb and run again with --resume")
+                atomic_write_bytes(options.staging / "report.json", json.dumps(report, indent=2).encode(), validator=_json_validator)
+                return report
             finally:
                 if callable(getattr(sweeper, "close", None)):
                     sweeper.close()
