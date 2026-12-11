@@ -57,6 +57,21 @@ def _retriever(
     )
 
 
+@pytest.mark.parametrize("transient", [False, True])
+def test_empty_answer_retry_pass_runs_only_when_the_provider_saw_a_transient_fault(transient: bool) -> None:
+    clock, calls = FakeClock(), []
+    retriever = BatchRetriever(provider="test-provider", cache_dir=None, checkpoint_path=None, max_retries=0,
+                               clock=clock, sleep=clock.sleep, unavailable_retry_passes=2, retry_cooldown_seconds=60.0,
+                               retry_unavailable=lambda: transient)
+
+    result = retriever.retrieve(["EMPTY"], start="2026-11-24", end="2026-12-11",
+                                downloader=lambda symbol: calls.append(symbol))  # None: an empty answer
+
+    assert result.symbols["EMPTY"].status == "unavailable"
+    assert calls == (["EMPTY", "EMPTY"] if transient else ["EMPTY"])  # a pass that recovers nothing ends the retry
+    assert clock.sleeps == ([60.0] if transient else [])
+
+
 def test_batches_and_rate_limiter_respect_configured_limits_with_fake_clock(tmp_path: Path) -> None:
     clock = FakeClock()
     limiter = ProviderRateLimiter(

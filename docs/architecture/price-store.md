@@ -662,6 +662,13 @@ This describes the code of the branch.
   failure, not read as "no rows". The rate and the block count return to the
   start values 600 s after the last block. The pacer replaces the old limit of
   600 calls per 60 s.
+- **Retry of empty answers.** `yf.download` hides a refused or failed request
+  behind an empty frame. `fetch_prices` sends the symbols with an empty answer
+  again after a 60 s cool-down (at most 2 passes; a pass that recovers nothing
+  ends it). On the paced session this happens only when the pacer counted a
+  fault (HTTP 429, HTTP 5xx or a transport error) during the fetch. An empty
+  HTTP 200 answer in a run without a fault is final (`no rows returned`).
+  Without a paced session every empty answer is retried.
 - **Full-universe acquisition.** `scripts/fetch_full_universe.py`
   (`application/universe_fetch.py`) uses the same quote sweep once in the parent
   process when Yahoo is the only price provider. An unknown symbol gets the

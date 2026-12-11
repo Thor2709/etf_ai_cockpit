@@ -133,57 +133,48 @@ def _normalised_price_dates(frame: pd.DataFrame) -> pd.Series:
     return pd.Series(days[codes], index=frame.index, name=parsed.name, dtype=object)
 
 
-def _adjusted_price_basis_matches(stored: pd.DataFrame, fetched: pd.DataFrame) -> bool:
-    if not {"date", "adjusted_close"}.issubset(stored.columns) or not {"date", "adjusted_close"}.issubset(fetched.columns):
-        return False
-    old = stored[["date", "adjusted_close"]].copy()
-    new = fetched[["date", "adjusted_close"]].copy()
-    old["date"] = _normalised_price_dates(old)
-    new["date"] = _normalised_price_dates(new)
-    shared = new.merge(old, on="date", how="inner", suffixes=("_fetched", "_stored"))
-    if shared.empty:
-        return False
-    fetched_adjusted = pd.to_numeric(shared["adjusted_close_fetched"], errors="coerce")
-    stored_adjusted = pd.to_numeric(shared["adjusted_close_stored"], errors="coerce")
-    relative_difference = (fetched_adjusted / stored_adjusted - 1).abs()
-    return bool((relative_difference <= ADJ_CLOSE_RTOL).fillna(False).all())
+def _incremental_full_reasons(stored: pd.DataFrame, window: pd.DataFrame, mixed_ids: set[str]) -> dict[str, str | None]:
+    """Per window instrument (sorted): why it needs a full refetch, or None (its window rows upsert). Both frames have
+    normalised dates; ``stored`` holds the stored rows of the window sessions. In this order: more than one currency
+    label in its stored history (``mixed_ids``, from the index) or in these stored rows, or another label on a shared
+    session -> "currency mismatch"; no shared session -> "no overlap"; an adjusted close on a shared session that is
+    missing or differs by more than ADJ_CLOSE_RTOL -> "adjusted mismatch". One join for all instruments."""
 
+    def labels(series: pd.Series) -> pd.Series:
+        return series.astype(str).str.strip()
 
-def _currency_basis_mismatch(stored: pd.DataFrame, fetched: pd.DataFrame) -> bool:
-    if "currency" not in stored.columns or "currency" not in fetched.columns:
-        return False
-    stored_currencies = stored["currency"].dropna().astype(str).str.strip()
-    if stored_currencies.nunique() > 1:
-        return True
-    if "date" not in stored.columns or "date" not in fetched.columns:
-        return False
-    old = stored[["date", "currency"]].copy()
-    new = fetched[["date", "currency"]].copy()
-    old["date"] = _normalised_price_dates(old)
-    new["date"] = _normalised_price_dates(new)
-    old = old.dropna(subset=["date"])
-    new = new.dropna(subset=["date"])
-    shared = new.merge(old, on="date", how="inner", suffixes=("_fetched", "_stored"))
-    shared = shared.dropna(subset=["currency_fetched", "currency_stored"])
-    fetched_labels = shared["currency_fetched"].astype(str).str.strip()
-    stored_labels = shared["currency_stored"].astype(str).str.strip()
-    return bool(fetched_labels.ne(stored_labels).any())
-
-
-def _incremental_full_reason(stored: pd.DataFrame, fetched: pd.DataFrame) -> str | None:
-    if _currency_basis_mismatch(stored, fetched):
-        return "currency mismatch"
-    if "date" not in stored.columns or "date" not in fetched.columns:
-        return "no overlap"
-    stored_dates = set(_normalised_price_dates(stored).dropna())
-    fetched_dates = set(_normalised_price_dates(fetched).dropna())
-    if not stored_dates.intersection(fetched_dates):
-        return "no overlap"
-    if "adjusted_close" not in stored.columns or "adjusted_close" not in fetched.columns:
-        return "adjusted mismatch"
-    if not _adjusted_price_basis_matches(stored, fetched):
-        return "adjusted mismatch"
-    return None
+    with_currency = "currency" in stored.columns and "currency" in window.columns
+    columns = ["etf_id", "date"] + [c for c in ("currency", "adjusted_close") if c in stored.columns and c in window.columns]
+    currency, overlap, adjusted_bad = set(), set(), set()
+    if with_currency:
+        stored_labels = labels(stored["currency"].dropna())
+        counts = stored_labels.groupby(stored.loc[stored_labels.index, "etf_id"].astype(str)).nunique()
+        currency.update(counts.index[counts > 1])
+    if "date" in stored.columns and "date" in window.columns:
+        shared = window[columns].assign(etf_id=window["etf_id"].astype(str)).merge(
+            stored[columns].assign(etf_id=stored["etf_id"].astype(str)), on=["etf_id", "date"], how="inner",
+            suffixes=("_fetched", "_stored"))
+        dated = shared["date"].notna()
+        overlap.update(shared.loc[dated, "etf_id"])
+        if with_currency:
+            both = dated & shared["currency_fetched"].notna() & shared["currency_stored"].notna()
+            differs = both & labels(shared["currency_fetched"]).ne(labels(shared["currency_stored"]))
+            currency.update(shared.loc[differs, "etf_id"])
+        if "adjusted_close" in columns:
+            ratio = (pd.to_numeric(shared["adjusted_close_fetched"], errors="coerce")
+                     / pd.to_numeric(shared["adjusted_close_stored"], errors="coerce"))
+            adjusted_bad.update(shared.loc[~((ratio - 1).abs() <= ADJ_CLOSE_RTOL), "etf_id"])
+    reasons: dict[str, str | None] = {}
+    for instrument_id in sorted(set(window["etf_id"].astype(str))):
+        if instrument_id in currency or (instrument_id in mixed_ids and "currency" in window.columns):
+            reasons[instrument_id] = "currency mismatch"
+        elif instrument_id not in overlap:
+            reasons[instrument_id] = "no overlap"
+        elif "adjusted_close" not in columns or instrument_id in adjusted_bad:
+            reasons[instrument_id] = "adjusted mismatch"
+        else:
+            reasons[instrument_id] = None
+    return reasons
 
 
 def _history_start(end_date: date, years: int | None, index: pd.DataFrame) -> date:
@@ -585,16 +576,6 @@ def _refresh_yfinance_fx(
     return messages
 
 
-def _rows_by_instrument(frame: pd.DataFrame) -> Callable[[str], pd.DataFrame]:
-    """Index ``frame`` by ``etf_id`` once; the lookup returns the rows a per-instrument ``etf_id`` mask selects, in order."""
-
-    if "etf_id" not in frame.columns:
-        return lambda _instrument_id: frame.iloc[0:0]
-    positions = frame.groupby(frame["etf_id"].astype(str).to_numpy(), sort=False).indices
-    empty = frame.iloc[0:0]
-    return lambda instrument_id: frame.iloc[positions[instrument_id]] if instrument_id in positions else empty
-
-
 def _merge_incremental_price_result(
     provider: YFinanceProvider,
     window_result: ProviderResult,
@@ -640,18 +621,11 @@ def _merge_incremental_price_result(
     # currency label (the index) also forces the full refetch.
     compared, sessions = sorted(window_ids & stored_ids), window_data["date"].dropna()
     stored = _stored_rows(store, compared, min(sessions)) if compared and not sessions.empty else pd.DataFrame()
-    stored_rows, window_rows = _rows_by_instrument(stored), _rows_by_instrument(window_data)
-    mixed_ids = _mixed_currency_ids(index)
 
     incremental_ids: list[str] = []
     full_ids: list[str] = []
     full_reason_counts = {"no overlap": 0, "adjusted mismatch": 0, "currency mismatch": 0}
-    for instrument_id in sorted(window_ids):
-        new_rows = window_rows(instrument_id)
-        if instrument_id in mixed_ids and "currency" in new_rows.columns:
-            full_reason = "currency mismatch"
-        else:
-            full_reason = _incremental_full_reason(stored_rows(instrument_id), new_rows)
+    for instrument_id, full_reason in _incremental_full_reasons(stored, window_data, _mixed_currency_ids(index)).items():
         if full_reason is None:
             incremental_ids.append(instrument_id)
         else:

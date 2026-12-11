@@ -1491,3 +1491,85 @@ def test_provider_sends_no_history_call_for_a_thin_instrument_not_due_and_report
     assert downloads == ["A.DE"]
     assert sorted(quoted) == ["A.DE", "T.DE"]  # the quote sweep still covers it
     assert result.ok and set(result.data["etf_id"]) == {"A"}
+
+
+def _per_instrument_full_reason(stored: pd.DataFrame, fetched: pd.DataFrame) -> str | None:
+    """The per-instrument checks of the incremental merge up to 2026-12-11 (the oracle of the vectorised checks)."""
+
+    dates = data_service._normalised_price_dates
+    if "currency" in stored.columns and "currency" in fetched.columns:
+        if stored["currency"].dropna().astype(str).str.strip().nunique() > 1:
+            return "currency mismatch"
+        if "date" in stored.columns and "date" in fetched.columns:
+            old, new = stored[["date", "currency"]].copy(), fetched[["date", "currency"]].copy()
+            old["date"], new["date"] = dates(old), dates(new)
+            shared = new.dropna(subset=["date"]).merge(old.dropna(subset=["date"]), on="date", how="inner",
+                                                       suffixes=("_fetched", "_stored"))
+            shared = shared.dropna(subset=["currency_fetched", "currency_stored"])
+            if shared["currency_fetched"].astype(str).str.strip().ne(shared["currency_stored"].astype(str).str.strip()).any():
+                return "currency mismatch"
+    if "date" not in stored.columns or "date" not in fetched.columns:
+        return "no overlap"
+    if not set(dates(stored).dropna()) & set(dates(fetched).dropna()):
+        return "no overlap"
+    if "adjusted_close" not in stored.columns or "adjusted_close" not in fetched.columns:
+        return "adjusted mismatch"
+    old, new = stored[["date", "adjusted_close"]].copy(), fetched[["date", "adjusted_close"]].copy()
+    old["date"], new["date"] = dates(old), dates(new)
+    shared = new.merge(old, on="date", how="inner", suffixes=("_fetched", "_stored"))
+    if shared.empty:
+        return "adjusted mismatch"
+    ratio = pd.to_numeric(shared["adjusted_close_fetched"], errors="coerce") / pd.to_numeric(shared["adjusted_close_stored"], errors="coerce")
+    return None if bool(((ratio - 1).abs() <= data_service.ADJ_CLOSE_RTOL).fillna(False).all()) else "adjusted mismatch"
+
+
+def test_vectorised_full_reasons_equal_the_per_instrument_checks():
+    d = [date(2026, 11, 24) + timedelta(days=offset) for offset in range(4)]
+
+    def rows(etf_id, dates, adjusted, currency):
+        return pd.DataFrame({"etf_id": etf_id, "date": dates, "adjusted_close": adjusted, "currency": currency})
+
+    window = pd.concat([rows(i, d, [10.0, 11.0, 12.0, 13.0], "EUR") for i in
+                        ("SAME", "ADJ", "ADJ_NAN", "ADJ_ZERO", "TOL", "SPACE", "NO_LABEL", "TWO_LABELS", "NEW", "GAP",
+                         "DUP", "IDX", "NAN_WINDOW")]
+                       + [rows("GBP", d, 10.0, "GBP"), rows("GBX", d, 10.0, "GBp")], ignore_index=True)
+    window.loc[window["etf_id"].eq("NAN_WINDOW") & window["date"].eq(d[1]), "adjusted_close"] = np.nan
+    stored = pd.concat([
+        rows("SAME", d[:3], [10.0, 11.0, 12.0], "EUR"),
+        rows("ADJ", d[:3], [10.0, 11.0, 12.12], "EUR"),
+        rows("ADJ_NAN", d[:3], [10.0, np.nan, 12.0], "EUR"),
+        rows("ADJ_ZERO", d[:3], [10.0, 0.0, 12.0], "EUR"),
+        rows("TOL", d[:3], [10.0 * (1 + 1e-7), 11.0, 12.0], "EUR"),
+        rows("SPACE", d[:3], [10.0, 11.0, 12.0], " EUR "),
+        rows("NO_LABEL", d[:3], [10.0, 11.0, 12.0], None),
+        rows("TWO_LABELS", [date(2026, 11, 20), date(2026, 11, 21)], [9.0, 9.5], ["USD", "EUR"]),
+        rows("GAP", [date(2026, 11, 3)], [9.0], "EUR"),
+        rows("DUP", [d[0], d[0]], [10.0, 10.5], "EUR"),
+        rows("IDX", d[:3], [10.0, 11.0, 12.0], "EUR"),
+        rows("NAN_WINDOW", d[:3], [10.0, 11.0, 12.0], "EUR"),
+        rows("GBP", d[:3], 10.0, "GBp"),
+        rows("GBX", d[:3], 10.0, "GBX"),
+    ], ignore_index=True)
+    mixed = {"IDX"}
+
+    def oracle(stored_frame, window_frame):
+        reasons = {}
+        for instrument_id in sorted(set(window_frame["etf_id"].astype(str))):
+            new = window_frame.loc[window_frame["etf_id"].astype(str) == instrument_id]
+            old = stored_frame.loc[stored_frame["etf_id"].astype(str) == instrument_id] if "etf_id" in stored_frame else stored_frame
+            reasons[instrument_id] = ("currency mismatch" if instrument_id in mixed and "currency" in new.columns
+                                      else _per_instrument_full_reason(old, new))
+        return reasons
+
+    variants = [stored, stored.drop(columns="currency"), stored.drop(columns="adjusted_close"), pd.DataFrame()]
+    for stored_frame in variants:
+        for frame in (window, stored_frame):
+            if "date" in frame.columns:
+                frame["date"] = data_service._normalised_price_dates(frame)
+        assert data_service._incremental_full_reasons(stored_frame, window, mixed) == oracle(stored_frame, window)
+    assert oracle(stored, window) == {
+        "SAME": None, "ADJ": "adjusted mismatch", "ADJ_NAN": "adjusted mismatch", "ADJ_ZERO": "adjusted mismatch",
+        "TOL": None, "SPACE": None, "NO_LABEL": None, "TWO_LABELS": "currency mismatch", "NEW": "no overlap",
+        "GAP": "no overlap", "DUP": "adjusted mismatch", "IDX": "currency mismatch", "NAN_WINDOW": "adjusted mismatch",
+        "GBP": "currency mismatch", "GBX": "currency mismatch",
+    }

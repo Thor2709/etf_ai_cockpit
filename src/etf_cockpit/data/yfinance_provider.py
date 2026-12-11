@@ -168,6 +168,8 @@ class YFinanceProvider(DataProvider, PriceProvider):
             )
 
         retrieval_root = self.retrieval_root
+        pacer = getattr(self.session, "yahoo_pacer", None)
+        faults = pacer.faults if pacer is not None else 0
         retriever = BatchRetriever[pd.DataFrame](
             provider=self.name,
             cache_dir=(retrieval_root / "cache") if retrieval_root is not None else None,
@@ -180,9 +182,11 @@ class YFinanceProvider(DataProvider, PriceProvider):
             encode=encode_frame,
             decode=decode_frame,
             is_available=lambda frame: frame is not None and not frame.empty,
-            # yf.download turns throttling and transport errors into an empty frame.
+            # yf.download turns throttling and transport errors into an empty frame. On a paced session an empty
+            # answer is retried only after a 429 block or a transport error in this run; without one it is final.
             unavailable_retry_passes=2,
             retry_cooldown_seconds=self.retry_cooldown_seconds,
+            retry_unavailable=(lambda: pacer.faults > faults) if pacer is not None else None,
         )
         wanted = dict.fromkeys(symbol for etf_id, symbol in symbol_map.items() if etf_id not in self.skip_history)
         retrieval = retriever.retrieve(
@@ -652,6 +656,7 @@ class YahooPacer:
         self.start_rate, self.pause_seconds, self.max_blocks = rate, pause_seconds, max_blocks
         self.reset_seconds, self.clock, self.sleep = reset_seconds, clock, sleep
         self.rate, self.blocks = rate, 0
+        self.faults = 0  # HTTP 429, 5xx and transport errors since start; never reset
         self._lock = threading.Lock()
         self._next = self._block_start = self._pause_until = float("-inf")
 
@@ -683,12 +688,18 @@ class YahooPacer:
     def blocked(self, sent_at: float) -> None:
         """Record an HTTP 429 for a call sent at ``sent_at``."""
         with self._lock:
+            self.faults += 1
             if sent_at <= self._block_start:
                 return  # sent before this block was seen: the same block
             self._block_start = self.clock()
             self._pause_until = self._block_start + self.pause_seconds
             self.blocks += 1
             self.rate = max(1.0, self.rate - 1.0)
+
+    def fault(self) -> None:
+        """Record a transport error or an HTTP 5xx answer."""
+        with self._lock:
+            self.faults += 1
 
 
 _PACER = YahooPacer()
@@ -701,12 +712,19 @@ def _paced(session: Any, pacer: YahooPacer) -> Any:
     def request(*args: Any, **kwargs: Any) -> Any:
         while True:
             sent_at = pacer.acquire()
-            response = send(*args, **kwargs)
+            try:
+                response = send(*args, **kwargs)
+            except Exception:
+                pacer.fault()
+                raise
             if not _refused(response, kwargs.get("url", args[1] if len(args) > 1 else "")):
+                if (getattr(response, "status_code", None) or 0) >= 500:
+                    pacer.fault()
                 return response
             pacer.blocked(sent_at)
 
     session.request = request  # Session.get/post call self.request
+    session.yahoo_pacer = pacer  # fetch_prices reads its fault count
     return session
 
 

@@ -465,6 +465,54 @@ def test_exhausted_pacer_is_reported_as_rate_limit_by_fetch_fx_and_validate_symb
         provider.validate_symbol("A.DE")
 
 
+class _FaultyHttp:
+    """HTTP 200, except the first answer for each URL in ``first``: a status code, or "error" (raised, as a timeout)."""
+
+    def __init__(self, first: dict[str, object]) -> None:
+        self.first = dict(first)
+
+    def request(self, method: str, url: str, **kwargs):
+        outcome = self.first.pop(url, 200)
+        if outcome == "error":
+            raise ConnectionError("Operation timed out")
+        return SimpleNamespace(status_code=outcome)
+
+    def get(self, url: str, **kwargs):
+        return self.request("GET", url, **kwargs)
+
+
+@pytest.mark.parametrize("fault", [None, "error", 429])
+def test_empty_answer_is_retried_only_after_a_block_or_a_transport_error(monkeypatch, fault) -> None:
+    from etf_cockpit.data import yfinance_provider as yp
+
+    clock = _FakeClock()
+    pacer = yp.YahooPacer(8.0, clock=clock, sleep=clock.sleep)
+    calls: list[str] = []
+
+    def download(symbol: str, session, **kwargs):
+        calls.append(symbol)
+        try:  # yfinance hides every request error behind an empty frame
+            session.get(symbol)
+        except Exception:
+            return pd.DataFrame()
+        return pd.DataFrame() if symbol == "DEAD.DE" or calls.count(symbol) == 1 else _bar()
+
+    monkeypatch.setitem(sys.modules, "yfinance", SimpleNamespace(download=download))
+    http = _FaultyHttp({"DEAD.DE": fault} if fault else {})
+    provider = YFinanceProvider(ProviderSection(symbols_map={"FLAKY": "FLAKY.DE", "DEAD": "DEAD.DE"}),
+                                session=yp._paced(http, pacer), retry_cooldown_seconds=0)
+
+    result = provider.fetch_prices([], date(2026, 6, 1), date(2026, 6, 30))
+
+    assert "DEAD/DEAD.DE: no rows returned" in result.message
+    if fault is None:  # an empty HTTP-200 answer in a run without a block or a transport error is final
+        assert sorted(calls) == ["DEAD.DE", "FLAKY.DE"]
+        assert "FLAKY/FLAKY.DE: no rows returned" in result.message
+    else:
+        assert calls.count("FLAKY.DE") == 2 and calls.count("DEAD.DE") == 3
+        assert result.data["etf_id"].unique().tolist() == ["FLAKY"]
+
+
 def test_quote_record_without_a_price_counts_as_unknown(monkeypatch) -> None:
     calls: list[str] = []
     quotes = [{"symbol": "LIVE.DE", "regularMarketPrice": 10.2}, {"symbol": "SHELL.DE", "quoteType": "NONE"}]
