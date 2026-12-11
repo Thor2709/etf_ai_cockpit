@@ -13,7 +13,9 @@ Source order comes from ``configs/stock_fundamentals_v1.yaml``: filings first, t
 
 from __future__ import annotations
 
+import bisect
 import functools
+import hashlib
 import json
 import math
 import os
@@ -26,6 +28,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 import pyarrow.parquet as pq
 import yaml
@@ -34,10 +37,13 @@ from etf_cockpit.analysis.stock_metrics import (
     PERIOD_FIELDS, USABLE_STATUSES, VALUE_STATUSES, Period, as_utc, statement_usable_at,
 )
 from etf_cockpit.core.atomic_io import atomic_write_bytes, parquet_payload, validate_parquet_file
+from etf_cockpit.core.code_digest import code_digest
 from etf_cockpit.core.paths import ROOT
 from etf_cockpit.data import stock_sources as src
 from etf_cockpit.data.duckdb_store import load_prices, price_store_exists
-from etf_cockpit.data.fundamentals import CONSTITUENT_METRIC_KEYS, CONSTITUENT_METRICS_PATH, write_constituent_metrics
+from etf_cockpit.data.fundamentals import (
+    CONSTITUENT_METRIC_KEYS, CONSTITUENT_METRICS_PATH, load_constituent_metric_digests, write_constituent_metrics,
+)
 from etf_cockpit.data.esef_provider import fetch_stock_fundamentals as fetch_esef_fundamentals
 from etf_cockpit.data.fx_data import load_fx_rates
 from etf_cockpit.data.sec_edgar_provider import fetch_stock_fundamentals as fetch_sec_fundamentals
@@ -911,6 +917,37 @@ def refresh_stock_fundamentals(
     return report
 
 
+_METRIC_PRICE_BATCH = 250  # instruments per price read: all stock histories at once (21 M rows) need more than 4 GB
+
+
+def _row_hashes(frame: pd.DataFrame) -> pd.Series:
+    """One 64-bit hash per row of all its values. A whole-number or boolean column is hashed as float or object, so a
+    value's hash does not depend on the dtype that the other rows of one read give its column."""
+
+    total = np.zeros(len(frame), dtype=np.uint64)
+    for name in sorted(frame.columns, key=str):
+        values = frame[name]
+        if values.dtype == bool:
+            values = values.astype(object)
+        elif values.dtype.kind in "iu":
+            values = values.astype("float64")
+        total = total * np.uint64(1_000_003) ^ pd.util.hash_pandas_object(values, index=False).to_numpy()
+    return pd.Series(total, index=frame.index)
+
+
+def _fx_rows_by_pair(fx: pd.DataFrame) -> dict[str, tuple[list[datetime], np.ndarray]]:
+    """Per pair: the row stamps (``as_utc``, as ``fx_rate`` reads them; a row without one is never read) in order and
+    the row hashes in that order. ``fx_rate`` does not depend on row order, so equal-stamp rows sort by hash."""
+
+    rows: dict[str, list[tuple[datetime, int]]] = {}
+    for pair, known, value in zip(fx["pair"].astype(str), fx["known_at"], _row_hashes(fx).to_numpy()):
+        stamp = as_utc(known)
+        if stamp is not None:
+            rows.setdefault(pair, []).append((stamp, int(value)))
+    return {pair: ([stamp for stamp, _ in sorted(items)], np.array([value for _, value in sorted(items)], dtype=np.uint64))
+            for pair, items in rows.items()}
+
+
 def produce_constituent_metrics(
     instrument_ids: Iterable[str],
     *,
@@ -923,7 +960,8 @@ def produce_constituent_metrics(
     prices (by their ``available_at``) known then. A metric the build cannot derive is written as NaN with
     its ``<metric>_as_of`` date: an explicit "unavailable" that the roll-up never zero-fills and that
     invalidates an older finite vintage. Each metric's ``_as_of`` is its effective date (for P/E also the
-    price date).
+    price date). An instrument whose input digest equals the one stored with its vintages
+    (``constituent_metrics.inputs.json``) keeps them: the stored rows are what a recompute would write.
 
     Returns None, or the reason nothing was rewritten: an unreadable input store leaves the metric store as is.
     """
@@ -947,49 +985,101 @@ def produce_constituent_metrics(
                 return f"{path.name} is unreadable ({type(exc).__name__})"
     frame, snapshots, fx = read_periods(root), read_snapshots(root), read_fx(root)
     wanted = sorted({str(item) for item in instrument_ids})
-    prices = pd.DataFrame()
-    if wanted and price_store_exists(price_path):  # no target reads no prices
-        try:  # only the target instruments, each with its whole history (as-traded factors, month-end series, trailing dividends)
-            prices = with_as_traded_factors(load_prices(price_path, etf_ids=wanted))
-        except Exception as exc:
-            return f"{price_path.name} is unreadable ({type(exc).__name__})"
-    by_instrument = prices.groupby(prices["etf_id"].astype(str).to_numpy(), sort=False).indices if "etf_id" in prices else {}
+    read_prices = bool(wanted) and price_store_exists(price_path)  # no target reads no prices
     frame_rows, snapshot_rows = group_rows(frame), group_rows(snapshots)
+    # Input digest per instrument (W1): a vintage reads its instrument's statement rows, the snapshots, price bars and
+    # FX rows known by its known_at, the as-traded split factor of its bars (from the whole price history), the config
+    # and the code. An instrument whose digest equals the stored one keeps its stored vintages; any doubt recomputes.
+    minor = (cfg.get("reporting", {}) or {}).get("minor_currency_units", {}) or {}
+    context = hashlib.sha256(json.dumps(
+        ["constituent_metrics.v1", cfg, code_digest(Path(__file__).resolve().parents[1], __name__), pd.__version__, np.__version__,
+         [[str(name), str(dtype)] for table in (frame, snapshots, fx) for name, dtype in table.dtypes.items()]],
+        sort_keys=True, default=str).encode("utf-8")).digest()
+    stored = load_constituent_metric_digests(metrics_path)
+    period_hashes, snapshot_hashes = _row_hashes(frame), _row_hashes(snapshots)
+    snapshot_known = pd.Series([as_utc(value) for value in snapshots["known_at"]], index=snapshots.index, dtype=object)
+    fx_rows = _fx_rows_by_pair(fx)
+    digests: dict[str, str] = {}
     rows: list[dict[str, Any]] = []
-    for instrument in sorted(set(wanted) & set(frame["instrument_id"].astype(str))):
-        periods = periods_for(instrument, frame_rows(instrument), chain)
-        own_snapshots = snapshot_rows(instrument)
-        found = by_instrument.get(instrument)
-        history = prices.iloc[0:0] if found is None else _price_frame(prices.iloc[found], instrument)
-        # a price bar is usable once its availability stamp is reached; no stamp means unusable
-        available = pd.to_datetime(history["available_at"], errors="coerce", utc=True) if "available_at" in history else None
-        for known in sorted({period.known_at for period in periods}):
-            visible = sm.known_periods(periods, known)
-            if not visible:
+    for start in range(0, len(wanted), _METRIC_PRICE_BATCH):
+        batch = wanted[start:start + _METRIC_PRICE_BATCH]
+        prices = pd.DataFrame()
+        if read_prices:
+            try:  # only these instruments, each with its whole history (as-traded factors, month-end series, trailing dividends)
+                prices = with_as_traded_factors(load_prices(price_path, etf_ids=batch))
+            except Exception as exc:
+                return f"{price_path.name} is unreadable ({type(exc).__name__})"
+        by_instrument = prices.groupby(prices["etf_id"].astype(str).to_numpy(), sort=False).indices if "etf_id" in prices else {}
+        price_hashes = _row_hashes(prices)
+        price_columns = json.dumps([str(name) for name in prices.columns]).encode("utf-8")
+        for instrument in batch:
+            mine = frame_rows(instrument)
+            own_snapshots = snapshot_rows(instrument)
+            found = by_instrument.get(instrument)
+            history = prices.iloc[0:0] if found is None else _price_frame(prices.iloc[found], instrument)
+            # a price bar is usable once its availability stamp is reached; no stamp means unusable
+            available = pd.to_datetime(history["available_at"], errors="coerce", utc=True) if "available_at" in history else None
+            # The statement rows (with the config and the code in ``context``) decide the periods, so also the newest
+            # known_at that any vintage reads: with an unchanged head the stored cutoff holds and periods_for can wait.
+            head = hashlib.sha256(context + instrument.encode("utf-8") + period_hashes.loc[mine.index].to_numpy().tobytes()).hexdigest()
+
+            def entry(cutoff: datetime | None) -> str:
+                """``head cutoff digest``: the digest covers what the vintages up to ``cutoff`` read besides the statements."""
+
+                digest = hashlib.sha256(head.encode("ascii"))
+                if cutoff is not None:  # without a period there is no vintage: nothing else is read
+                    seen = own_snapshots.loc[[known is not None and known <= cutoff for known in snapshot_known.loc[own_snapshots.index]]]
+                    bars = history[available <= cutoff] if available is not None else history.iloc[0:0]
+                    digest.update(price_columns + snapshot_hashes.loc[seen.index].to_numpy().tobytes() + price_hashes.loc[bars.index].to_numpy().tobytes())
+                    # every pair market_inputs can ask fx_rate for (quote, cap and reporting currencies), with their EUR legs
+                    currencies = {str(value).strip() for value in (*mine["currency"], *bars.get("currency", ()), *seen["quote_currency"])}
+                    currencies |= {str(value or "").strip() for value in mine["currency"]}  # Period.currency
+                    majors = currencies | {sm.minor_unit(currency, minor)[0] for currency in currencies}
+                    pairs = {left + right for left in majors for right in majors}
+                    pairs |= {"EUR" + leg for pair in pairs if len(pair) == 6 for leg in (pair[:3], pair[3:])}
+                    for pair in sorted(pairs & fx_rows.keys()):
+                        known_at, hashes = fx_rows[pair]
+                        digest.update(pair.encode("utf-8") + hashes[:bisect.bisect_right(known_at, cutoff)].tobytes())
+                return f"{head} {'-' if cutoff is None else cutoff.isoformat()} {digest.hexdigest()}"
+
+            before = stored.get(instrument, "").split(" ")
+            if len(before) == 3 and before[0] == head:
+                digests[instrument] = entry(None if before[1] == "-" else datetime.fromisoformat(before[1]))
+                if digests[instrument] == stored[instrument]:
+                    continue
+            periods = periods_for(instrument, mine, chain)
+            digests[instrument] = entry(max((period.known_at for period in periods), default=None))
+            if digests[instrument] == stored.get(instrument):
                 continue
-            bars = history[available <= known] if available is not None else history.iloc[0:0]
-            market = market_inputs(bars, latest_snapshot(instrument, own_snapshots, known), visible[-1].currency, known, fx, cfg)
-            evidence = build_stock_evidence(instrument, periods, known, market, None, cfg)
-            as_of_date = visible[-1].period_end.isoformat()
-            row: dict[str, Any] = {
-                "instrument_id": instrument,
-                "as_of_date": as_of_date,
-                "known_at": known.isoformat(),
-                "source_id": "stock_evidence:" + "+".join(evidence.sources or ("unattributed",)),
-            }
-            for column, key in CONSTITUENT_METRIC_KEYS.items():
-                metric = evidence.metrics.get(key)
-                if metric is not None and metric.available and metric.value is not None and math.isfinite(metric.value):
-                    row[column] = float(metric.value)
-                    effective = str(metric.as_of or as_of_date)
-                    if column == "pe_ratio" and market.price_date:
-                        effective = max(effective, market.price_date.isoformat())  # the price is part of the P/E
-                else:
-                    row[column] = math.nan
-                    effective = as_of_date
-                row[f"{column}_as_of"] = effective
-            rows.append(row)
-    write_constituent_metrics(rows, wanted, metrics_path)
+            for known in sorted({period.known_at for period in periods}):
+                visible = sm.known_periods(periods, known)
+                if not visible:
+                    continue
+                bars = history[available <= known] if available is not None else history.iloc[0:0]
+                market = market_inputs(bars, latest_snapshot(instrument, own_snapshots, known), visible[-1].currency, known, fx, cfg)
+                evidence = build_stock_evidence(instrument, periods, known, market, None, cfg)
+                as_of_date = visible[-1].period_end.isoformat()
+                row: dict[str, Any] = {
+                    "instrument_id": instrument,
+                    "as_of_date": as_of_date,
+                    "known_at": known.isoformat(),
+                    "source_id": "stock_evidence:" + "+".join(evidence.sources or ("unattributed",)),
+                }
+                for column, key in CONSTITUENT_METRIC_KEYS.items():
+                    metric = evidence.metrics.get(key)
+                    if metric is not None and metric.available and metric.value is not None and math.isfinite(metric.value):
+                        row[column] = float(metric.value)
+                        effective = str(metric.as_of or as_of_date)
+                        if column == "pe_ratio" and market.price_date:
+                            effective = max(effective, market.price_date.isoformat())  # the price is part of the P/E
+                    else:
+                        row[column] = math.nan
+                        effective = as_of_date
+                    row[f"{column}_as_of"] = effective
+                rows.append(row)
+    changed = [instrument for instrument in wanted if stored.get(instrument) != digests[instrument]]
+    if changed:  # nothing changed: the stored file and its digests stay as they are
+        write_constituent_metrics(rows, changed, metrics_path, digests={instrument: digests[instrument] for instrument in changed})
     return None
 
 

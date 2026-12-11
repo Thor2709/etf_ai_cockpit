@@ -541,24 +541,55 @@ def load_constituent_metrics(path: Path | None = None) -> pd.DataFrame:
         return pd.DataFrame()
 
 
+def _metric_digest_path(target: Path) -> Path:
+    return target.with_name(target.stem + ".inputs.json")
+
+
+def load_constituent_metric_digests(path: Path | None = None) -> dict[str, str]:
+    """The input digest of each instrument's stored vintages; empty when the digest file is missing, unreadable or
+    was not written together with the stored file (another write changed the file since)."""
+
+    target = Path(path or CONSTITUENT_METRICS_PATH)
+    try:
+        record = json.loads(_metric_digest_path(target).read_bytes())
+        if record["output_sha256"] == hashlib.sha256(target.read_bytes()).hexdigest():
+            return {str(key): str(value) for key, value in record["digests"].items()}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return {}
+
+
 def write_constituent_metrics(
-    rows: list[dict[str, Any]], instrument_ids: Iterable[str], path: Path | None = None
+    rows: list[dict[str, Any]], instrument_ids: Iterable[str], path: Path | None = None,
+    *, digests: Mapping[str, str] | None = None,
 ) -> None:
     """Replace the stored vintages of ``instrument_ids`` with ``rows``; other instruments are kept.
 
     One cross-process guard covers the whole read-merge-write, so concurrent refreshes of different
-    instruments cannot overwrite each other's vintages.
+    instruments cannot overwrite each other's vintages. ``digests``: the input digest of each instrument in
+    ``instrument_ids``, stored beside the file with the kept instruments' digests; a write without them removes
+    the digest file, so no stored digest ever describes vintages that another write replaced.
     """
 
     target = Path(path or CONSTITUENT_METRICS_PATH)
     with persistent_file_guard(target.with_name(target.name + ".lock"), timeout_seconds=60.0):
         if not target.is_file() and not rows:
             return
+        kept_digests = load_constituent_metric_digests(target) if digests is not None else {}
         existing = pd.read_parquet(target) if target.is_file() else pd.DataFrame(columns=["instrument_id", "known_at"])  # a corrupt store raises instead of being overwritten
-        kept = existing[~existing["instrument_id"].astype(str).isin({str(item) for item in instrument_ids})]
+        replaced = {str(item) for item in instrument_ids}
+        kept = existing[~existing["instrument_id"].astype(str).isin(replaced)]
         frames = [frame for frame in (kept, pd.DataFrame(rows)) if not frame.empty]
         merged = pd.concat(frames, ignore_index=True).sort_values(["instrument_id", "known_at"]) if frames else kept
-        atomic_write_bytes(target, parquet_payload(merged.reset_index(drop=True)), validate_parquet_file)
+        payload = parquet_payload(merged.reset_index(drop=True))
+        if digests is None:
+            _metric_digest_path(target).unlink(missing_ok=True)
+        atomic_write_bytes(target, payload, validate_parquet_file)
+        if digests is not None:  # written after the file: a crash in between leaves digests of another file, never used
+            record = {"output_sha256": hashlib.sha256(payload).hexdigest(),
+                      "digests": {**{key: value for key, value in kept_digests.items() if key not in replaced}, **digests}}
+            atomic_write_bytes(_metric_digest_path(target), json.dumps(record, sort_keys=True).encode("utf-8"),
+                               lambda candidate: json.loads(candidate.read_bytes()))
 
 
 def assess_fundamental_row(

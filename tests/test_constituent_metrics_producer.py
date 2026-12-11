@@ -177,6 +177,135 @@ def test_an_unreadable_input_store_leaves_the_metric_store_unchanged(tmp_path) -
     assert path.read_bytes() == before
 
 
+AFTER = "2026-03-05T00:00:00+00:00"  # known only after every vintage of the inputs below
+
+
+def _inputs() -> dict[str, list]:
+    """AAA reports and trades in EUR; DDD reports in EUR and trades in USD, so its vintages read the USDEUR rate."""
+
+    statements = [
+        {"instrument_id": name, **_statement(known, year, revenue, ebit)}
+        for name in ("AAA", "DDD") for known, year, revenue, ebit in ((EARLY, 2024, 100.0, 10.0), (LATE, 2025, 120.0, 24.0))
+    ]
+    snapshots = [
+        {"instrument_id": "AAA", "known_at": EARLY, "source": "yfinance", "status": "ok", "quote_currency": "EUR", "financial_currency": "EUR"},
+        {"instrument_id": "DDD", "known_at": EARLY, "source": "yfinance", "status": "ok", "quote_currency": "USD", "financial_currency": "EUR",
+         "market_cap_provider": 1.0e9},
+    ]
+    fx = [
+        {"pair": "USDEUR", "date": "2025-02-28", "rate": 0.9, "known_at": "2025-02-28T22:00:00+00:00"},
+        {"pair": "USDEUR", "date": "2026-02-27", "rate": 0.8, "known_at": "2026-02-27T22:00:00+00:00"},
+    ]
+    return {"statements": statements, "snapshots": snapshots, "fx": fx,
+            "prices": [_prices(), _prices().assign(etf_id="DDD", currency="USD")]}
+
+
+def _write_inputs(root, inputs: dict[str, list]) -> None:
+    clean = root / "data" / "clean"
+    clean.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(inputs["statements"]).to_parquet(clean / "stock_fundamentals.parquet")
+    pd.DataFrame(inputs["snapshots"]).to_parquet(clean / "stock_snapshots.parquet")
+    pd.DataFrame(inputs["fx"]).to_parquet(clean / "stock_fx.parquet")
+    (root / "data" / "validated" / "prices").mkdir(parents=True, exist_ok=True)
+    pd.concat(inputs["prices"], ignore_index=True).to_parquet(root / "data" / "validated" / "prices" / "prices_daily.parquet")
+
+
+def _produce(root, monkeypatch, config=CONFIG) -> set[str]:
+    """Run the producer for AAA and DDD; return the instruments whose vintages it computed."""
+
+    from etf_cockpit.analysis import stock_evidence
+
+    seen: set[str] = set()
+    original = stock_evidence.build_stock_evidence
+
+    def spy(instrument_id, *args, **kwargs):
+        seen.add(instrument_id)
+        return original(instrument_id, *args, **kwargs)
+
+    monkeypatch.setattr(stock_evidence, "build_stock_evidence", spy)
+    assert store.produce_constituent_metrics(["AAA", "DDD"], root=root, config=config) is None
+    monkeypatch.setattr(stock_evidence, "build_stock_evidence", original)
+    return seen
+
+
+def _full_recompute(root, monkeypatch, config=CONFIG) -> pd.DataFrame:
+    for path in (root / "data" / "clean").glob("constituent_metrics*"):
+        path.unlink()
+    assert _produce(root, monkeypatch, config) == {"AAA", "DDD"}
+    return load_constituent_metrics(root / "data" / "clean" / "constituent_metrics.parquet")
+
+
+def test_a_run_without_an_input_change_recomputes_nothing_and_keeps_the_output(tmp_path, monkeypatch) -> None:
+    inputs = _inputs()
+    _write_inputs(tmp_path, inputs)
+    assert _produce(tmp_path, monkeypatch) == {"AAA", "DDD"}
+    output = tmp_path / "data" / "clean" / "constituent_metrics.parquet"
+    before = output.read_bytes()
+    assert _produce(tmp_path, monkeypatch) == set()
+    assert output.read_bytes() == before
+    # the weekly snapshot, FX close and price bar known only after every vintage are no input of a stored vintage
+    inputs["snapshots"].append({**inputs["snapshots"][1], "known_at": AFTER, "market_cap_provider": 2.0e9})
+    inputs["fx"].append({"pair": "USDEUR", "date": "2026-03-04", "rate": 0.7, "known_at": AFTER})
+    inputs["prices"].append(_prices().iloc[[-1]].assign(etf_id="DDD", currency="USD", date=pd.Timestamp("2026-03-04"), available_at=AFTER))
+    _write_inputs(tmp_path, inputs)
+    assert _produce(tmp_path, monkeypatch) == set()
+    assert output.read_bytes() == before
+
+
+def _restated(inputs: dict[str, list]) -> None:
+    inputs["statements"].append({"instrument_id": "AAA", **_statement("2026-03-03T00:00:00+00:00", 2025, 125.0, 25.0)})
+
+
+def _deleted(inputs: dict[str, list]) -> None:
+    inputs["statements"] = [row for row in inputs["statements"] if (row["instrument_id"], row["known_at"]) != ("AAA", LATE)]
+
+
+def _redated(inputs: dict[str, list]) -> None:
+    for row in inputs["statements"]:
+        if (row["instrument_id"], row["known_at"]) == ("AAA", LATE):
+            row["known_at"] = "2026-02-20T00:00:00+00:00"
+
+
+def _snapshot(inputs: dict[str, list]) -> None:
+    inputs["snapshots"].append({**inputs["snapshots"][0], "known_at": "2026-02-01T00:00:00+00:00", "market_cap_provider": 5.0e8})
+
+
+def _price_revision(inputs: dict[str, list]) -> None:
+    inputs["prices"][0] = inputs["prices"][0].assign(close=lambda frame: frame["close"].where(frame["date"] != pd.Timestamp("2025-12-31"), 21.0))
+
+
+def _later_split(inputs: dict[str, list]) -> None:  # known after the vintages, but it changes the as-traded factor of every earlier bar
+    inputs["prices"].append(_prices().iloc[[-1]].assign(date=pd.Timestamp("2026-03-04"), stock_splits=2.0, available_at=AFTER))
+
+
+def _fx_revision(inputs: dict[str, list]) -> None:
+    inputs["fx"][1]["rate"] = 0.85
+
+
+@pytest.mark.parametrize(("change", "changed"), [
+    (_restated, "AAA"), (_deleted, "AAA"), (_redated, "AAA"), (_snapshot, "AAA"), (_price_revision, "AAA"),
+    (_later_split, "AAA"), (_fx_revision, "DDD"),
+])
+def test_one_changed_input_recomputes_only_its_instrument_and_equals_a_full_recompute(tmp_path, monkeypatch, change, changed) -> None:
+    inputs = _inputs()
+    _write_inputs(tmp_path, inputs)
+    _produce(tmp_path, monkeypatch)
+    change(inputs)
+    _write_inputs(tmp_path, inputs)
+    assert _produce(tmp_path, monkeypatch) == {changed}
+    incremental = load_constituent_metrics(tmp_path / "data" / "clean" / "constituent_metrics.parquet")
+    pd.testing.assert_frame_equal(incremental, _full_recompute(tmp_path, monkeypatch), check_exact=True)
+
+
+def test_a_changed_config_recomputes_every_instrument(tmp_path, monkeypatch) -> None:
+    _write_inputs(tmp_path, _inputs())
+    _produce(tmp_path, monkeypatch)
+    changed = {**CONFIG, "reporting": {**CONFIG["reporting"], "max_valuation_price_age_business_days": 1}}
+    assert _produce(tmp_path, monkeypatch, changed) == {"AAA", "DDD"}
+    incremental = load_constituent_metrics(tmp_path / "data" / "clean" / "constituent_metrics.parquet")
+    pd.testing.assert_frame_equal(incremental, _full_recompute(tmp_path, monkeypatch, changed), check_exact=True)
+
+
 def test_rewriting_an_instrument_drops_a_vintage_that_is_no_longer_derivable(tmp_path) -> None:
     path = tmp_path / "constituent_metrics.parquet"
     row = {"instrument_id": "AAA", "as_of_date": "2024-12-31", "known_at": EARLY, "source_id": "s", "ebit_margin": 0.1}
