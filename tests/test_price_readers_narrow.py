@@ -73,11 +73,12 @@ def test_backfill_reads_the_month_store_for_the_enabled_ids_only_and_scores_as_t
     pd.testing.assert_frame_equal(left, right)  # same run ids, input hashes and scores
 
 
-def _hard_case_store(tmp_path: Path, config) -> tuple[Path, str]:
+def _hard_case_store(tmp_path: Path, config, *, null_in: str | None = None) -> tuple[Path, str]:
     """A month store with the hard cases, its rows as written (migrated, no commit stamping); returns it and the enabled
     id that the listing history leaves out. Instruments: VWCE, two ETFs (one with a revised bar and a conflicting
     duplicate key), two stocks (one switches currency), the unlisted id (late ``known_at``), an id outside the universe;
-    every other enabled id has no rows."""
+    every other enabled id has no rows. `null_in` (`volume` or `is_adjusted`) stores that column as Arrow int64 or
+    bool with its only null on a row of the unlisted id."""
 
     unlisted = [item for item in _eur_stocks(config) if item not in set(_prices(config)["etf_id"])][0]
     frame = pd.concat([_prices(config), _series(unlisted, CALENDAR, 7), _series("NOT_IN_THE_UNIVERSE", CALENDAR, 8)],
@@ -94,12 +95,54 @@ def _hard_case_store(tmp_path: Path, config) -> tuple[Path, str]:
     frame.loc[frame.index[frame["etf_id"].eq(stock)][-20:], "currency"] = "USD"  # mixed currencies
     frame.loc[frame["etf_id"].eq(unlisted), "known_at"] = pd.Timestamp("2042-01-01", tz="UTC")  # after the forward run: late, never scored
     frame = pd.concat([frame, duplicate], ignore_index=True)  # a conflicting duplicate key: validation blocks it
+    if null_in is not None:
+        frame[null_in] = frame[null_in].astype("Int64" if null_in == "volume" else "boolean")
+        frame.loc[frame.index[frame["etf_id"].eq(unlisted)][5], null_in] = pd.NA
     legacy = tmp_path / "legacy.parquet"
     duckdb_store.write_prices(frame, legacy)
     path = tmp_path / "validated" / "prices_daily.parquet"
     assert duckdb_store.migrate_price_store(legacy, path)
     return path, unlisted
 
+
+@pytest.mark.parametrize("column", ["volume", "is_adjusted"])
+def test_the_backfill_frame_has_the_dtypes_of_the_whole_read_when_only_a_dropped_id_holds_a_null(
+    monkeypatch, tmp_path, column
+) -> None:
+    # Arrow gives an int64 column float64 and a bool column object only when the rows read hold a null: the second
+    # read, without the dropped id, must still give the whole read's dtype (int64 100 and float64 100.0 hash apart).
+    from etf_cockpit.data.replay_membership import ListingHistory
+    from tests._pit_listing import listed_since
+
+    config = load_config()
+    path, unlisted = _hard_case_store(tmp_path / "store", config, null_in=column)
+    monkeypatch.setattr(duckdb_store, "PRICE_PARQUET", path)
+    history = listed_since([item.id for item in config.universe.etfs if item.id != unlisted])
+    monkeypatch.setattr(ListingHistory, "from_root", classmethod(lambda cls, _root, **_: history))
+    hist = score_backfill._historical_config(config, history)
+    frames: dict[str, pd.DataFrame] = {}
+    real = score_backfill.with_as_traded_factors
+    label = "whole"
+
+    def spy(frame):
+        frames.setdefault(label, frame)
+        return real(frame)
+
+    monkeypatch.setattr(score_backfill, "with_as_traded_factors", spy)
+    run = {"every": 20, "fx_rates": pd.DataFrame(), "config": config}
+    whole = score_backfill.backfill_score_history(  # the old read: every column of every enabled id
+        tmp_path / "whole", date(2022, 3, 1), AS_OF, prices=duckdb_store.load_prices(config=hist, etf_ids=hist.universe.enabled_ids), **run)
+    label = "narrow"
+    narrow = score_backfill.backfill_score_history(tmp_path / "narrow", date(2022, 3, 1), AS_OF, **run)
+
+    assert whole.status == narrow.status == "available"
+    assert str(frames["whole"][column].dtype) == ("float64" if column == "volume" else "object")
+    assert unlisted not in set(frames["narrow"]["etf_id"])
+    pd.testing.assert_frame_equal(frames["narrow"], frames["whole"].loc[frames["narrow"].index])
+    for load in (backfill_store.load_backfill_score_history, backfill_store.load_backfill_eligibility):
+        pd.testing.assert_frame_equal(load(tmp_path / "narrow", backfill_store.STORE_PROVENANCES),
+                                      load(tmp_path / "whole", backfill_store.STORE_PROVENANCES))
+    assert backfill_store.load_backfill_manifest(tmp_path / "narrow") == backfill_store.load_backfill_manifest(tmp_path / "whole")
 
 def _eur_stocks(config) -> list[str]:
     return [item.id for item in config.universe.etfs if item.id in config.universe.enabled_ids and item.currency == "EUR"

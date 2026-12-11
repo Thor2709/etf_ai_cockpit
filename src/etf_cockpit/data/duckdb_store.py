@@ -403,7 +403,13 @@ def price_store_digest(path: Path = PRICE_PARQUET) -> str | None:
 
 
 def stored_price_columns(path: Path = PRICE_PARQUET) -> list[str]:
-    """Column names of the stored prices at ``path``, without reading rows: the schema its month store's manifest
+    """Column names of the stored prices at ``path``, without reading rows (``stored_price_schema``)."""
+
+    return stored_price_schema(path).names
+
+
+def stored_price_schema(path: Path = PRICE_PARQUET) -> pa.Schema:
+    """The Arrow schema of the stored prices at ``path``, without reading rows: the schema its month store's manifest
     records, else the single file's. ``FileNotFoundError(path)`` when nothing is stored; creates nothing."""
 
     manifest = read_price_manifest(path)
@@ -411,8 +417,8 @@ def stored_price_columns(path: Path = PRICE_PARQUET) -> list[str]:
         if not path.exists():
             raise FileNotFoundError(path)
         wait_for_atomic_group(path)
-        return pq.read_schema(path).names
-    return price_manifest_schema(manifest).names
+        return pq.read_schema(path)
+    return price_manifest_schema(manifest)
 
 
 def price_store_index(path: Path = PRICE_PARQUET, *, as_of: date | None = None) -> pd.DataFrame:
