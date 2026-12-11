@@ -140,7 +140,7 @@ class BacktestDataUnavailableError(ValueError):
     """Raised when a backtest cannot be evaluated from a complete price panel."""
 
 
-BACKTEST_INPUT_CHECKSUM_REVISION = 2  # +1 in each change that alters a backtest result or a metadata value
+BACKTEST_INPUT_CHECKSUM_REVISION = 3  # +1 in each change that alters a backtest result or a metadata value
 
 
 def _file_digest(path: Path) -> str | None:

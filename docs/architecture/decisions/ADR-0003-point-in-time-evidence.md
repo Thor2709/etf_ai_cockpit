@@ -112,8 +112,9 @@ Knowledge cut-off by run type (owner decision 2026-12-11, T-B06 option 1): the
 decision-window clip (`clip_to_decision_window`) and the backtest price cut
 (`_prices_as_of`) select by session date under the rule above; they do not read
 `known_at`, because a stored stamp is the last refetch time (no stored price
-stamp is earlier than 2026-11-03). A live run admits what is stored at its run
-time; a forward run raises on a consumed bar known after its run stamp and
+stamp is earlier than 2026-11-03). In a live run the clip selects by session
+date, capped by the decision time (the bar of the run day counts at its
+session end); a forward run raises on a consumed bar known after its run stamp and
 does not admit an unstamped bar (ADR-0009, C4). Backtest results state `price_vintage_basis =
 "latest_vintage_session_date_cutoff"`.
 
