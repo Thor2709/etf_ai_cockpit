@@ -222,21 +222,29 @@ generation until the next commit.
    in range, or `etf_ids` is an empty list, no part is read: the result is an
    empty frame with the store's columns from the manifest schema (or the
    requested `columns`). `etf_ids=None` means all instruments.
-3. Read the parts as one Arrow dataset with the manifest schema and a filter:
+3. Read the parts as one Arrow dataset with the manifest schema. The filter is
    `etf_ids` on the instrument column (`etf_id`, else `instrument_id`), `start`
-   and `end` on `date`. The filter is pushed into the read, and the instrument
-   filter skips row groups by their statistics. With `columns`, read only those,
-   plus the instrument and date columns that give the order. No part footer is
-   opened to find the schema.
+   and `end` on `date`. The read keeps only the row groups whose statistics can
+   match the filter (`ParquetFileFragment.subset`) and scans them without a row
+   filter. The rows are then chosen with the same filter on the instrument and
+   date columns alone. A row filter inside the scan left the scanned buffers where
+   the sorted table could not reuse them: an all-column read of the 4,260 enabled
+   ids took 7.4 GB, against 4.4 GB without the filter (21.7 M rows, 2026-12-11).
+   With `columns`, read only those, plus the instrument and date columns that give
+   the order. No part footer is opened to find the schema; the row-group choice
+   reads the footers of the parts in range.
 4. Every part is cast to the manifest schema. Missing columns give nulls. Sort by
-   instrument and date. `columns` returns exactly `frame[columns]` in that order.
+   instrument and date, one column at a time, and convert one block per column
+   (`split_blocks`, `self_destruct`), all with the system memory pool. `columns`
+   returns exactly `frame[columns]` in that order.
 5. For the default path, drop rows whose `source` is synthetic, unless the
    configuration allows them (the `source` column is read for this gate and
    dropped again from the result). The gate runs only on a non-empty frame.
    An existing store with no matching row returns an empty frame with the
    requested columns. The result is `unavailable` only when no store exists (and
    no sample can be created) or when the synthetic gate removes every row.
-6. Convert `date` to Python `date` objects.
+6. Convert `date` to Python `date` objects, one object per distinct session: equal
+   dates share one object.
 
 The result equals the full read, filtered. One call uses one manifest. If a
 newer commit has removed a listed part, the read starts again once with the
@@ -284,6 +292,29 @@ or its action bars are asked for is the fallback. If the rows of a preload have
 a duplicate session, `book.error` is set and those instruments get no bar.
 `PriceBook.from_root(..., eager=True)` reads all instruments, as
 `first_price_dates` needs.
+
+The nightly readers of session S (`run_daily_paper`) read less than the whole store:
+
+- `daily_paper._build_as_of` reads only `etf_id` and `date` of the enabled ids.
+  The other required columns count by name in its schema check (the stored
+  columns, plus those of candidate rows), so the result is the date of the full
+  read.
+- `_validate_readiness` calls `paper_bots_readiness.load_session_inputs(root, S)`,
+  not `load_inputs`. It reads the month ranges newest first, about 2 M rows at a
+  time (`_SESSION_CHUNK_ROWS`). Per instrument it keeps every row dated S - 14
+  days or later (the schedule of S and the observed-trading window), and the
+  rows of its latest session, of its latest visible session on or before S and
+  of its latest visible quoted session. Every check of a one-day report reads
+  only these rows, so `evaluate_readiness(inputs, S, S, ...)` gives the report of
+  the whole history. `load_inputs` stays the reader for other intervals.
+- `record_feature_observations` reads the feature columns from the start of the
+  declared calculation window (`resolution.declaration.start_date`), because
+  `compute_features` clips to that window before any feature or EUR conversion.
+  Without a declared window, or when the window holds no row, it reads all rows
+  as before.
+- `known_prices` tests each distinct `known_at` value and date once
+  (`pd.factorize`), with the same admission as the per-row parse, and returns the
+  read frame itself when every row is admitted.
 
 ## 7. Rollback
 
@@ -448,10 +479,24 @@ Two behaviours of the refresh follow from the delta commit:
   one call, which narrows this. The fallback (`PriceBook.from_root` without
   `eager=True`, loading an instrument on first use) still reads one instrument
   at a time.
-- `load_prices` returns Python `date` objects. This takes about 5 times the
-  memory of the old dictionary-encoded read for each row (estimate, not
-  measured).
-- Peak memory and run time on the real store are not measured yet.
+- `load_prices` returns Python `date` objects, one object per distinct session
+  (commit 1d5d73de, 2026-12-11): the date column costs one pointer per row.
+- Peak working set and time on a copy of the real store (21.7 M rows, 21 columns,
+  4,122 instruments), each step as its own process, 2026-12-11:
+  - Store (commit ef9426fc): migration 955 MB, 214 s; read of VWCE 375 MB,
+    1.1 s; read of 30 instruments 529 MB, 3.9 s; store index 159 MB, 15 s;
+    commit of one new session 176 MB, 0.65 s; commit that rewrites 655 months
+    613 MB, 118 s; rollback 110 MB, 0.35 s.
+  - Nightly readers (commit 1d5d73de): whole read of 9 columns 2,529 MB, 15 s;
+    of all columns 4,208 MB, 25 s; `_build_as_of` 1,839 MB, 12 s; readiness of
+    one session (`load_session_inputs` and the report) 1,589 MB, 52 s; feature
+    vintage read 567 MB, 5 s; price book 299 MB, 3 s; `known_prices` for the
+    challengers 8,214 MB, 66 s. The score run (`backfill_score_history`) and the
+    snapshot build went above 9,000 MB and were stopped.
+  - A read of all columns with the 4,260 enabled ids as a row filter in the
+    scan: 7.4 GB, against 4.4 GB without it (commit 1d5d73de). The read path of
+    section 6 no longer filters rows in the scan. Its effect on the score run,
+    the snapshot build and `known_prices` is not measured yet.
 - A dividend or split writes every month in which the instrument has rows, each
   month whole. The cost on the real store is not measured yet.
 - The legacy files stay on disk until the rollout removes them. They are stale

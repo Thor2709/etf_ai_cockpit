@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -15,6 +15,7 @@ from etf_cockpit.application.feature_service import _FEATURE_PRICE_COLUMNS
 from etf_cockpit.data import duckdb_store, import_pipeline
 from etf_cockpit.data.providers import ProviderResult
 from etf_cockpit.portfolio import paper_bot_challengers as challengers
+from etf_cockpit.portfolio import paper_bots as bots
 from etf_cockpit.portfolio import paper_bots_execution as execution
 from tests.test_paper_bot_challengers import FX, PRICES, _at, _bars as _challenger_bars, _iso, _write
 from tests.test_price_store_partitions import _bars, _clock
@@ -221,3 +222,52 @@ def test_feature_vintage_reads_the_rows_of_the_calculation_window_only_and_equal
     assert expected is not None and actual is not None
     pd.testing.assert_frame_equal(pd.read_parquet(actual), pd.read_parquet(expected))
     assert starts == [start]  # the declared window: one year, not the whole history
+
+
+def _per_row_admission(frame: pd.DataFrame, cut: datetime) -> pd.Series:
+    """The admission of ``known_prices`` before 2026-12-11 (verbatim): one ``_parse_timestamp`` per row."""
+
+    known = frame["known_at"].map(bots._parse_timestamp)
+    return known.map(lambda value: value is not None and value <= cut) & frame["date"].map(lambda value: pd.notna(value) and value <= cut.date())
+
+
+_CUT = datetime(2026, 3, 4, 22, 0, tzinfo=timezone.utc)
+_STAMPS = [
+    "2026-03-04T22:00:00Z", "2026-03-04T23:00:00+01:00", "2026-03-04T23:00:01+01:00", "2026-03-04T22:00:00.000001Z",
+    "2026-03-01 12:00:00+05:30", "2026-03-04T21:00:00", "garbage", "", "nan", " ", None, float("nan"), pd.NaT, 1, True,
+    datetime(2026, 3, 1, tzinfo=timezone.utc), datetime(2026, 3, 1), datetime(2026, 3, 4, 23, 0, tzinfo=timezone(timedelta(hours=1))),
+    pd.Timestamp("2026-03-05", tz="UTC"), pd.Timestamp("2026-03-01 12:00", tz="Europe/Oslo"), pd.Timestamp("2026-03-01 12:00"),
+    "2026-03-04T22:00:00Z", "2026-03-04T23:00:00+01:00",
+]
+_INSTANTS = ["2026-03-04T22:00:00Z", "2026-03-04T22:00:00.000001Z", "2026-03-01T00:00:00Z", None, "2026-03-04T21:59:59Z"]
+
+
+@pytest.mark.parametrize("kind", ["mixed objects", "UTC stamps", "naive stamps", "mixed offsets"])
+def test_known_price_admission_equals_the_per_row_parse(kind: str) -> None:
+    stamps = {
+        "mixed objects": pd.Series(_STAMPS, dtype=object),
+        "UTC stamps": pd.Series(pd.to_datetime(_INSTANTS, utc=True, format="ISO8601")),
+        "naive stamps": pd.Series(pd.to_datetime(_INSTANTS, utc=True, format="ISO8601").tz_convert(None)),
+        "mixed offsets": pd.Series([pd.Timestamp("2026-03-04 23:00", tz="Europe/Oslo"), pd.Timestamp("2026-03-04 22:00", tz="UTC"),
+                                    pd.Timestamp("2026-03-05 03:31", tz="Asia/Kolkata"), pd.NaT, None], dtype=object),
+    }[kind]
+    days = [date(2026, 3, 4), date(2026, 3, 5), None, date(2026, 3, 1), float("nan")]  # load_prices gives dates or nulls
+    stamps = stamps.set_axis(range(7, 7 + len(stamps)))  # an index that is not 0..n-1
+    frame = pd.DataFrame({"known_at": stamps, "date": [days[index % len(days)] for index in range(len(stamps))]}, index=stamps.index)
+    frame = pd.concat([frame, frame.assign(date=date(2026, 3, 2))])  # every stamp with a date before the cut-off too
+
+    expected = _per_row_admission(frame, _CUT)
+
+    pd.testing.assert_series_equal(challengers._admitted(frame, _CUT), expected, check_names=False)
+    assert not expected.all() and (expected.any() or kind == "naive stamps")  # a naive stamp is never admitted
+
+
+def test_known_prices_parses_each_distinct_stamp_once(monkeypatch, tmp_path: Path) -> None:
+    _month_store(monkeypatch, tmp_path)  # every bar stamped at T0
+    seen: list = []
+    real = bots._parse_timestamp
+    monkeypatch.setattr(bots, "_parse_timestamp", lambda value: seen.append(value) or real(value))
+
+    frame = challengers.known_prices(tmp_path, _T0 + timedelta(hours=1))
+
+    assert len(frame) == len(_IDS) * len(_DAYS) and len(seen) == 1  # one stamp, one parse; not one per row

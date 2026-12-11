@@ -598,3 +598,14 @@ def test_the_historical_replay_never_reads_forward_rows(monkeypatch, tmp_path: P
     _allow(tmp_path, replay_track)
     result = run_historical_replay(as_of, root=tmp_path, price_book=_book(known_at=as_of), now=as_of, history_source="backfill")
     assert result.appended == 0 and _records(tmp_path, replay_track) == []
+
+
+def test_as_dates_equals_the_per_row_conversion_with_one_object_per_session() -> None:
+    values = pd.Series([date(2026, 1, 2), "2026-01-02", pd.Timestamp("2026-01-05"), None, "not a date", date(2026, 1, 5),
+                        np.datetime64("2026-01-02"), float("nan"), "2026-01-06 15:30", "2026-01-05 09:00"], index=range(10, 20), name="date")
+
+    dates = score_backfill._as_dates(values)
+
+    pd.testing.assert_series_equal(dates, pd.to_datetime(values, errors="coerce").dt.date)  # the conversion before 2026-12-11
+    days = [value for value in dates if pd.notna(value)]
+    assert len({id(value) for value in days}) == len(set(days)) == 3  # equal sessions share one object
