@@ -4,7 +4,6 @@ from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 import json
 import math
-from statistics import NormalDist, stdev
 
 import numpy as np
 import pandas as pd
@@ -21,7 +20,7 @@ from etf_cockpit.analysis.decision.rank_validation import (
     load_rank_validation_policy,
     rank_validation_metrics,
 )
-from etf_cockpit.validation.protocol import ValidationSpec, _paired_block_bootstrap
+from etf_cockpit.validation.inference import mean_inference
 
 
 def _oracle_forward_return(prices, instrument_id, cutoff, holding_period_sessions, *, target_session=None):
@@ -70,17 +69,18 @@ def _oracle_forward_return(prices, instrument_id, cutoff, holding_period_session
     delisted = future.loc[future["delisted"].map(_true_flag)] if "delisted" in future.columns else future.iloc[0:0]
     if not delisted.empty:
         terminal_rows = delisted.loc[delisted["_date"].eq(delisted["_date"].min())]
-        if "delisting_return" in terminal_rows and len(terminal_rows):
-            reported_return = terminal_rows.iloc[-1]["delisting_return"]
-            if pd.notna(reported_return):
-                terminal_return = _finite_or(reported_return, math.nan)
-                if not math.isfinite(terminal_return) or terminal_return < -1:
-                    return None, "delisting_terminal_return_invalid"
-                return terminal_return, "available_delisting_return"
-        terminal_price = terminal_rows.iloc[-1]["_close"] if len(terminal_rows) else None
-        if _finite(terminal_price) and float(terminal_price) >= 0:
-            return float(terminal_price) / entry - 1.0, "available_delisted_terminal_price"
-        return None, "delisting_terminal_value_unavailable"
+        reported_return = (
+            terminal_rows.iloc[-1]["delisting_return"] if "delisting_return" in terminal_rows and len(terminal_rows) else math.nan
+        )
+        # T-K16 (AUD-026.a, AUD-026.b): for every caller only a reported total loss (-1) is a verified payoff
+        if pd.isna(reported_return):
+            return None, "delisting_terminal_payoff_unverified"
+        terminal_return = _finite_or(reported_return, math.nan)
+        if not math.isfinite(terminal_return) or terminal_return < -1:
+            return None, "delisting_terminal_return_invalid"
+        if terminal_return != -1.0:
+            return None, "delisting_return_holding_period_basis_unverified"
+        return terminal_return, "available_delisting_return"
     target = future.loc[future["_date"].eq(target_session)]
     if len(target) != 1 or not _finite(target.iloc[0]["_close"]) or float(target.iloc[0]["_close"]) <= 0:
         return None, "target_price_unavailable"
@@ -195,7 +195,8 @@ def _messy_prices(seed: int) -> pd.DataFrame:
             row = {"instrument_id": instrument, "date": day, "known_at": known, "adjusted_close": value,
                    "delisted": position >= delist_at, "delisting_return": math.nan}
             if position == delist_at:
-                row["delisting_return"] = {"B": -0.4, "C": math.nan, "D": -2.0}[instrument]
+                # T-K16 (AUD-026.a): B reports a total loss, the only verified payoff (was -0.4)
+                row["delisting_return"] = {"B": -1.0, "C": math.nan, "D": -2.0}[instrument]
                 if instrument == "C" and rng.random() < 0.5:
                     row["adjusted_close"] = math.nan
             rows.append(row)
@@ -239,7 +240,7 @@ def test_replay_forward_outcomes_match_the_oracle_for_all_cutoffs_at_once() -> N
         assert batch == expected
         statuses.update(status for _, status in expected)
     assert {"available", "entry_price_unavailable_at_decision_time", "forward_price_window_not_matured",
-            "available_delisting_return"} <= statuses
+            "available_delisting_return", "delisting_terminal_payoff_unverified"} <= statuses  # T-K16: C reports nothing
 
 
 def _ic_rows(dates: int) -> pd.DataFrame:
@@ -259,44 +260,51 @@ def _ic_rows(dates: int) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def test_rank_metrics_report_the_minimum_detectable_ic_and_a_block_bootstrap_interval() -> None:
-    # Non-overlapping labels: 12 decisions with a 21-session holding period hold under two blocks (REAUDIT-008).
+def test_rank_metrics_report_the_minimum_detectable_ic_and_an_interval_from_one_inference() -> None:
+    # Non-overlapping labels: 12 decisions with a 1-session holding period (REAUDIT-008).
+    # T-E08 (IT-015, IT-016): the t value, the MDE and the interval come from the one inference of rule E-0.
     policy = replace(load_rank_validation_policy(), minimum_universe_support=2, top_n=1, bottom_n=1, holding_period_sessions=1)
     metrics = rank_validation_metrics(_ic_rows(12), "QV", policy=policy)
     ic = [item["rank_ic"] for item in metrics["per_decision"]]
-    expected = (policy.significance_t + NormalDist().inv_cdf(0.8)) * stdev(ic) / math.sqrt(len(ic))
-    assert metrics["rank_ic_mde"] == expected
+    inference = mean_inference(ic)
+    assert metrics["rank_ic_mde"] == inference.minimum_detectable_effect(power=0.8, critical=policy.significance_t)
     interval = metrics["rank_ic_ci"]
-    assert interval["status"] == "available" and interval["observations"] == len(ic)
+    assert interval["status"] == "available" and interval["mean"] == inference.mean
+    assert interval["lower_5"] == inference.lower(0.95) and interval["upper_95"] == inference.upper(0.95)
     assert interval["lower_5"] <= metrics["rank_ic_mean"] <= interval["upper_95"]
 
 
-def test_rank_ic_interval_blocks_cover_the_holding_period_of_overlapping_returns() -> None:
-    frame = _ic_rows(60)
+def test_rank_ic_interval_uses_only_non_overlapping_decisions_of_overlapping_returns() -> None:
+    # T-E08 (IT-015, CONSOL-068): was a block bootstrap with blocks over the holding period; now one decision in
+    # `stride` is used, so the interval is wider than the one on all overlapping decisions.
+    frame = _ic_rows(150)
     day = pd.to_datetime(frame["decision_date"])
     regime = np.where(((day - day.min()).dt.days // 15) % 2 == 0, 1.0, -1.0)  # IC sign persists for 15 dates
     frame["net_return"] = regime * frame["score"] * 0.01 + frame["net_return"] * 0.1
     policy = replace(load_rank_validation_policy(), minimum_universe_support=2, top_n=1, bottom_n=1, holding_period_sessions=15)
     metrics = rank_validation_metrics(frame, "QV", policy=policy)
     interval = metrics["rank_ic_ci"]
-    short = _paired_block_bootstrap(np.asarray([item["rank_ic"] for item in metrics["per_decision"]]), ValidationSpec(), paired_with="zero")
-    assert interval["block_size"] >= policy.holding_period_sessions > short["block_size"]
-    assert interval["upper_95"] - interval["lower_5"] > short["upper_95"] - short["lower_5"]
+    every = mean_inference([item["rank_ic"] for item in metrics["per_decision"]])
+    assert metrics["t_stat_stride"] == policy.holding_period_sessions and metrics["overlap_basis"] == "calendar_approximation"
+    assert interval["status"] == "available"
+    assert interval["upper_95"] - interval["lower_5"] > every.upper(0.95) - every.lower(0.95)
 
 
 def test_validation_is_underpowered_when_only_the_decision_count_is_short(monkeypatch) -> None:
     monkeypatch.setattr(rv, "_factor_attribution", lambda *args: {"status": "available", "factors": []})
+    # T-E08 (IT-016): the MDE needs at least 9 values, so the holdout has 10 decisions (was 2) and the
+    # 1-session holding period keeps every decision (stride 1).
     replay = RankReplayReport(
-        rows=_ic_rows(10), status="complete", insufficient_decision_times=(), config_hashes={}, config_versions={},
+        rows=_ic_rows(30), status="complete", insufficient_decision_times=(), config_hashes={}, config_versions={},
         pit_availability={"complete": True, "coverage_fraction": 1.0},
     )
-    base = load_rank_validation_policy()
-    holdout = ["2024-01-09T23:59:59Z", "2024-01-10T23:59:59Z"]
+    base = replace(load_rank_validation_policy(), holding_period_sessions=1)
+    holdout = [f"2024-01-{day}T23:59:59Z" for day in range(21, 31)]
     short = evaluate_rank_validation(replay, holdout_decision_times=holdout, prices=pd.DataFrame(),
-                                     policy=replace(base, minimum_decision_dates=3, minimum_universe_support=2,
+                                     policy=replace(base, minimum_decision_dates=12, minimum_universe_support=2,
                                                        top_n=1, bottom_n=1, minimum_group_support=1))
     enough = evaluate_rank_validation(replay, holdout_decision_times=holdout, prices=pd.DataFrame(),
-                                      policy=replace(base, minimum_decision_dates=2, minimum_universe_support=2,
+                                      policy=replace(base, minimum_decision_dates=10, minimum_universe_support=2,
                                                         top_n=1, bottom_n=1, minimum_group_support=1))
     assert enough.status == "available"
     assert short.status == "underpowered"

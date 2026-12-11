@@ -37,6 +37,7 @@ def _oracle_attribution(
             stamped = prices[["instrument_id", "date", "known_at", "adjusted_close"]].copy()
             stamped["_known"] = rv._map_repeated(stamped["known_at"], rv._aware_timestamp)
             stamped["_date"] = rv._map_repeated(stamped["date"], rv._date_value)
+            stamped = stamped.sort_values("_known", kind="stable")  # T-K01b: the row with the latest stamp is the last one
         price_rows = stamped.loc[
             stamped["_known"].notna()
             & stamped["_known"].le(cutoff)
@@ -50,11 +51,10 @@ def _oracle_attribution(
             {
                 "etf_id": valid["instrument_id"].astype(str),
                 "current_weight": valid["instrument_id"].map(held_weights).fillna(0.0),
-                "market_value_eur": valid["size_value"].map(rv._float_or_none).fillna(1.0)
-                if "size_value" in valid
-                else 1.0,
             }
         )
+        if "size_value" in valid:  # T-F06b (REAUDIT-025): the issuer capitalisation only; missing stays missing
+            allocation["issuer_market_cap_eur"] = valid["size_value"].map(rv._float_or_none).astype(float)
         features = pd.DataFrame(
             {
                 "etf_id": valid["instrument_id"].astype(str),
@@ -153,7 +153,10 @@ def _prices(names: int = 14, sessions: int = 300) -> pd.DataFrame:
     frame.loc[5, "adjusted_close"] = 0.0
     frame.loc[6, "adjusted_close"] = np.nan
     frame.loc[7, "known_at"] = "not-a-timestamp"
-    late = frame.iloc[[40, 41]].assign(adjusted_close=[1.5, 2.5])  # a later duplicate (date, instrument) row wins
+    # a later vintage (known one hour later) of a (date, instrument) row wins; T-K01b (AUD-011.b): two values with the
+    # same stamp would give NaN
+    later = (pd.to_datetime(frame.iloc[[40, 41]]["known_at"].str.rstrip("Z")) + pd.Timedelta(hours=1)).map(lambda t: t.isoformat() + "Z")
+    late = frame.iloc[[40, 41]].assign(adjusted_close=[1.5, 2.5], known_at=later)
     return pd.concat([frame, late]).sample(frac=1.0, random_state=3).reset_index(drop=True)
 
 
@@ -192,6 +195,7 @@ def test_log_returns_match_the_pandas_return_matrix() -> None:
     prices = _prices()
     arrays = rv.ReplayInputs(pd.DataFrame(), prices, pd.DataFrame()).factor_prices()
     stamped = prices.assign(_known=prices["known_at"].map(rv._aware_timestamp), _date=prices["date"].map(rv._date_value))
+    stamped = stamped.sort_values("_known", kind="stable")  # T-K01b: the row with the latest stamp is the last one
     for day in ("2023-01-03", "2023-03-15", "2023-12-29", "2024-02-20"):
         cutoff = pd.Timestamp(f"{day}T23:00:00Z")
         for ids in ({"I0", "I1", "I2"}, {f"I{item}" for item in range(14)}, {"I99"}):
@@ -259,7 +263,8 @@ def test_factor_attribution_matches_the_oracle(monkeypatch) -> None:
     assert statuses == ["available", "available"]
 
 
-def test_missing_size_values_default_to_one_without_a_future_warning(monkeypatch) -> None:
+def test_missing_size_values_stay_missing_without_a_future_warning(monkeypatch) -> None:
+    # T-F06b (REAUDIT-025): a missing size was filled with 1.0 (and passed as a position value); now it stays missing
     prices = _prices(names=4)
     rows = _rows(prices, names=4).astype({"size_value": object})
     first, second = sorted(rows["decision_time"].unique())[1:3]
@@ -268,7 +273,7 @@ def test_missing_size_values_default_to_one_without_a_future_warning(monkeypatch
     values: list[list[float]] = []
 
     def capture(_prices: object, allocation: pd.DataFrame, **_kwargs: object) -> dict[str, object]:
-        values.append(allocation["market_value_eur"].tolist())
+        values.append(allocation["issuer_market_cap_eur"].tolist())
         raise ValueError("captured")
 
     monkeypatch.setattr(rv, "build_factor_risk_report", capture)
@@ -276,5 +281,6 @@ def test_missing_size_values_default_to_one_without_a_future_warning(monkeypatch
     with warnings.catch_warnings():
         warnings.simplefilter("error", FutureWarning)
         rv._factor_attribution(rows, "r", rv.ReplayInputs(pd.DataFrame(), prices, pd.DataFrame()), policy)
-    assert [1.0, 1.0, 1.0, 1.0] in values
-    assert sorted(next(item for item in values if 2.5 in item)) == [1.0, 1.0, 1.0, 2.5]
+    assert any(all(np.isnan(item) for item in values_) for values_ in values)
+    partial = next(item for item in values if 2.5 in item)
+    assert sorted(item for item in partial if not np.isnan(item)) == [2.5] and sum(np.isnan(item) for item in partial) == 3
