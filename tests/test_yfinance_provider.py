@@ -465,8 +465,12 @@ def test_exhausted_pacer_is_reported_as_rate_limit_by_fetch_fx_and_validate_symb
         provider.validate_symbol("A.DE")
 
 
+_CHART = "https://query2.finance.yahoo.com/v8/finance/chart/"
+
+
 class _FaultyHttp:
-    """HTTP 200, except the first answer for each URL in ``first``: a status code, or "error" (raised, as a timeout)."""
+    """A JSON HTTP 200, except the first answer for each URL in ``first``: a status code (JSON error body), "error"
+    (raised, as a timeout) or "outage" (HTTP 200 with Yahoo's outage page)."""
 
     def __init__(self, first: dict[str, object]) -> None:
         self.first = dict(first)
@@ -475,13 +479,15 @@ class _FaultyHttp:
         outcome = self.first.pop(url, 200)
         if outcome == "error":
             raise ConnectionError("Operation timed out")
-        return SimpleNamespace(status_code=outcome)
+        if outcome == "outage":
+            return SimpleNamespace(status_code=200, content=b"<html><body>Will be right back...</body></html>")
+        return SimpleNamespace(status_code=outcome, content=b'{"chart":{"result":null,"error":null}}')
 
     def get(self, url: str, **kwargs):
         return self.request("GET", url, **kwargs)
 
 
-@pytest.mark.parametrize("fault", [None, "error", 429])
+@pytest.mark.parametrize("fault", [None, 404, "error", 429, 401, 403, 503, "outage"])
 def test_empty_answer_is_retried_only_after_a_block_or_a_transport_error(monkeypatch, fault) -> None:
     from etf_cockpit.data import yfinance_provider as yp
 
@@ -491,21 +497,25 @@ def test_empty_answer_is_retried_only_after_a_block_or_a_transport_error(monkeyp
 
     def download(symbol: str, session, **kwargs):
         calls.append(symbol)
-        try:  # yfinance hides every request error behind an empty frame
-            session.get(symbol)
+        try:  # yfinance hides every request error behind an empty frame; it sends once more after an HTTP >= 400
+            answer = session.get(_CHART + symbol)
+            if answer.status_code >= 400:
+                answer = session.get(_CHART + symbol)
         except Exception:
+            return pd.DataFrame()
+        if answer.status_code >= 400 or not answer.content.startswith(b"{"):
             return pd.DataFrame()
         return pd.DataFrame() if symbol == "DEAD.DE" or calls.count(symbol) == 1 else _bar()
 
     monkeypatch.setitem(sys.modules, "yfinance", SimpleNamespace(download=download))
-    http = _FaultyHttp({"DEAD.DE": fault} if fault else {})
+    http = _FaultyHttp({_CHART + "DEAD.DE": fault} if fault else {})
     provider = YFinanceProvider(ProviderSection(symbols_map={"FLAKY": "FLAKY.DE", "DEAD": "DEAD.DE"}),
                                 session=yp._paced(http, pacer), retry_cooldown_seconds=0)
 
     result = provider.fetch_prices([], date(2026, 6, 1), date(2026, 6, 30))
 
     assert "DEAD/DEAD.DE: no rows returned" in result.message
-    if fault is None:  # an empty HTTP-200 answer in a run without a block or a transport error is final
+    if fault in (None, 404):  # an empty JSON chart answer or a 404 in a run without a fault is final
         assert sorted(calls) == ["DEAD.DE", "FLAKY.DE"]
         assert "FLAKY/FLAKY.DE: no rows returned" in result.message
     else:

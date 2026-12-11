@@ -666,8 +666,11 @@ This describes the code of the branch.
   behind an empty frame. `fetch_prices` sends the symbols with an empty answer
   again after a 60 s cool-down (at most 2 passes; a pass that recovers nothing
   ends it). On the paced session this happens only when the pacer counted a
-  fault (HTTP 429, HTTP 5xx or a transport error) during the fetch. An empty
-  HTTP 200 answer in a run without a fault is final (`no rows returned`).
+  fault during the fetch: a transport error, any HTTP status of 400 or more
+  except 404 (429, 401/403 of a bad crumb or cookie, 5xx), or a chart answer
+  with HTTP 200 whose body is not JSON (an outage page). In a run without a
+  fault an empty answer is final (`no rows returned`): HTTP 200 with a valid
+  empty chart answer, or HTTP 404 (Yahoo's answer for a symbol without data).
   Without a paced session every empty answer is retried.
 - **Full-universe acquisition.** `scripts/fetch_full_universe.py`
   (`application/universe_fetch.py`) uses the same quote sweep once in the parent

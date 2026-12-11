@@ -656,7 +656,7 @@ class YahooPacer:
         self.start_rate, self.pause_seconds, self.max_blocks = rate, pause_seconds, max_blocks
         self.reset_seconds, self.clock, self.sleep = reset_seconds, clock, sleep
         self.rate, self.blocks = rate, 0
-        self.faults = 0  # HTTP 429, 5xx and transport errors since start; never reset
+        self.faults = 0  # _faulty answers, HTTP 429 and transport errors since start; never reset
         self._lock = threading.Lock()
         self._next = self._block_start = self._pause_until = float("-inf")
 
@@ -697,7 +697,7 @@ class YahooPacer:
             self.rate = max(1.0, self.rate - 1.0)
 
     def fault(self) -> None:
-        """Record a transport error or an HTTP 5xx answer."""
+        """Record a transport error or a ``_faulty`` answer."""
         with self._lock:
             self.faults += 1
 
@@ -717,8 +717,9 @@ def _paced(session: Any, pacer: YahooPacer) -> Any:
             except Exception:
                 pacer.fault()
                 raise
-            if not _refused(response, kwargs.get("url", args[1] if len(args) > 1 else "")):
-                if (getattr(response, "status_code", None) or 0) >= 500:
+            url = kwargs.get("url", args[1] if len(args) > 1 else "")
+            if not _refused(response, url):
+                if _faulty(response, url):
                     pacer.fault()
                 return response
             pacer.blocked(sent_at)
@@ -726,6 +727,15 @@ def _paced(session: Any, pacer: YahooPacer) -> Any:
     session.request = request  # Session.get/post call self.request
     session.yahoo_pacer = pacer  # fetch_prices reads its fault count
     return session
+
+
+def _faulty(response: Any, url: object) -> bool:
+    """An answer yfinance turns into an empty frame that says nothing about the symbol: HTTP >= 400 except 404 (Yahoo's
+    answer for a symbol without data), or a chart answer whose body is not JSON (an outage page)."""
+    status = getattr(response, "status_code", None) or 0
+    if status >= 400:
+        return status != 404
+    return "/v8/finance/chart/" in str(url) and not getattr(response, "content", b"{")[:64].lstrip().startswith(b"{")
 
 
 def _refused(response: Any, url: object) -> bool:
