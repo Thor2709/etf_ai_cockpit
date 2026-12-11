@@ -83,10 +83,11 @@ class FakeYahoo:
 
     ``live``: Yahoo symbol -> (currency, time zone, quote type); any other symbol is unknown to Yahoo (half without a
     quote record, half with a shell record without a price) and its chart calls answer 404. ``refuse(kind, count)``
-    True answers HTTP 429. A quote call that asks for a symbol in ``fail_quotes`` answers HTTP 401 (no crumb)."""
+    True answers HTTP 429. A quote call that asks for a symbol in ``fail_quotes`` answers HTTP 401 (no crumb). The
+    chart has no bar on a day in ``holidays``."""
 
     def __init__(self, live, refuse=lambda kind, count: False):
-        self.live, self.refuse, self.sent, self.fail_quotes = live, refuse, [], set()
+        self.live, self.refuse, self.sent, self.fail_quotes, self.holidays = live, refuse, [], set(), set()
 
     @staticmethod
     def kind(url, params):
@@ -127,6 +128,7 @@ class FakeYahoo:
             first, after = (pd.Timestamp(int(params[key]), unit="s", tz="UTC").tz_convert(tz).tz_localize(None).normalize()
                             for key in ("period1", "period2"))
             days = pd.bdate_range(first, after - pd.Timedelta(days=1))
+            days = days[~days.isin(list(self.holidays))]
         else:
             days = pd.bdate_range(end="2026-12-10", periods=1)
         stamps = [int((day.tz_localize(tz) + pd.Timedelta(hours=9)).timestamp()) for day in days]
@@ -913,9 +915,10 @@ def test_yahoo_refusal_pauses_every_limiter_lowers_the_rate_and_the_fourth_block
     one.acquire("example.test")  # other hosts are not stopped
 
 
-def test_rate_limit_stop_leaves_items_resumable_and_resume_fetches_only_them(tmp_path, monkeypatch):
+def test_rate_limit_stop_leaves_items_resumable_and_only_missing_fetches_only_them(tmp_path, monkeypatch):
     monkeypatch.setattr(fetch, "_YAHOO_PAUSE_SECONDS", 0.01)
     fake = FakeYahoo(_LIVE, refuse=lambda kind, count: kind == "history" and count > 1)
+    fake.holidays = {pd.Timestamp("2026-11-26")}  # an exchange holiday in the window: no staged file is "covered"
     options = _yahoo_root(tmp_path, monkeypatch, fake)
 
     report = fetch.fetch_full_universe(options)
@@ -924,37 +927,39 @@ def test_rate_limit_stop_leaves_items_resumable_and_resume_fetches_only_them(tmp
     assert rows["GBP/EUR"]["status"] == "staged"  # FX comes first and gets the one answered history call
     limited = {key for key, row in rows.items() if row["status"] == "missing"}
     assert limited == {"EEE", "GGG", "HHH"} and report["missing"] == 3
-    assert all(rows[key]["reason"].startswith("rate_limited") for key in limited)
+    assert all(rows[key]["reason"].startswith("rate_limited") and "--only-missing" in rows[key]["reason"] for key in limited)
     assert len(list(options.staging.glob("*.parquet"))) == 1  # nothing staged for them
     assert sum(kind == "history" for kind, _ in fake.sent) <= 1 + 4  # 4 blocks, then no Yahoo call
 
     fake.refuse, fake.sent = (lambda kind, count: False), []
-    resumed = fetch.fetch_full_universe(replace(options, resume=True))
+    resumed = fetch.fetch_full_universe(replace(options, only_missing=True))
 
     assert sorted(symbol for kind, symbol in fake.sent if kind == "history") == ["EEE.DE", "GGG.DE", "HHH.L"]
     assert {row["identifier"]: row["status"] for row in resumed["rows"]} == {
         "GBP/EUR": "resumed_staging", "EEE": "staged", "GGG": "staged", "HHH": "staged"}
 
 
-def test_a_quote_sweep_that_answers_for_no_batch_stops_before_any_fetch_and_resume_fetches_all(tmp_path, monkeypatch):
+def test_a_quote_sweep_that_answers_for_no_batch_stops_before_any_fetch_and_only_missing_fetches_all(tmp_path, monkeypatch):
     fake = FakeYahoo(_LIVE)
-    fake.fail_quotes = set(_LIVE)
+    fake.fail_quotes, fake.holidays = set(_LIVE), {pd.Timestamp("2026-11-26")}  # an exchange holiday in the window
     options = _yahoo_root(tmp_path, monkeypatch, fake)
 
-    report = fetch.fetch_full_universe(options)
+    report = fetch.fetch_full_universe(replace(options, promote=True))
 
     assert report["quote_sweep"] == "failed"
     assert "401" in report["message"] and "nothing was fetched" in report["message"]
-    assert "--resume" in report["message"]
+    assert "--only-missing" in report["message"] and "--resume" not in report["message"]
+    assert report["promotion"].startswith("skipped")
     assert not any(kind == "history" or kind.startswith("chart") for kind, _ in fake.sent)
     assert {row["status"] for row in report["rows"]} == {"missing"} and report["missing"] == 4
     assert not list(options.staging.glob("*.parquet"))
     assert json.loads((options.staging / "report.json").read_text())["quote_sweep"] == "failed"
 
     fake.fail_quotes, fake.sent = set(), []
-    resumed = fetch.fetch_full_universe(replace(options, resume=True))
+    resumed = fetch.fetch_full_universe(replace(options, only_missing=True))
 
     assert {row["status"] for row in resumed["rows"]} == {"staged"} and resumed["missing"] == 0
+    assert resumed["quote_sweep"] == "ok"  # the new run's sweep state, not the failure of the run before
     assert sorted(symbol for kind, symbol in _price_calls(fake) if kind == "history") == ["EEE.DE", "GGG.DE", "HHH.L"]
 
 
@@ -966,7 +971,51 @@ def test_a_failed_batch_among_answered_ones_keeps_history_calls_with_per_symbol_
     report = fetch.fetch_full_universe(options)
 
     calls = Counter(_price_calls(fake))
-    assert "quote_sweep" not in report
+    assert report["quote_sweep"] == "ok"
     assert calls[("history", "HHH.L")] == 1 and calls[("chart range=1d", "HHH.L")] == 1  # time zone looked up as before
     assert not any(kind == "chart range=1d" for kind, symbol in calls if symbol in {"EEE.DE", "GGG.DE"})
     assert {row["identifier"] for row in report["rows"] if row["status"] == "staged"} == {"GBP/EUR", "EEE", "GGG", "HHH"}
+
+
+def test_a_fourth_block_during_the_quote_sweep_reports_rate_limited_rows(tmp_path, monkeypatch):
+    monkeypatch.setattr(fetch, "_YAHOO_PAUSE_SECONDS", 0.01)
+    fake = FakeYahoo(_LIVE, refuse=lambda kind, count: kind == "quote")
+    options = _yahoo_root(tmp_path, monkeypatch, fake)
+
+    report = fetch.fetch_full_universe(options)
+
+    assert report["quote_sweep"] == "failed"
+    assert {row["reason"].split(":")[0] for row in report["rows"]} == {"rate_limited"}
+    assert "rate_limited" in report["message"] and "cookie" not in report["message"]
+    assert not any(kind == "history" for kind, _ in fake.sent)
+
+
+def test_a_corrupt_limiter_state_starts_the_next_run_with_a_70_s_pause(tmp_path):
+    clock = _Clock()
+    limiter = fetch.SharedHostLimiter(tmp_path, 1.0, clock=clock, sleep=clock.sleep)
+    limiter._paths("query1.finance.yahoo.com")[1].write_text('{"next": 10')  # a process killed inside the write
+
+    limiter.new_run()
+    start = clock()
+    limiter.acquire("query1.finance.yahoo.com")
+
+    assert clock() - start == pytest.approx(70.0)  # a block may have been in the lost write: wait it out once
+    assert not limiter.exhausted()
+
+
+def test_an_unknown_symbol_with_a_recent_stored_bar_still_gets_its_history_call(tmp_path, monkeypatch):
+    fake = FakeYahoo(_LIVE)
+    options = _yahoo_root(tmp_path, monkeypatch, fake, dead=2)
+    known = pd.Timestamp("2026-12-01T12:00:00Z")
+    _commit(tmp_path, pd.DataFrame({  # D0 traded 4 days before the window end, D1 a month before
+        "date": pd.to_datetime(["2026-12-05", "2026-11-09"]), "etf_id": ["D0", "D1"], "open": 10.0, "high": 12.0,
+        "low": 9.0, "close": 11.0, "adjusted_close": 10.5, "volume": 100, "currency": "EUR", "is_adjusted": True,
+        "source": "fake", "dividends": 0.0, "stock_splits": 0.0, "fetched_at": known, "available_at": known}))
+
+    report = fetch.fetch_full_universe(options)
+
+    status = {row["identifier"]: row["status"] for row in report["rows"]}
+    assert status["D1"] == "unknown_to_yahoo"
+    assert status["D0"] == "missing"  # sent to the workers; the fake has no history for it
+    assert ("chart range=1d", "D0.DE") in fake.sent  # per-symbol lookups, as for a failed batch
+    assert not any(symbol == "D1.DE" for kind, symbol in fake.sent if kind != "quote")

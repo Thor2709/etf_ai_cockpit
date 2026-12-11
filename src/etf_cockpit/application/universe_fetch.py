@@ -121,9 +121,12 @@ class SharedHostLimiter:
         key = hashlib.sha256(_bucket(host).encode()).hexdigest()
         return self.directory / f"{key}.guard", self.directory / f"{key}.json"
 
-    @staticmethod
-    def _load(state: Path) -> dict:
-        data = json.loads(state.read_text()) if state.exists() else {}
+    def _load(self, state: Path) -> dict:
+        try:
+            data = json.loads(state.read_text()) if state.exists() else {}
+        except ValueError:
+            # A process died inside the write; that write may have recorded a block: wait one full pause to be safe.
+            return {"next": self.clock() + _YAHOO_PAUSE_SECONDS}
         return data if isinstance(data, dict) else {"next": data}  # a bare number: the format before the Yahoo bucket
 
     def acquire(self, host: str) -> float:
@@ -508,7 +511,7 @@ def _limiter(options: FetchOptions) -> SharedHostLimiter:
     return SharedHostLimiter(options.staging / "limiter", options.rate_per_host, yahoo_rate=options.yahoo_rate)
 
 
-_RATE_LIMITED = "rate_limited: Yahoo blocked this IP 4 times; no rows fetched, resumable"
+_RATE_LIMITED = "rate_limited: Yahoo blocked this IP 4 times; no rows fetched; run again with --only-missing"
 
 
 def _worker(items, options, start, end, result_path, factory, quotes=None):
@@ -715,6 +718,7 @@ def fetch_full_universe(options: FetchOptions, *, provider_factory=ProviderChain
                 raise ValueError("--only-missing report contains duplicate items")
             report = {**previous_report, **report}
             report.pop("message", None)
+            report.pop("quote_sweep", None)  # the state of this run's sweep, not of the run before
             current_keys = {(item.kind, item.identifier) for item in items}
             report["rows"] = [row for key, row in previous.items() if key not in current_keys]
             report["selected"] = sum(previous.get((item.kind, item.identifier), {}).get("status") == "missing"
@@ -774,19 +778,34 @@ def fetch_full_universe(options: FetchOptions, *, provider_factory=ProviderChain
             try:
                 if callable(getattr(sweeper, "quote_sweep", None)):
                     quotes, unknown = sweeper.quote_sweep(pending)
+                    report["quote_sweep"] = "ok"
             except QuoteSweepFailed as exc:
                 # Without any quote the run would fall back to per-symbol lookups for the whole universe: stop instead.
-                reason = f"Yahoo quote sweep answered for no batch ({redact_text(str(exc))})"
+                if limiter.exhausted():
+                    reason = message = _RATE_LIMITED + " after the block ends"
+                else:
+                    reason = f"Yahoo quote sweep answered for no batch ({redact_text(str(exc))}); not fetched, resumable"
+                    message = (f"Yahoo quote sweep answered for no batch ({redact_text(str(exc))}); nothing was fetched; "
+                               "fix the Yahoo cookie/crumb and run again with --only-missing")
                 report["rows"].extend({"kind": item.kind, "identifier": item.identifier, "status": "missing",
-                                       "reason": reason + "; not fetched, resumable", "dropped_rows": []} for item in pending)
+                                       "reason": reason, "dropped_rows": []} for item in pending)
                 report["rows"].sort(key=lambda row: (row["kind"], row["identifier"]))
                 report.update(quote_sweep="failed", missing=sum(row["status"] == "missing" for row in report["rows"]),
-                              message=reason + "; nothing was fetched; fix the Yahoo cookie/crumb and run again with --resume")
+                              message=message)
+                if options.promote:
+                    report["promotion"] = "skipped: nothing was fetched (quote sweep failed)"
                 atomic_write_bytes(options.staging / "report.json", json.dumps(report, indent=2).encode(), validator=_json_validator)
                 return report
             finally:
                 if callable(getattr(sweeper, "close", None)):
                     sweeper.close()
+        if unknown:
+            # As the daily refresh's always_fetch: an instrument with a stored bar in the last 10 days of the window
+            # gets its history call (per-symbol lookups) even when the quote does not know it.
+            recent = _read_prices(options.root / "data/validated/prices/prices_daily.parquet",
+                                  [item for item in pending if item.kind == "prices" and item.identifier in unknown],
+                                  end - timedelta(days=10), end)
+            unknown -= set(recent["etf_id"].astype(str)) if "etf_id" in recent else set()
         report["rows"].extend({"kind": item.kind, "identifier": item.identifier, "status": "unknown_to_yahoo",
                                "reason": "no Yahoo quote record or price; no history call", "dropped_rows": []}
                               for item in pending if item.identifier in unknown and item.kind == "prices")

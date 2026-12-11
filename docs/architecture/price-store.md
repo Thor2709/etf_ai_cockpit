@@ -644,17 +644,24 @@ This describes the code of the branch.
   (`application/universe_fetch.py`) uses the same quote sweep once in the parent
   process when Yahoo is the only price provider. An unknown symbol gets the
   status `unknown_to_yahoo` and no history call; `--only-missing` does not select
-  it. Each live symbol gets one history call, with time zone and currency from
-  its quote. When no quote batch answers (no crumb, HTTP 401/403, network), the
-  run stops before any worker starts: nothing is fetched, all instruments stay
-  `missing` and resumable, and the report has `quote_sweep: failed` with the
-  reason. The symbols of one failed batch among answered ones still get their
-  history call, with per-symbol lookups. The pacing is `SharedHostLimiter`, because its file lock holds over
-  all worker processes: all Yahoo hosts share one bucket at `--yahoo-rate`
-  (default 8 calls per second) with the block rules of the pacer above, but
-  without the 600 s reset. After 4 blocks the remaining instruments are
-  `missing` with a `rate_limited` reason, and `--resume` fetches only them.
-  `--rate-per-host` is for the other hosts.
+  it. As with `always_fetch`, an unknown instrument with a stored bar in the last
+  10 days of the window still gets its history call, with per-symbol lookups.
+  Each live symbol gets one history call, with time zone and currency from its
+  quote. When no quote batch answers (no crumb, HTTP 401/403, network), the run
+  stops before any worker starts: nothing is fetched or promoted, all
+  instruments stay `missing`, and the report has `quote_sweep: failed` with the
+  reason (`rate_limited` when the cause is the 4th block). The symbols of one
+  failed batch among answered ones still get their history call, with
+  per-symbol lookups. The pacing is `SharedHostLimiter`, because its file lock
+  holds over all worker processes: all Yahoo hosts share one bucket at
+  `--yahoo-rate` (default 8 calls per second) with the block rules of the pacer
+  above, but without the 600 s reset. A corrupt state file starts with one 70 s
+  pause. After 4 blocks the remaining instruments are `missing` with a
+  `rate_limited` reason. Continue a stopped run with `--only-missing`: it
+  fetches only the `missing` rows and keeps the staged files. `--resume` keeps a
+  staged file only if it has every weekday of the window (holidays included),
+  so after a stop it fetches nearly everything again. `--rate-per-host` is for
+  the other hosts.
 
 A failed or unknown symbol is not a zero-filled row. It gets no rows in the
 delta.
