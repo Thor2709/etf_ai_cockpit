@@ -145,7 +145,7 @@ def test_forward_price_readiness_uses_recorded_completion_cutoff() -> None:
     completed = f"{DAYS[1]}T01:00:00Z"
     inputs.prices.loc[rows, "known_at"] = completed
     inputs.history.loc[inputs.history["as_of_date"].eq(START.isoformat()), "provenance"] = "forward_nightly"
-    inputs.history["created_at"] = completed
+    inputs.history["run_completed_at"] = completed  # the column the forward run writes (daily_paper.py:9)
     report = gate.evaluate_readiness(inputs, START, START, _thresholds(), every=1)
     assert report.passed
 
