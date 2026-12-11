@@ -6,36 +6,33 @@ from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 
-from etf_cockpit.app.pages import backtests, paper_bots, training_centre
+from etf_cockpit.app.pages import _lab_style, backtests, paper_bots, training_centre
 from etf_cockpit.portfolio.paper_trading import ShadowCostPolicy
 from tests.test_remediation_20261209_wp24 import _cash, _check, _flat_130, _flow, _shadow
 
 
-def _panel_keys(monkeypatch) -> list[str]:
-    """Build the page once and return the keys that `panel` gave, in call order."""
-    keys: list[str] = []
-    real = training_centre.panel
+def _scope_seen_during_a_build(monkeypatch) -> str:
+    """The page name that `_lab_style` holds while `training_centre_page` runs."""
+    seen: list[str] = []
 
-    def record(*args, **kwargs):
-        built = real(*args, **kwargs)
-        keys.append(built.key)
-        return built
+    def list_workflows(_self, limit=100):
+        seen.append(str(_lab_style._SCOPE["page"]))
+        return ()
 
-    monkeypatch.setattr(training_centre, "panel", record)
     monkeypatch.setattr(training_centre, "load_training_evidence", lambda _root: {})
     monkeypatch.setattr(training_centre, "load_optimisation_evidence", lambda _root: {"trials": (), "summaries": ()})
-    monkeypatch.setattr(training_centre.DurableJobScheduler, "list_workflows", lambda _self, limit=100: ())
+    monkeypatch.setattr(training_centre.DurableJobScheduler, "list_workflows", list_workflows)
     training_centre.training_centre_page(SimpleNamespace(go=lambda _route: None), SimpleNamespace(snapshot=None))
-    return keys
+    return seen[0]
 
 
 def test_l12_1_the_scope_is_on_the_page_builder_not_the_sort_key(monkeypatch) -> None:
-    # T-L12 (AUD-040.a): the decorator wraps the page builder.
+    # T-L12 (AUD-040.a): the decorator wraps the page builder. Present: the scope is "lab" during the build.
+    # The page builds no `panel` today (its panel helpers have no caller), so the scope is read directly.
     assert not hasattr(training_centre._step_key, "__wrapped__")
     assert hasattr(training_centre.training_centre_page, "__wrapped__")
-    first, second = _panel_keys(monkeypatch), _panel_keys(monkeypatch)
-    assert first and first == second
-    assert all(key.startswith("lab.panel.training_centre.") for key in first)
+    assert _scope_seen_during_a_build(monkeypatch) == "training_centre"
+    assert _lab_style._SCOPE["page"] == "lab"
 
 
 def test_l12_2_the_dead_legacy_builders_are_deleted() -> None:
