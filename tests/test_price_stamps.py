@@ -8,7 +8,7 @@ from datetime import date, datetime, timedelta, timezone
 import pandas as pd
 
 from etf_cockpit.application import universe_fetch as fetch
-from etf_cockpit.data import import_pipeline
+from etf_cockpit.data import duckdb_store, import_pipeline
 from etf_cockpit.data.providers import ManualLocalFileProvider, ProviderResult
 from etf_cockpit.portfolio import paper_bots
 from etf_cockpit.portfolio.paper_bots_execution import PRICE_FILE_RELATIVE, PriceBook
@@ -90,7 +90,7 @@ def test_local_file_import_has_no_action_evidence(tmp_path):
 
     _commit(ManualLocalFileProvider().import_file(source, "prices"), tmp_path)
 
-    stored = pd.read_parquet(tmp_path / PRICE_FILE_RELATIVE)
+    stored = duckdb_store.load_prices(tmp_path / PRICE_FILE_RELATIVE)
     assert stored["actions_evidenced"].dtype == bool
     assert not stored["actions_evidenced"].any()
 
@@ -101,7 +101,7 @@ def test_local_file_claiming_action_evidence_stores_false(tmp_path):
 
     _commit(ManualLocalFileProvider().import_file(source, "prices"), tmp_path)
 
-    assert not pd.read_parquet(tmp_path / PRICE_FILE_RELATIVE)["actions_evidenced"].any()
+    assert not duckdb_store.load_prices(tmp_path / PRICE_FILE_RELATIVE)["actions_evidenced"].any()
 
 
 def test_instrument_id_only_file_commits_twice_and_keeps_stamps(tmp_path):
@@ -110,10 +110,10 @@ def test_instrument_id_only_file_commits_twice_and_keeps_stamps(tmp_path):
     result = ProviderResult("manual_local_file", "prices", "ok", "local file", frame)
 
     _commit(result, tmp_path)
-    first = pd.read_parquet(tmp_path / PRICE_FILE_RELATIVE)
+    first = duckdb_store.load_prices(tmp_path / PRICE_FILE_RELATIVE)
     _commit(result, tmp_path)
 
-    second = pd.read_parquet(tmp_path / PRICE_FILE_RELATIVE)
+    second = duckdb_store.load_prices(tmp_path / PRICE_FILE_RELATIVE)
     assert second["known_at"].tolist() == first["known_at"].tolist()
 
 
@@ -191,7 +191,7 @@ def test_no_bar_known_after_the_cutoff_reaches_price_book_or_optimiser(tmp_path,
 
 def test_rollback_keeps_the_stamps_of_the_restored_bars(tmp_path):
     _commit(_result(_frame()), tmp_path)
-    first = pd.read_parquet(tmp_path / PRICE_FILE_RELATIVE)
+    first = duckdb_store.load_prices(tmp_path / PRICE_FILE_RELATIVE)
     _commit(_result(_frame(closes=(100.0, 101.0, 105.0))), tmp_path)
 
     import_pipeline.rollback_latest_price_import(
@@ -200,7 +200,7 @@ def test_rollback_keeps_the_stamps_of_the_restored_bars(tmp_path):
         snapshots_dir=tmp_path / "data" / "snapshots" / "prices",
     )
 
-    restored = pd.read_parquet(tmp_path / PRICE_FILE_RELATIVE)
+    restored = duckdb_store.load_prices(tmp_path / PRICE_FILE_RELATIVE)
     assert restored["close"].tolist() == [100.0, 101.0, 102.0]
     assert restored["known_at"].tolist() == first["known_at"].tolist()
     assert restored["available_at"].tolist() == first["available_at"].tolist()

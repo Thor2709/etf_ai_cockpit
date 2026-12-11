@@ -16,7 +16,8 @@ from etf_cockpit.application.data_service import (
     _carry_forward_failed_instruments,
     _unused_quarantine_path,
 )
-from etf_cockpit.data.import_pipeline import commit_price_import, stamp_price_availability
+from etf_cockpit.data.duckdb_store import load_prices, price_store_digest
+from etf_cockpit.data.import_pipeline import commit_price_import
 from etf_cockpit.data.price_quarantine import quarantine_invalid_ohlc
 from etf_cockpit.data.provenance import metadata_from_frame, sha256_dataframe
 from etf_cockpit.data.providers import ManualLocalFileProvider, ProviderResult
@@ -140,10 +141,9 @@ def test_quarantine_recomputes_checksum_and_commit_persists_the_filtered_checksu
         raw_dir=tmp_path / "raw",
         snapshots_dir=tmp_path / "snap",
     )
-    persisted = pd.read_parquet(commit.clean_path)
-    # The persisted frame is the filtered frame plus its per-bar stamps (C1).
-    stamped = stamp_price_availability(None, clean.data, retrieved_at=persisted["known_at"].iloc[0].to_pydatetime())
-    assert commit.checksum == sha256_dataframe(stamped) != sha256_dataframe(clean.data)
+    persisted = load_prices(commit.compatibility_path)
+    # The checksum is the digest of the committed month store, never the stale metadata checksum.
+    assert commit.checksum == price_store_digest(commit.compatibility_path) != original_checksum
     meta = pd.read_json(commit.metadata_path, typ="series")
     assert meta["checksum"] == commit.checksum
     assert meta["metadata"]["checksum"] == commit.checksum
@@ -171,7 +171,7 @@ def test_prices_and_metadata_are_published_in_one_atomic_group(tmp_path, monkeyp
     )
     assert len(seen) == 1
     assert any(name.endswith("_prices_metadata.json") for name in seen[0])
-    assert seen[0].count("prices.parquet") == 2
+    assert "manifest.json" in seen[0]
 
 
 def test_same_day_quarantine_never_overwrites_an_earlier_one(tmp_path):

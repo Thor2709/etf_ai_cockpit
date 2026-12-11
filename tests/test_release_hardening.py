@@ -12,6 +12,7 @@ from etf_cockpit.chatgpt_bridge import export_pack as export_module
 from etf_cockpit.chatgpt_bridge import import_audit as import_module
 from etf_cockpit.core.config import ModelRuntimeConfig, ProviderSection, load_config, save_provider_settings
 from etf_cockpit.core.types import DataQualityReport
+from etf_cockpit.data.duckdb_store import load_prices
 from etf_cockpit.data.fx_data import commit_fx_import
 from etf_cockpit.data.import_pipeline import commit_price_import, rollback_latest_price_import
 from etf_cockpit.data.manual_notes import commit_manual_news_import
@@ -134,15 +135,15 @@ def test_three_rapid_price_imports_keep_unique_audit_and_snapshot_files(tmp_path
     commits = [commit_price_import(result, **kwargs) for _ in range(2)]
 
     first = commits[0]
-    assert first.raw_path.exists() and first.clean_path.exists()
-    assert first.compatibility_path.exists() and first.metadata_path.exists()
+    assert first.raw_path.exists() and first.clean_path.exists()  # clean_path: the month store's manifest
+    assert first.metadata_path.exists()
     assert first.previous_snapshot_path is None
     assert commits[1].previous_snapshot_path is not None and commits[1].previous_snapshot_path.exists()
 
     commits.append(commit_price_import(result, **kwargs))
     assert len({commit.raw_path for commit in commits}) == 3
     assert len({commit.metadata_path for commit in commits}) == 3
-    assert len({commit.previous_snapshot_path for commit in commits[1:]}) == 2
+    assert all(commit.previous_snapshot_path.name == "manifest.previous.json" for commit in commits[1:])
 
 
 def test_price_import_rollback_restores_previous_snapshot(tmp_path) -> None:
@@ -180,11 +181,12 @@ def test_price_import_rollback_restores_previous_snapshot(tmp_path) -> None:
         clean_path=clean_path,
         snapshots_dir=snapshots_dir,
     )
-    restored = pd.read_parquet(compatibility_path)
+    restored = load_prices(compatibility_path).sort_values(["etf_id", "date"], kind="stable")
+    expected = original.assign(date=pd.to_datetime(original["date"]).dt.date).sort_values(["etf_id", "date"], kind="stable")
 
     assert rollback.current_snapshot_path is not None
     assert rollback.current_snapshot_path.exists()
-    assert restored["adjusted_close"].round(8).tolist() == original["adjusted_close"].round(8).tolist()
+    assert restored["adjusted_close"].round(8).tolist() == expected["adjusted_close"].round(8).tolist()
 
 
 def test_manual_news_import_writes_clean_snapshot_and_forces_non_executable(tmp_path) -> None:
