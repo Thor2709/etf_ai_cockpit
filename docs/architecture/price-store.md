@@ -156,7 +156,11 @@ and one stamped month are in memory.
      session) that the delta holds, plus the delta rows of the month.
    - Whole-store mode: the new rows are the incoming rows of the month. A month
      without incoming rows is dropped.
-   - Stamp the new rows against the stored month (`stamp_price_availability`).
+   - Stamp the new rows against the stored month (the rule of
+     `stamp_price_availability`). In delta mode only the rows of the affected
+     instruments are stamped: those in `replace_ids`, those with delta rows in
+     the month, and those whose carried last bar changed. The rows of all other
+     instruments keep their stored stamps.
    - Write the part (`write_price_part`: sorted by instrument and date, in row
      groups of `PRICE_ROW_GROUP_ROWS` rows). If the sha256 of the new bytes
      equals the stored entry, keep the old entry and write nothing.
@@ -191,12 +195,12 @@ per instrument (session and `adjusted_close`) of the old and of the new store
 
 - Before the first touched month the two stores are equal. A bar that is needed
   from there is read back month by month, newest first, only for the
-  instruments that miss it (`_bars_before`).
+  instruments that are stamped and miss it (`_bars_before`).
 - For an untouched month in delta mode, the carried bars of its instruments are
-  compared (`_same_bars`). If they are equal, the month keeps its entry. If a
+  compared (`_changed_bars`). If they are equal, the month keeps its entry. If a
   carried bar differs (the delta changed the last bar of an earlier month), the
-  month is restamped like a touched month, because the return of its first
-  session may have changed.
+  instruments with a different bar are restamped in that month, because the
+  return of their first session may have changed.
 
 Adjusted values are stored as fetched. When a dividend or split makes the
 provider rewrite the history of one instrument, the refresh replaces that
