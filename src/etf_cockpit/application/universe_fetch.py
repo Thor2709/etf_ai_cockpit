@@ -38,15 +38,17 @@ from etf_cockpit.core.config import load_config
 from etf_cockpit.core.file_guard import persistent_file_guard
 from etf_cockpit.core.http_fetch import requests_get_checked, same_host_https
 from etf_cockpit.core.session_log import redact_text
+from etf_cockpit.data.duckdb_store import load_prices, price_store_exists
 from etf_cockpit.data.fx_data import validate_fx_rates
 from etf_cockpit.data.import_pipeline import (
     _json_validator,
     _parquet_bytes,
     _parquet_validator,
     _metadata_to_json,
-    stamp_price_availability,
+    commit_price_import,
 )
 from etf_cockpit.data.provenance import metadata_from_frame, sha256_dataframe
+from etf_cockpit.data.providers import ProviderResult
 from etf_cockpit.data.universe_store import load_universe
 from etf_cockpit.data.validation import validate_prices
 
@@ -477,11 +479,19 @@ def _validated_stage(stage: Path, item: FetchItem, start: date, end: date) -> pd
     return frame
 
 
-def promote_staging(options: FetchOptions, rows: list[dict], items: list[FetchItem], revision: str) -> None:
-    """One serial merge and durable atomic publication using the import writer.
+def _read_prices(path: Path, items: list[FetchItem], start: date, end: date) -> pd.DataFrame:
+    """The stored rows of the price ``items`` in ``start``..``end`` (the month store of ``path``); empty without a store."""
 
-    Raw evidence, previous snapshots, prices, FX and metadata share a transaction.
-    Its optimistic precondition also detects writers outside this CLI's guard.
+    ids = [item.identifier for item in items if item.kind == "prices"]
+    return load_prices(path, etf_ids=ids, start=start, end=end) if price_store_exists(path) else pd.DataFrame()
+
+
+def promote_staging(options: FetchOptions, rows: list[dict], items: list[FetchItem], revision: str) -> None:
+    """One serial merge and durable publication.
+
+    Prices are one delta commit through ``commit_price_import``: the staged rows upsert by (instrument, session) and
+    every other stored row stays. FX, its raw evidence, previous snapshot and metadata share one transaction after it;
+    its optimistic precondition also detects writers outside this CLI's guard.
     """
     start, end = options.window()
     root = options.root
@@ -492,9 +502,9 @@ def promote_staging(options: FetchOptions, rows: list[dict], items: list[FetchIt
         prices_path = _destination(root, "data/validated/prices/prices_daily.parquet")
         clean_path = _destination(root, "data/clean/prices.parquet")
         fx_path = _destination(root, "data/clean/fx.parquet")
-        originals = {path: path.read_bytes() if path.exists() else None for path in (prices_path, clean_path, fx_path)}
+        originals = {fx_path: fx_path.read_bytes() if fx_path.exists() else None}
         frames = {"prices": [], "fx": []}
-        resumed = _coverage_groups({"prices": _read(prices_path), "fx": _read(fx_path)}) if any(row["status"] == "resumed_canonical" for row in rows) else {}
+        resumed = _coverage_groups({"prices": _read_prices(prices_path, items, start, end), "fx": _read(fx_path)}) if any(row["status"] == "resumed_canonical" for row in rows) else {}
         for row in rows:
             if row["status"] == "resumed_canonical":
                 item = by_key[(row["kind"], row["identifier"])]
@@ -507,53 +517,52 @@ def promote_staging(options: FetchOptions, rows: list[dict], items: list[FetchIt
             stage = options.staging / f"{item.key}.parquet"
             frame = _validated_stage(stage, item, start, end)
             frames[item.kind].append(frame)
-        extra, merged = [], {}
+        extra, prices = [], None
         now = datetime.now(timezone.utc)
         timestamp = now.strftime("%Y%m%dT%H%M%S%fZ")
         for kind, batches in frames.items():
             if not batches:
                 continue
             incoming = pd.concat(batches, ignore_index=True)
-            canonical = prices_path if kind == "prices" else fx_path
-            stored = _read(canonical)
-            date_column, id_column = ("date", "etf_id") if kind == "prices" else ("as_of_date", "pair")
-            combined = pd.concat([stored, incoming], ignore_index=True) if not stored.empty else incoming
-            combined[date_column] = pd.to_datetime(combined[date_column])
-            combined = combined.drop_duplicates([id_column, date_column], keep="last").sort_values([id_column, date_column]).reset_index(drop=True)
+            raw_checksum = sha256_dataframe(incoming)
+            provenance = {"raw_checksum": raw_checksum, "universe_revision": revision, "execution_allowed": False,
+                          "sources": sorted(incoming["source"].astype(str).unique().tolist()),
+                          "requested_start": start.isoformat(), "requested_end": end.isoformat()}
             if kind == "prices":
-                # Stored-only bars pass as unchanged, so they keep (or recover) their stamps (C1).
-                combined = stamp_price_availability(stored if not stored.empty else None, combined, retrieved_at=now)
-            merged[kind] = combined
+                # The commit stamps per bar as stamp_price_availability (C1) and writes its own raw copy, metadata and
+                # previous manifest; this run's provenance travels in the metadata notes.
+                prices = ProviderResult("universe_fetch", "prices", "ok", "full-universe fetch promotion", incoming, metadata_from_frame(
+                    incoming, source_name="universe_fetch", source_type="prices", as_of_date=incoming["date"].max().date(),
+                    currency="mixed", provider_or_manual_source="per-row provider provenance; full-universe fetch",
+                    notes=json.dumps({**provenance, "availability": "per-bar ingested_at/known_at/available_at/actions_evidenced "
+                                      "from stamp_price_availability (C1)"}, sort_keys=True),
+                ))
+                continue
+            stored = _read(fx_path)
+            combined = pd.concat([stored, incoming], ignore_index=True) if not stored.empty else incoming
+            combined["as_of_date"] = pd.to_datetime(combined["as_of_date"])
+            combined = combined.drop_duplicates(["pair", "as_of_date"], keep="last").sort_values(["pair", "as_of_date"]).reset_index(drop=True)
             payload = _parquet_bytes(combined)
             checksum = sha256_dataframe(combined)
-            raw_checksum = sha256_dataframe(incoming)
             snapshot_dir = f"data/snapshots/{kind}"
             raw_path = _destination(root, f"data/raw/{kind}/{timestamp}_{raw_checksum[:12]}_{kind}.parquet")
             extra.append(AtomicWriteRequest(raw_path, _parquet_bytes(incoming), _parquet_validator(len(incoming))))
             previous = None
-            if originals[canonical] is not None:
-                previous = _destination(root, f"{snapshot_dir}/{timestamp}_previous_{canonical.name}")
-                extra.append(AtomicWriteRequest(previous, originals[canonical], _parquet_validator(len(stored))))
+            if originals[fx_path] is not None:
+                previous = _destination(root, f"{snapshot_dir}/{timestamp}_previous_{fx_path.name}")
+                extra.append(AtomicWriteRequest(previous, originals[fx_path], _parquet_validator(len(stored))))
             metadata = {"dataset_type": kind, "provider_name": "universe_fetch", "rows": len(combined), "checksum": checksum,
-                        "raw_path": str(raw_path), "clean_path": str(clean_path if kind == "prices" else fx_path),
-                        "raw_checksum": raw_checksum,
-                        "compatibility_path": str(prices_path) if kind == "prices" else None,
+                        "raw_path": str(raw_path), "clean_path": str(fx_path), "compatibility_path": None,
                         "previous_snapshot_path": str(previous) if previous else None,
                         "metadata": _metadata_to_json(metadata_from_frame(
                             combined, source_name="universe_fetch", source_type=kind,
-                            as_of_date=combined[date_column].max().date(), currency="mixed",
+                            as_of_date=combined["as_of_date"].max().date(), currency="mixed",
                             provider_or_manual_source="per-row provider provenance; full-universe fetch",
                         )),
-                        "universe_revision": revision, "execution_allowed": False,
-                        "sources": sorted(incoming["source"].astype(str).unique().tolist()),
-                        "requested_start": start.isoformat(), "requested_end": end.isoformat(),
-                        "availability": ("per-bar ingested_at/known_at/available_at/actions_evidenced from "
-                                         "stamp_price_availability (C1)" if kind == "prices"
-                                         else "per-row fetched_at/ingested_at/available_at retained")}
+                        **provenance, "availability": "per-row fetched_at/ingested_at/available_at retained"}
             meta_path = _destination(root, f"{snapshot_dir}/{timestamp}_{checksum[:12]}_{kind}_metadata.json")
             extra.append(AtomicWriteRequest(meta_path, json.dumps(metadata, indent=2).encode(), _json_validator))
-            if kind == "fx":
-                extra.append(AtomicWriteRequest(fx_path, payload, _parquet_validator(len(combined))))
+            extra.append(AtomicWriteRequest(fx_path, payload, _parquet_validator(len(combined))))
 
         def precondition():
             if load_universe(root).revision != revision:
@@ -562,10 +571,12 @@ def promote_staging(options: FetchOptions, rows: list[dict], items: list[FetchIt
                 if (path.read_bytes() if path.exists() else None) != original:
                     raise ValueError("canonical store changed before promotion")
 
-        if "prices" in merged:
-            # Same serialization and atomic group path used by commit_price_import.
-            payload = _parquet_bytes(merged["prices"])
-            extra.extend(AtomicWriteRequest(path, payload, _parquet_validator(len(merged["prices"]))) for path in (prices_path, clean_path))
+        if prices is not None:
+            precondition()
+            # A delta (replace_ids empty): the staged rows upsert by (instrument, session), every other stored row stays.
+            commit_price_import(prices, clean_path=clean_path, compatibility_path=prices_path,
+                                raw_dir=_destination(root, "data/raw/prices"),
+                                snapshots_dir=_destination(root, "data/snapshots/prices"), replace_ids=())
         atomic_write_group(extra, precondition=precondition)
 
 
@@ -606,7 +617,8 @@ def fetch_full_universe(options: FetchOptions, *, provider_factory=ProviderChain
                 return report
         canonical = {"prices": pd.DataFrame(), "fx": pd.DataFrame()}
         if options.resume or any(row["status"] == "resumed_canonical" for row in previous.values()):
-            canonical = {"prices": _read(options.root / "data/validated/prices/prices_daily.parquet"), "fx": _read(options.root / "data/clean/fx.parquet")}
+            canonical = {"prices": _read_prices(options.root / "data/validated/prices/prices_daily.parquet", items, start, end),
+                         "fx": _read(options.root / "data/clean/fx.parquet")}
         canonical = _coverage_groups(canonical)
         for item in items:
             stage = options.staging / f"{item.key}.parquet"

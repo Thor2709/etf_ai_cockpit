@@ -205,7 +205,7 @@ def _build_financial_projection_from_evidence(
         pillar3_evidence(root, instrument_id, cutoff, target_period=requested_period or statements.get("period_end")),
     )
     valuation_currency = _valuation_currency(valuation_assumptions, context, ec_facts)
-    from etf_cockpit.data.duckdb_store import load_prices, price_store_digest
+    from etf_cockpit.data.duckdb_store import load_prices, price_store_digest, price_store_exists
 
     price_path = root / "data" / "validated" / "prices" / "prices_daily.parquet"
     if price_store_digest(price_path) is None:  # no month store: the single file of older roots and fixtures
@@ -217,7 +217,7 @@ def _build_financial_projection_from_evidence(
         "reason_code": "decision_price_store_missing",
         "execution_allowed": False,
     }
-    if price_path.is_file() or price_store_digest(price_path) is not None:
+    if price_store_exists(price_path):
         try:
             # One instrument: every use below filters to it. All columns and dates stay: the code adapts to the
             # columns present (known_at, volume, dividends) and a single-file store may hold its dates as text.

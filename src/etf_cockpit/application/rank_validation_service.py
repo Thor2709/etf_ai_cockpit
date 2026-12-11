@@ -65,7 +65,7 @@ from etf_cockpit.analysis.stock_labels import sector_label
 from etf_cockpit.analysis.stock_universe import StockRecord, build_universe_evidence
 from etf_cockpit.core.code_digest import code_digest
 from etf_cockpit.core.paths import CONFIG_DIR
-from etf_cockpit.data.duckdb_store import load_prices, price_manifest_path, read_price_manifest
+from etf_cockpit.data.duckdb_store import load_prices, read_price_manifest, stored_price_columns
 from etf_cockpit.data.ecb_cash import CASH_RATES_FILE, forward_cash_returns
 from etf_cockpit.data.local_storage import TransactionalStore
 from etf_cockpit.data.fx_data import EurRateBook, load_fx_rates, major_currency
@@ -141,11 +141,9 @@ def _read_prices(path: Path) -> pd.DataFrame:
     manifest = read_price_manifest(path) if path.suffix.lower() == ".parquet" else None
     if manifest is None:
         return _read_table(path, _PRICE_COLUMNS)
-    first = next(iter(json.loads(manifest)["months"].values()), None)
-    if first is None:
+    if not json.loads(manifest)["months"]:
         return pd.DataFrame()
-    names = pyarrow.parquet.read_schema(price_manifest_path(path).parent / first["file"]).names
-    prices = load_prices(path, columns=[name for name in names if name in _PRICE_COLUMNS])
+    prices = load_prices(path, columns=[name for name in stored_price_columns(path) if name in _PRICE_COLUMNS])
     if "date" in prices:
         prices["date"] = pd.to_datetime(prices["date"])
     return prices

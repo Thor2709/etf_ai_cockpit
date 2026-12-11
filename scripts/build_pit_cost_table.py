@@ -31,13 +31,13 @@ def build(root: Path, out: Path) -> dict[str, object]:
     from etf_cockpit.application.score_backfill import research_reference_order_value_eur
     from etf_cockpit.core.atomic_io import AtomicWriteRequest, atomic_write_group
     from etf_cockpit.core.config import load_config
-    from etf_cockpit.data.duckdb_store import load_prices, price_store_digest
+    from etf_cockpit.data.duckdb_store import load_prices, price_store_exists
     from etf_cockpit.data.fx_data import load_fx_rates
     from etf_cockpit.data.provenance import sha256_dataframe
     from etf_cockpit.portfolio import cost_table
 
     prices_path, fx_path = root / _PRICE_RELATIVE, root / _FX_RELATIVE
-    if price_store_digest(prices_path) is None and not prices_path.is_file():  # load_prices of the default path would create sample data
+    if not price_store_exists(prices_path):  # load_prices of the default path would create sample data
         raise FileNotFoundError(prices_path)
     prices = load_prices(prices_path, columns=["etf_id", "date", "close", "adjusted_close", "volume", "currency"])
     prices = prices.astype({"etf_id": "category", "currency": "category"})  # as the cost table has always received them

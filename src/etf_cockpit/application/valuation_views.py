@@ -15,7 +15,7 @@ from etf_cockpit.data.market_adjustments import CorporateActionCoverage
 from etf_cockpit.data.duckdb_store import (
     PRICE_PARQUET,
     load_prices,
-    price_store_digest,
+    price_store_exists,
 )
 from etf_cockpit.data.fx_data import (
     FX_CLEAN_PATH,
@@ -317,7 +317,7 @@ def load_valuation_market_inputs(
     diluted_shares = latest_by_metric.get("diluted_shares_outstanding")
     if diluted_shares is None or diluted_shares <= 0:
         return base | {"reporting_currency": reporting_currency, "shares_outstanding": None, "reason": "A positive sourced diluted share count is required; basic or weighted-average shares are not substituted."}
-    if not (PRICE_PARQUET.is_file() or price_store_digest(PRICE_PARQUET) is not None):
+    if not price_store_exists(PRICE_PARQUET):
         return base | {"reporting_currency": reporting_currency, "shares_outstanding": diluted_shares, "reason": "Local dated market-price evidence is unavailable."}
     try:
         # One instrument, up to the cutoff date (the eligibility test below is `date <= cutoff.date()`).

@@ -12,6 +12,8 @@ import pytest
 from etf_cockpit.application import universe_fetch as fetch
 from etf_cockpit.core import atomic_io
 from etf_cockpit.core.config import DataProvidersConfig, ProviderSection
+from etf_cockpit.data import duckdb_store, import_pipeline
+from etf_cockpit.data.providers import ProviderResult
 from etf_cockpit.data.universe_store import UniverseRecord, universe_payload_revision
 
 
@@ -78,12 +80,62 @@ def _options(root, **kwargs):
 
 
 def _prices(root):
-    return pd.read_parquet(root / "data/validated/prices/prices_daily.parquet")
+    frame = duckdb_store.load_prices(root / "data/validated/prices/prices_daily.parquet")
+    return frame.assign(date=pd.to_datetime(frame["date"]))
 
 
 def _store_bytes(root):
     return {str(path.relative_to(root)): path.read_bytes() for path in (root / "data").rglob("*")
             if path.is_file() and path.suffix in {".parquet", ".json"}}
+
+
+def _commit(root, frame, replace_ids=None):
+    """A commit of another writer to the price store of ``root``."""
+
+    import_pipeline.commit_price_import(
+        ProviderResult("fixture", "prices", "ok", "fixture", frame),
+        clean_path=root / "data/clean/prices.parquet", compatibility_path=root / "data/validated/prices/prices_daily.parquet",
+        raw_dir=root / "data/raw/prices", snapshots_dir=root / "data/snapshots/prices", replace_ids=replace_ids,
+    )
+
+
+def test_promotion_upserts_into_the_month_store_and_reads_no_other_month(tmp_path, monkeypatch):
+    import pyarrow.parquet as pq
+
+    root = _root(tmp_path / "root")
+    store = root / "data/validated/prices/prices_daily.parquet"
+    known = pd.Timestamp("2023-06-01T12:00:00Z")
+    _commit(root, pd.DataFrame({
+        "date": pd.to_datetime(["2023-06-01", "2023-06-02", "2023-12-29"]), "etf_id": ["OTHER", "OTHER", "A"],
+        "open": 10.0, "high": 12.0, "low": 9.0, "close": 11.0, "adjusted_close": 10.5, "volume": 100,
+        "currency": ["EUR", "EUR", "USD"], "is_adjusted": True, "source": "fake", "dividends": 0.0, "stock_splits": 0.0,
+        "fetched_at": known, "available_at": known,
+    }))
+    other = duckdb_store.load_prices(store, etf_ids=["OTHER"])
+    months = json.loads(duckdb_store.read_price_manifest(store))["months"]
+    untouched = (duckdb_store.price_manifest_path(store).parent / months["2023-06"]["file"]).resolve()
+    reads = []
+    real_read_table = pq.read_table
+
+    def spy(source, *args, **kwargs):
+        if kwargs.get("columns") is None and kwargs.get("filters") is None:  # every row and column
+            reads.append(Path(str(getattr(source, "name", source))).resolve())  # pandas passes an open file
+        return real_read_table(source, *args, **kwargs)
+
+    monkeypatch.setattr(pq, "read_table", spy)
+
+    report = fetch.fetch_full_universe(_options(root, promote=True), provider_factory=FakeProvider)
+
+    monkeypatch.undo()
+    assert report["promotion"] == "committed"
+    after = duckdb_store.load_prices(store)
+    assert set(after["etf_id"]) == {"A", "B", "BENCH", "OTHER"}
+    assert len(after.loc[after["etf_id"].eq("B")]) == 4  # the promoted window, 2024-01-02..05
+    assert date(2023, 12, 29) in set(after.loc[after["etf_id"].eq("A"), "date"])  # an upsert: A's earlier bar stays
+    pd.testing.assert_frame_equal(after.loc[after["etf_id"].eq("OTHER"), other.columns].reset_index(drop=True), other)
+    assert after.loc[after["etf_id"].eq("B"), "actions_evidenced"].all()  # the staged action evidence is kept (C1)
+    assert untouched not in reads  # no whole-store read: a month the promotion does not touch is never read whole
+    assert not {store.resolve(), (root / "data/clean/prices.parquet").resolve()} & set(reads)
 
 
 def test_parallel_two_processes_equals_serial_canonical_rows(tmp_path):
@@ -209,21 +261,24 @@ def test_promote_is_only_writer_and_failure_mid_promotion_is_atomic(tmp_path, mo
     before = _store_bytes(root)
     real_replace = atomic_io.os.replace
     replaced = []
+    manifest = duckdb_store.price_manifest_path(root / "data/validated/prices/prices_daily.parquet")
 
     def fail_mid_publish(source, destination):
         destination = Path(destination)
-        if destination in {root / "data/clean/prices.parquet", root / "data/clean/fx.parquet"}:
+        if destination == manifest:  # the commit point of the price promotion
             replaced.append(destination)
-            if len(replaced) == 2:
-                raise OSError("injected mid-promotion failure")
+            raise OSError("injected mid-promotion failure")
         return real_replace(source, destination)
 
     with monkeypatch.context() as patch:
         patch.setattr(atomic_io.os, "replace", fail_mid_publish)
         with pytest.raises(OSError, match="injected mid-promotion"):
             fetch.fetch_full_universe(replace(options, promote=True, resume=True), provider_factory=NoFetch)
-    assert len(replaced) >= 2
-    assert _store_bytes(root) == before
+    assert replaced
+    after = _store_bytes(root)
+    # Every stored file keeps its bytes (prices, previous manifest, FX); only the raw copy and unreferenced parts
+    # that the price commit writes before its commit point are new.
+    assert {name: after.get(name) for name in before} == before
     assert json.loads((root / "staging/report.json").read_text())["promotion"] == "failed"
 
 
@@ -237,8 +292,7 @@ def test_resume_skips_covered_staging_and_canonical_but_refetches_gaps(tmp_path)
     canonical = fetch.fetch_full_universe(replace(options, staging=root / "fresh-staging", resume=True), provider_factory=NoFetch)
     assert {row["status"] for row in canonical["rows"]} == {"resumed_canonical"}
     prices = _prices(root)
-    prices = prices.loc[~(prices["etf_id"].eq("A") & prices["date"].eq(pd.Timestamp("2024-01-03")))]
-    prices.to_parquet(root / "data/validated/prices/prices_daily.parquet", index=False)
+    _commit(root, prices.loc[prices["etf_id"].eq("A") & prices["date"].ne(pd.Timestamp("2024-01-03"))], replace_ids={"A"})
     gap = fetch.fetch_full_universe(replace(options, staging=root / "gap-staging", resume=True), provider_factory=FakeProvider)
     assert [(row["identifier"], row["status"]) for row in gap["rows"] if row["status"] == "staged"] == [("A", "staged")]
 
@@ -247,8 +301,7 @@ def test_resume_skips_covered_staging_and_canonical_but_refetches_gaps(tmp_path)
             frame = super().fetch(item, start, end)
             # A different canonical writer removes a previously covered item
             # while the one missing instrument is being fetched.
-            changed = _prices(self.root)
-            changed.loc[changed["etf_id"].ne("B")].to_parquet(self.root / "data/validated/prices/prices_daily.parquet", index=False)
+            _commit(self.root, _prices(self.root).iloc[0:0], replace_ids={"B"})
             return frame
 
     with pytest.raises(ValueError, match="canonical resume coverage changed during fetch: B"):

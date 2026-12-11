@@ -6,9 +6,11 @@ from datetime import date
 from pathlib import Path
 
 import pandas as pd
+import pyarrow.parquet as pq
 import pytest
 
 from etf_cockpit.application import data_service
+from etf_cockpit.data.duckdb_store import price_manifest_path
 from etf_cockpit.data.capital_allocation import _currency_text, _split_factor
 from etf_cockpit.data.market_adjustments import (
     CorporateAction,
@@ -93,30 +95,35 @@ def test_n07_incremental_refresh_reads_full_price_store_at_most_once(
                 None,
             )
 
-    full_reads: list[tuple[object, object]] = []
-    real_read_parquet = pd.read_parquet
+    month_store = tmp_path / "data" / "validated" / "prices" / "prices_daily.parquet"
+    parts = price_manifest_path(month_store).parent.resolve()
+    full_reads: list[Path] = []
+    real_read_table = pq.read_table
 
-    def _spy_read_parquet(path, *args, **kwargs):
-        if Path(path).resolve() == store_path.resolve():
-            cols = kwargs.get("columns")
-            flts = kwargs.get("filters")
-            if cols is None and flts is None:
-                full_reads.append((cols, flts))
-        return real_read_parquet(path, *args, **kwargs)
+    def _spy_read_table(source, *args, **kwargs):
+        # Every row and column of the legacy file or of a stored month (``pd.read_parquet`` reads through this too);
+        # the atomic writer's check of its own ``.<name>.tmp`` candidate is not a store read.
+        path = Path(str(getattr(source, "name", source))).resolve()  # pandas passes an open file
+        stored = path == store_path.resolve() or (path.parent == parts and not path.name.startswith("."))
+        if kwargs.get("columns") is None and kwargs.get("filters") is None and stored:
+            full_reads.append(path)
+        return real_read_table(source, *args, **kwargs)
 
-    committed: dict[str, pd.DataFrame] = {}
+    committed: dict[str, object] = {}
 
-    def _fake_commit(res: ProviderResult):
+    def _fake_commit(res: ProviderResult, **mode):
         committed["data"] = res.data.copy()
+        committed["mode"] = mode
         from types import SimpleNamespace
 
         return SimpleNamespace(rows=len(res.data), clean_path=store_path, previous_snapshot_path=None)
 
     monkeypatch.setattr(data_service, "CLEAN_DIR", clean_dir)
     monkeypatch.setattr(data_service, "ROOT", tmp_path)
+    monkeypatch.setattr(data_service, "PRICE_PARQUET", month_store)  # the refresh migrates the legacy file into it
     monkeypatch.setattr(data_service.YFinanceProvider, "from_config", classmethod(lambda cls, cfg: _FakeProvider()))
     monkeypatch.setattr(data_service, "commit_price_import", _fake_commit)
-    monkeypatch.setattr(pd, "read_parquet", _spy_read_parquet)
+    monkeypatch.setattr(pq, "read_table", _spy_read_table)
 
     from types import SimpleNamespace
 
@@ -130,11 +137,14 @@ def test_n07_incremental_refresh_reads_full_price_store_at_most_once(
     )
 
     assert "data" in committed
-    out = committed["data"]
-    assert len(out[out["etf_id"] == "VWCE"]) == 261
-    assert len(out[out["etf_id"] == "STALE"]) == 240
-    # Must read the full 22-column store AT MOST ONCE (not 4 times) to avoid multi-GiB OOM on 21.67M rows.
-    assert len(full_reads) <= 1, f"Expected <=1 full-store read_parquet, observed {len(full_reads)}"
+    out, mode = committed["data"], committed["mode"]
+    # The commit gets a delta: VWCE's fetched window upserts by session and STALE is neither in it nor replaced, so
+    # the store keeps all 260 stored VWCE sessions plus the new one (261) and STALE's 240 sessions.
+    assert sorted(out.loc[out["etf_id"] == "VWCE", "date"].map(str)) == sorted(str(row["date"]) for row in fresh_rows)
+    assert "STALE" not in set(out["etf_id"])
+    assert mode.get("replace_ids") is not None and not {"VWCE", "STALE"} & set(mode["replace_ids"])
+    # No whole-store read (a multi-GiB OOM on 21.67M rows): no read of every row and column of the store.
+    assert full_reads == [], f"Expected no full-store read, observed {full_reads}"
 
 
 # --- N08: OHLCV discrepancy GBp/GBP 100x erasure & symbol mismatch -----------

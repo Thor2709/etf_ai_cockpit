@@ -42,7 +42,7 @@ def _first_failure(
     if identity_conflict:
         return f"identity/routing: {identity_conflict}"
     if price_count == 0:
-        return f"obtain: no local price rows for {instrument_id} in data/clean/prices.parquet"
+        return f"obtain: no local price rows for {instrument_id} in the price store (data/validated/prices)"
     if valid_price_count == 0:
         return f"obtain: {price_count} local rows for {instrument_id}, but none has a finite adjusted_close"
     if process_error:
@@ -87,14 +87,14 @@ def main() -> int:
     from etf_cockpit.application.financial_institution_views import load_financial_institution_projection
     from etf_cockpit.application.signal_service import SignalService
     from etf_cockpit.core.config import load_config
-    from etf_cockpit.data.duckdb_store import PRICE_PARQUET, load_prices, price_store_digest
+    from etf_cockpit.data.duckdb_store import PRICE_PARQUET, load_prices, price_store_exists
     from etf_cockpit.data.score_history import score_history_frame
     from etf_cockpit.signals.simple_scores import build_simple_instrument_scores, simple_scoreboard_frame
 
     config = load_config(root / "configs")
     identities = config.universe.by_id()
     # The store load_prices() reads; a missing one must not be initialised with sample data.
-    stored = PRICE_PARQUET.exists() or price_store_digest(PRICE_PARQUET) is not None
+    stored = price_store_exists(PRICE_PARQUET)
     prices = load_prices() if stored else pd.DataFrame()
     if not prices.empty and "date" in prices.columns:
         dates = pd.to_datetime(prices["date"], errors="coerce")

@@ -171,9 +171,10 @@ def test_challenger_prices_from_the_month_store_equal_the_single_file_ones_and_r
     actual = challengers._eur_adjusted_prices(month, cutoff)
 
     assert not actual.empty and "volume" not in actual.columns and "volume" in expected.columns
-    order = ["etf_id", "date"]  # the month store stores known_at as UTC timestamps, the fixture file as ISO text
-    pd.testing.assert_frame_equal(
-        actual.sort_values(order).reset_index(drop=True),
-        expected[actual.columns].assign(known_at=pd.to_datetime(expected["known_at"], utc=True)).sort_values(order).reset_index(drop=True),
-    )
+    order = ["etf_id", "date"]  # known_at stays as the fixture stored it (ISO text): compare it parsed to UTC on both sides
+
+    def utc(frame):
+        return frame.assign(known_at=pd.to_datetime(frame["known_at"], utc=True)).sort_values(order).reset_index(drop=True)
+
+    pd.testing.assert_frame_equal(utc(actual), utc(expected[actual.columns]))
     assert set(columns[-1]) == {"etf_id", "date", "known_at", "adjusted_close", "close", "currency", "is_adjusted"}

@@ -153,14 +153,16 @@ def test_source_dashboard_refresh_analyse_score_and_export_journey(tmp_path: Pat
     monkeypatch.setattr(
         data_service,
         "commit_price_import",
-        lambda result: import_pipeline.commit_price_import(
+        lambda result, **mode: import_pipeline.commit_price_import(
             result,
             clean_path=tmp_path / "clean" / "prices.parquet",
             compatibility_path=tmp_path / "clean" / "prices_compat.parquet",
             raw_dir=tmp_path / "raw" / "prices",
             snapshots_dir=tmp_path / "snapshots" / "prices",
+            **mode,
         ),
     )
+    monkeypatch.setattr(data_service, "PRICE_PARQUET", tmp_path / "clean" / "prices_compat.parquet")  # the store it commits to
     candidate_path = tmp_path / "candidates.csv"
     pd.DataFrame([{"instrument_id": "SYNTH", "yahoo_symbol": "SYNTH"}]).to_csv(candidate_path, index=False)
     monkeypatch.setattr(trade_candidate_analysis, "latest_candidate_input", lambda: candidate_path)

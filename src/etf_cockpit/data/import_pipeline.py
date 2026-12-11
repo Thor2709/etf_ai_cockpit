@@ -61,7 +61,9 @@ class PriceImportRollback:
     checksum: str
 
 
-_ACTION_DOWNLOAD_PROVIDERS = frozenset({"yfinance"})  # downloads that request actions (require_actions=True)
+# Downloads that request actions (require_actions=True); universe_fetch promotes only staged rows whose actions its
+# provider chain required (``_validated_stage``).
+_ACTION_DOWNLOAD_PROVIDERS = frozenset({"yfinance", "universe_fetch"})
 _REVISION_COLUMNS = ("open", "high", "low", "close", "volume", "currency", "is_adjusted",
                      "dividends", "stock_splits", "capital_gains")
 RECONSTRUCTED_PIT = "reconstructed"

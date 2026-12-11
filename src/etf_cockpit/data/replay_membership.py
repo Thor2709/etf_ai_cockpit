@@ -26,11 +26,9 @@ from typing import Mapping
 
 import pandas as pd
 import numpy as np
-import pyarrow.parquet as pq
 
-from etf_cockpit.core.atomic_io import wait_for_atomic_group
 from etf_cockpit.core.config import AppConfig, load_config
-from etf_cockpit.data.duckdb_store import SYNTHETIC_PRICE_SOURCES, load_prices, price_manifest_path, read_price_manifest
+from etf_cockpit.data.duckdb_store import SYNTHETIC_PRICE_SOURCES, load_prices, price_store_exists, stored_price_columns
 from etf_cockpit.data.import_pipeline import RECONSTRUCTED_PIT, reconstructed_price_availability
 
 
@@ -150,7 +148,7 @@ class ListingHistory:
         root = Path(root)
         history = cls._listing_records(root, reconstructed)
         prices_path = root / "data/validated/prices/prices_daily.parquet"
-        if not (prices_path.is_file() or read_price_manifest(prices_path) is not None):
+        if not price_store_exists(prices_path):
             return history
         config = load_config(root / "configs")
         names, etfs = stored_price_columns(prices_path), _etf_ids(config)
@@ -284,22 +282,6 @@ class ListingHistory:
 
 def _etf_ids(config: AppConfig) -> set[str]:
     return {key for key, item in config.universe.by_id().items() if item.instrument_type.casefold() == "etf"}
-
-
-def stored_price_columns(path: Path) -> list[str]:
-    """Column names of the stored prices at ``path``: its month store when it has one, else the single file.
-
-    Raises ``FileNotFoundError(path)`` when nothing is stored, as ``load_prices`` does, and creates nothing.
-    """
-
-    manifest = read_price_manifest(path)
-    if manifest is None:
-        if not path.exists():
-            raise FileNotFoundError(path)
-        wait_for_atomic_group(path)
-        return pq.read_schema(path).names
-    first = next(iter(json.loads(manifest)["months"].values()), None)
-    return [] if first is None else pq.read_schema(price_manifest_path(path).parent / first["file"]).names
 
 
 def reconstructed_licensed_rows(rows) -> list[dict[str, object]]:

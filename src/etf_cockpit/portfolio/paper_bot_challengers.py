@@ -6,7 +6,6 @@ skfolio the ``sk_min_cvar`` key is absent; ``gbdt_rank_63`` is always present, a
 
 from __future__ import annotations
 
-import json
 import math
 from collections.abc import Sequence
 from dataclasses import replace
@@ -15,11 +14,10 @@ from importlib.util import find_spec
 from pathlib import Path
 
 import pandas as pd
-import pyarrow.parquet as pq
 
 from etf_cockpit.core.config import load_config
 from etf_cockpit.core.pandas_values import bool_like_or_none
-from etf_cockpit.data.duckdb_store import load_prices, price_manifest_path, read_price_manifest
+from etf_cockpit.data.duckdb_store import load_prices, price_store_exists, stored_price_columns
 from etf_cockpit.data.fx_data import load_fx_rates
 from etf_cockpit.features.feature_pipeline import eur_basis_prices
 from etf_cockpit.features.feature_store import BUILTIN_FEATURES, FeatureStoreError, LocalFeatureStore
@@ -69,26 +67,18 @@ def known_prices(root: Path, cutoff: datetime, columns: Sequence[str] | None = N
     """
 
     path = Path(root) / PRICE_FILE_RELATIVE
-    if not (path.is_file() or price_manifest_path(path).is_file()):
+    if not price_store_exists(path):
         return pd.DataFrame()
     cut = cutoff.astimezone(timezone.utc)
     wanted = None if columns is None else {*columns, "known_at", "etf_id", "date"}
     frame = load_prices(
-        path, end=cut.date(), columns=None if wanted is None else [name for name in _stored_columns(path) if name in wanted],
+        path, end=cut.date(), columns=None if wanted is None else [name for name in stored_price_columns(path) if name in wanted],
     )
     if "known_at" not in frame.columns or not {"etf_id", "date"}.issubset(frame.columns):
         return frame.iloc[0:0]
     known = frame["known_at"].map(bots._parse_timestamp)
     keep = known.map(lambda value: value is not None and value <= cut) & frame["date"].map(lambda value: pd.notna(value) and value <= cut.date())
     return frame.loc[keep].copy()
-
-
-def _stored_columns(path: Path) -> list[str]:
-    manifest = read_price_manifest(path)
-    if manifest is None:
-        return pq.read_schema(path).names
-    first = next(iter(json.loads(manifest)["months"].values()), None)
-    return [] if first is None else pq.read_schema(price_manifest_path(path).parent / first["file"]).names
 
 
 def _eur_adjusted_prices(root: Path, cutoff: datetime) -> pd.DataFrame:
