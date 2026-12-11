@@ -1164,13 +1164,13 @@ def test_unquoted_instrument_is_fetched_only_with_a_recent_stored_bar(monkeypatc
         assert "B/B.DE: unknown to Yahoo quote" in message
 
 
-# Weekly tier (fetch-speed plan step 4, lever D4).
+# Thin tier (fetch-speed plan step 4, lever D4): one history call per 4 sessions.
 
 
 def _tier_config(on: bool):
     from etf_cockpit.core.config import DataSettings
 
-    return SimpleNamespace(data=DataSettings(thin_weekly_refresh=on), universe=SimpleNamespace(etfs=[]))
+    return SimpleNamespace(data=DataSettings(thin_tier_refresh=on), universe=SimpleNamespace(etfs=[]))
 
 
 def _tier_frame(instrument_id: str, days: list[date], close: float, volume: float, currency: str = "EUR") -> pd.DataFrame:
@@ -1182,7 +1182,7 @@ def _ordered(frame: pd.DataFrame) -> pd.DataFrame:
     return frame.sort_values(["etf_id", "date"], kind="stable").reset_index(drop=True)
 
 
-def test_weekly_tier_calls_only_known_thin_instruments_thin(monkeypatch, tmp_path):
+def test_thin_tier_calls_only_known_thin_instruments_thin(monkeypatch, tmp_path):
     from etf_cockpit.data.duckdb_store import price_store_index
     from etf_cockpit.portfolio import paper_bots_execution, paper_trading
 
@@ -1222,7 +1222,7 @@ def test_weekly_tier_calls_only_known_thin_instruments_thin(monkeypatch, tmp_pat
     monkeypatch.setattr(paper_bots_execution, "pending_fill_instruments", lambda root, cutoff: ["HELD"])
     monkeypatch.setattr(paper_trading, "PaperLedger", _Ledger)
 
-    thin, _not_due = data_service._weekly_tier(path, price_store_index(path, as_of=end), _tier_config(True), end)
+    thin, _not_due = data_service._thin_tier(path, price_store_index(path, as_of=end), _tier_config(True), end)
 
     assert thin == {"THIN"}  # a new instrument has no stored row, so it is never a candidate
 
@@ -1232,7 +1232,7 @@ def _thin_due_days(ids: list[str], weekdays: list[date], *, no_run=(), closed=()
     whose call fails. A successful call stores the bars up to the session before the run day."""
 
     sessions = [day for day in pd.bdate_range(weekdays[0] - timedelta(days=14), weekdays[-1]).date if day not in closed]
-    newest = {key: max(day for day in sessions if day < weekdays[0]) for key in ids}
+    newest = {key: sorted(day for day in sessions if day < weekdays[0])[-2] for key in ids}  # the last run's store
     fetched: dict[str, list[date]] = {key: [] for key in ids}
     ages: list[int] = []
     for day in weekdays:
@@ -1247,26 +1247,68 @@ def _thin_due_days(ids: list[str], weekdays: list[date], *, no_run=(), closed=()
     return fetched, ages
 
 
-def test_thin_instruments_are_due_once_per_five_weekdays_and_never_starve():
+def test_thin_instruments_are_due_once_per_four_weekdays_and_never_starve():
     from collections import Counter
 
     ids = [f"ID{number}" for number in range(500)]
     slots = Counter(data_service._thin_slot(key) for key in ids)
-    assert set(slots) == set(range(5)) and min(slots.values()) > 60
+    assert set(slots) == set(range(4)) and min(slots.values()) > 80
     weekdays = list(pd.bdate_range("2026-11-02", periods=30).date)
 
     fetched, _ages = _thin_due_days(ids, weekdays)
-    for start in range(len(weekdays) - 4):
-        window = set(weekdays[start:start + 5])
+    for start in range(len(weekdays) - 3):
+        window = set(weekdays[start:start + 4])
         assert all(len(window.intersection(days)) == 1 for days in fetched.values())
 
-    # A day without a run, an exchange holiday and a failed call: each instrument still gets a call within 6 sessions.
+    # A day without a run, an exchange holiday and a failed call: each instrument still gets a call within 5 sessions.
     fetched, ages = _thin_due_days(ids, weekdays, no_run={weekdays[7]}, closed={weekdays[11]},
                                    failed=(weekdays[20], set(ids[:100])))
     for days in fetched.values():
         calls = [weekdays[0] - timedelta(days=3), *days, weekdays[-1] + timedelta(days=1)]
-        assert max(int(np.busday_count(a, b)) for a, b in zip(calls, calls[1:])) <= 6
-    assert max(ages) <= 7
+        assert max(int(np.busday_count(a, b)) for a, b in zip(calls, calls[1:])) <= 5
+    assert max(ages) <= 6
+
+
+def test_thin_tier_trips_no_price_age_rule_of_the_score_on_any_night():
+    """30 nights (weekends included, one exchange holiday of the thin instruments' venue, every due call successful).
+    Each night the score evaluates S = the newest stored benchmark session, before that night's refresh."""
+
+    import yaml
+
+    from etf_cockpit.core.paths import CONFIG_DIR
+    from etf_cockpit.data.validation import validate_prices
+    from etf_cockpit.signals.simple_scores import _data_quality_raw_and_reason
+
+    sizing_days = int(yaml.safe_load((CONFIG_DIR / "paper_bots_execution_v1.yaml").read_text(encoding="utf-8"))["sizing_price_max_age_days"])
+    ids = [f"T{number}" for number in range(40)]
+    nights = [date(2026, 11, 30) + timedelta(days=number) for number in range(30)]
+    holiday = date(2026, 12, 8)  # the thin venue is closed; the benchmark trades
+    weekdays = list(pd.bdate_range(nights[0] - timedelta(days=500), nights[-1]).date)
+    sessions = [day for day in weekdays if day != holiday]
+    newest = {key: max(day for day in sessions if day < nights[0] - timedelta(days=1)) for key in ids}
+    benchmark = max(day for day in weekdays if day < nights[0] - timedelta(days=1))
+
+    def penalty(latest: date, decision: date) -> bool:
+        return "preferred freshness window" in _data_quality_raw_and_reason(
+            latest_date=latest.isoformat(), rows=300.0, missing_adjusted=0.0, non_adjusted_count=0.0, warnings=[],
+            decision_date=decision)[1]
+
+    for night in nights:
+        score_session = benchmark
+        bars = pd.DataFrame([{"etf_id": key, "date": day} for key in ids
+                             for day in sessions[-400:] if day <= newest[key]])
+        bars = bars.groupby("etf_id").tail(300).assign(open=10.0, high=10.5, low=9.5, close=10.0, adjusted_close=10.0,
+                                                       volume=100.0, currency="EUR")
+        for block in (10, 5):  # the refresh default, the score backfill
+            issues = validate_prices(bars, as_of_date=score_session, block_stale_business_days=block, with_metadata=False).issues
+            assert not [issue for issue in issues if "stale" in issue.code or issue.severity == "block"], (night, issues)
+        assert not [key for key in ids if penalty(newest[key], score_session)], night
+        assert all((score_session - newest[key]).days <= sizing_days for key in ids), night
+        # The night's refresh: the benchmark daily, a thin instrument when due; history ends the day before.
+        benchmark = max(day for day in weekdays if day < night)
+        for key in ids:
+            if data_service._thin_due(key, newest[key], night):
+                newest[key] = max(day for day in sessions if day < night)
 
 
 class _TruthProvider:
@@ -1329,16 +1371,17 @@ def _simulate(monkeypatch, root: Path, config, days: list[date]):
     return provider, states, messages
 
 
-def test_weekly_tier_skips_thin_instruments_until_due_and_then_stores_the_daily_rows(monkeypatch, tmp_path):
+def test_thin_tier_skips_thin_instruments_until_due_and_then_stores_the_daily_rows(monkeypatch, tmp_path):
     days = list(pd.bdate_range("2026-11-09", periods=6).date)
     _daily_provider, daily, _ = _simulate(monkeypatch, tmp_path / "daily", _tier_config(False), days)
     provider, tier, messages = _simulate(monkeypatch, tmp_path / "tier", _tier_config(True), days)
 
-    slot, stamps = data_service._thin_slot("THIN"), ["ingested_at", "known_at"]
-    late_checked = 0
+    stamps = ["ingested_at", "known_at"]
+    late_checked, skipped = 0, 0
     for number, day in enumerate(days, start=1):
-        due = day.weekday() == slot
         thin_now, thin_before = (_ordered(state[state["etf_id"].eq("THIN")]) for state in (tier[number], tier[number - 1]))
+        due = data_service._thin_due("THIN", max(thin_before["date"]), day)
+        skipped += not due
         assert provider.calls[number - 1] == ((), provider.calls[number - 1][1], day, frozenset() if due else {"THIN"})
         assert "0 not returned" in messages[number - 1]
         assert ("1 not due today" in messages[number - 1]) is not due
@@ -1356,10 +1399,10 @@ def test_weekly_tier_skips_thin_instruments_until_due_and_then_stores_the_daily_
             next_day = (pd.Timestamp(row.date) + pd.offsets.BDay(1)).date()
             assert daily_thin.loc[row.date, "known_at"] == pd.Timestamp(_retrieved(next_day))
             late_checked += 1
-    assert late_checked >= 1
+    assert late_checked >= 1 and skipped >= 3  # 6 weekdays of a 4-session cycle: 1 or 2 due days
 
 
-def test_weekly_tier_off_sends_the_same_calls_and_stores_the_same_rows(monkeypatch, tmp_path):
+def test_thin_tier_off_sends_the_same_calls_and_stores_the_same_rows(monkeypatch, tmp_path):
     days = list(pd.bdate_range("2026-11-09", periods=6).date)
     base_provider, base, _ = _simulate(monkeypatch, tmp_path / "base", None, days)
     off_provider, off, _ = _simulate(monkeypatch, tmp_path / "off", _tier_config(False), days)

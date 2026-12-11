@@ -552,11 +552,14 @@ This describes the code of the branch.
   that always get their history call, whatever the quote says. It is empty by
   default. `DataService.refresh_yfinance_data` sets it from the store index to
   the instruments with a stored bar in the last 10 days before the end date.
-- **Weekly tier (`skip_history`).** With `data.thin_weekly_refresh: true` in
+- **Thin tier (`skip_history`).** With `data.thin_tier_refresh: true` in
   `configs/settings.yaml` (default `false`; threshold `data.thin_threshold_eur`,
   default 100000) the incremental refresh gives a thin instrument its history
-  call on one weekday only (a stable hash of its id, modulo 5), or on any day
-  its newest stored bar is 6 or more business days old. Thin means a median
+  call once per 4 business days (a stable hash of its id, modulo 4, against the
+  business-day ordinal of the end date), or on any day its newest stored bar is
+  5 or more business days old (a missed run, failed call or exchange holiday
+  heals on the next run). The newest bar is then at most 3 business days old at
+  the session the nightly score evaluates, so no stale-data rule trips. Thin means a median
   traded value (close x volume in EUR at the same-session rate) below the
   threshold over the last 60 stored sessions, with at least 20 valued sessions.
   Never thin: no volume data, no EUR rate, the ids of `configs/universe.yaml`,
@@ -564,7 +567,7 @@ This describes the code of the branch.
   targets, and a history with two currency labels. A thin instrument not due
   today stays in the quote sweep, gets no history call and is no failure; its
   stored rows stay, and its next call reads the usual 14-day window, so its bars
-  arrive up to 5 sessions late with `known_at` set when they are retrieved.
+  arrive up to 4 sessions late with `known_at` set when they are retrieved.
 - **One pacer.** Every Yahoo HTTP call of the session goes through one process
   pacer (`YahooPacer`, `_PACER`) at 8 calls per second for all threads. On an
   HTTP 429 (or a crumb answer that says "Too Many Requests") all calls pause

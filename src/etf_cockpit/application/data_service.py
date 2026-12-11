@@ -113,9 +113,12 @@ STALE_BLOCK_BUSINESS_DAYS = validate_prices.__kwdefaults__["block_stale_business
 INCREMENTAL_OVERLAP_DAYS = 14
 FX_OVERLAP_DAYS = 14
 MAX_HISTORY_YEARS = 99  # ``years=None``: the span of yfinance's own ``period="max"``
-# Weekly tier (change 7 of 2026-12-08): median traded value of the last 60 stored sessions, at least 20 valued.
+# Thin tier (change 7 of 2026-12-08): median traded value of the last 60 stored sessions, at least 20 valued.
 THIN_SESSIONS, THIN_MIN_SESSIONS, THIN_WINDOW_DAYS = 60, 20, 100
-THIN_OVERDUE_SESSIONS = 6  # one week plus one session: a missed or failed due day heals on the next run
+# One history call per 4 sessions keeps the newest bar at most 3 business days old at the scored session (the
+# stale_data_warning limit).
+THIN_CYCLE_SESSIONS = 4
+_BUSINESS_EPOCH = date(2000, 1, 3)  # a Monday: business-day ordinals count from it
 
 
 def _normalised_price_dates(frame: pd.DataFrame) -> pd.Series:
@@ -208,15 +211,20 @@ def _mixed_currency_ids(index: pd.DataFrame) -> set[str]:
 
 
 def _thin_slot(instrument_id: str) -> int:
-    """The weekday (0 = Monday) of a thin instrument's weekly history call: a stable hash of its id."""
+    """The slot of a thin instrument's history call in the cycle of business days: a stable hash of its id."""
 
-    return int.from_bytes(hashlib.sha256(instrument_id.encode("utf-8")).digest()[:8], "big") % 5
+    return int.from_bytes(hashlib.sha256(instrument_id.encode("utf-8")).digest()[:8], "big") % THIN_CYCLE_SESSIONS
 
 
 def _thin_due(instrument_id: str, newest: date, end_date: date) -> bool:
-    """A thin instrument gets its history call on its weekday, or on any day its newest stored bar is overdue."""
+    """A thin instrument gets its history call when the newest session the call can return (the business day before
+    ``end_date``) is a session of its slot (business-day ordinal modulo 4) and not stored yet, or when its newest stored
+    bar is 4 or more sessions behind that session: a missed run, a failed call or an exchange holiday heals on the next
+    run. A weekend run fetches the Friday slot, as the benchmark gets its Friday bar then."""
 
-    return end_date.weekday() == _thin_slot(instrument_id) or _business_days_between(newest, end_date) >= THIN_OVERDUE_SESSIONS
+    last = np.busday_offset(end_date, -1, roll="forward")
+    lag = int(np.busday_count(newest, last))
+    return lag >= THIN_CYCLE_SESSIONS or (lag > 0 and int(np.busday_count(_BUSINESS_EPOCH, last)) % THIN_CYCLE_SESSIONS == _thin_slot(instrument_id))
 
 
 def _thin_ids(store: Path, ids: Sequence[str], configured_currency: dict[str, str | None], end_date: date,
@@ -239,7 +247,7 @@ def _thin_ids(store: Path, ids: Sequence[str], configured_currency: dict[str, st
     return set(stats.index[stats["count"].ge(THIN_MIN_SESSIONS) & stats["max"].gt(0) & stats["median"].lt(threshold)])
 
 
-def _weekly_tier(store: Path, index: pd.DataFrame, config: AppConfig, end_date: date) -> tuple[set[str], set[str]]:
+def _thin_tier(store: Path, index: pd.DataFrame, config: AppConfig, end_date: date) -> tuple[set[str], set[str]]:
     """The thin instruments of the store ``index``, and those of them not due on ``end_date`` (``_thin_due``).
 
     Never thin: the curated universe (``configs/universe.yaml``), the readiness calendar instrument, what a paper bot
@@ -854,15 +862,15 @@ class DataService:
             if incremental and not index.empty and not pd.isna(latest := index["last"].max()):
                 incremental_window_start = max(start_date, latest.date() - timedelta(days=INCREMENTAL_OVERLAP_DAYS))
             settings = getattr(self.config, "data", None)
-            if incremental_window_start is not None and getattr(settings, "thin_weekly_refresh", False) and hasattr(provider, "skip_history"):
+            if incremental_window_start is not None and getattr(settings, "thin_tier_refresh", False) and hasattr(provider, "skip_history"):
                 try:
-                    thin, provider.skip_history = _weekly_tier(store, index, self.config, end_date)
+                    thin, provider.skip_history = _thin_tier(store, index, self.config, end_date)
                 except Exception as exc:  # no tier this run: every instrument gets its history call
-                    messages.append(f"Weekly tier skipped: {type(exc).__name__}.")
+                    messages.append(f"Thin tier skipped: {type(exc).__name__}.")
                 else:
                     if expected_ids is not None:  # not due today is not "not returned"
                         expected_ids = tuple(key for key in expected_ids if key not in provider.skip_history)
-                    messages.append(f"Weekly tier: {len(thin)} thin instruments, {len(provider.skip_history)} not due today "
+                    messages.append(f"Thin tier: {len(thin)} thin instruments, {len(provider.skip_history)} not due today "
                                     "(no history call, stored rows kept).")
             result = provider.fetch_prices([], incremental_window_start or start_date, end_date)
             fetched_at = datetime.now(timezone.utc).isoformat()
