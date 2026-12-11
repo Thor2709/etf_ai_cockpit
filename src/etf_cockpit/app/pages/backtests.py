@@ -831,7 +831,7 @@ def backtests_page(page: ft.Page, state: AppState, *, _deferred: bool = False) -
             ),
             Button.secondary(
                 "Export strategy results CSV",
-                export_strategy_results,
+                on_click=export_strategy_results,
                 key="backtests.export-strategy-results",
             ),
             CardMenu([("Export strategy results CSV", export_strategy_results)]),
@@ -1019,7 +1019,7 @@ def backtests_page(page: ft.Page, state: AppState, *, _deferred: bool = False) -
         strategy_table,
         Button.secondary(
             "Export strategy results CSV",
-            export_strategy_results,
+            on_click=export_strategy_results,
             key="backtests.export-strategy-results",
         ),
         Disclosure("Export status", export_status),
@@ -1040,7 +1040,7 @@ def backtests_page(page: ft.Page, state: AppState, *, _deferred: bool = False) -
 
     strategy_row = ft.Row(
         [
-            GlassCard("Equity and drawdown", note="After costs · index starts at 100 · next-session execution", insight=equity_insight, menu=CardMenu([("Export equity/drawdown CSV", export_backtest)]), body=ft.Column([equity_chart_holder, Button.secondary("Export equity/drawdown CSV", export_backtest, key="backtests.export-equity-drawdown"), Disclosure("Export status", export_status)], spacing=8), expand=True),
+            GlassCard("Equity and drawdown", note="After costs · index starts at 100 · next-session execution", insight=equity_insight, menu=CardMenu([("Export equity/drawdown CSV", export_backtest)]), body=ft.Column([equity_chart_holder, Button.secondary("Export equity/drawdown CSV", on_click=export_backtest, key="backtests.export-equity-drawdown"), Disclosure("Export status", export_status)], spacing=8), expand=True),
             GlassCard("Strategy diagnostics", note="After-cost results vs. baselines", menu=CardMenu([("Export strategy results CSV", export_strategy_results)]), body=strategy_body, expand=True),
         ],
         spacing=16,
