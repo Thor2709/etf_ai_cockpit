@@ -71,6 +71,7 @@ def live_decision_time(as_of: date | None, now: datetime | None = None) -> datet
     """The decision time for a score: *now* when the price data is current, else the end of its date.
 
     A replay on older data only sees facts learned by that date; a live view sees everything fetched so far.
+    Live scoring only. A replay passes its decision time explicitly.
     """
 
     current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
