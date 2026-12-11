@@ -1,6 +1,7 @@
 """Data-readiness launch gate: check every decision date of an interval and exit non-zero unless every check passes.
 
 Usage: python scripts/data_readiness.py --root PATH --start 2022-10-17 --end 2026-10-09 [--every N] [--thresholds FILE]
+       [--reconstructed]
 
 Read-only: reads the score backfill store (history and eligibility log), prices, FX and listing membership under --root through
 the existing loaders and never writes. Prints a compact per-date, per-family gap report and a JSON summary (last line).
@@ -25,6 +26,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--end", required=True, type=date.fromisoformat, help="last date (YYYY-MM-DD)")
     parser.add_argument("--every", type=int, default=None, help="check every N benchmark sessions (default: the configured cadence)")
     parser.add_argument("--thresholds", type=Path, default=None, help="thresholds file (default configs/data_readiness_v1.yaml)")
+    parser.add_argument(
+        "--reconstructed", action="store_true",
+        help="price availability by the historical replay rule (ADR-0003), as the replay gate applies it",
+    )
     args = parser.parse_args(argv)
     if not args.root:
         parser.error("--root (or ETF_COCKPIT_ROOT) is required")
@@ -37,7 +42,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         thresholds = data_readiness.load_thresholds(args.thresholds or data_readiness.CONFIG_PATH)
         report = data_readiness.evaluate_readiness(
-            data_readiness.load_inputs(Path(args.root)), args.start, args.end, thresholds, every=args.every
+            data_readiness.load_inputs(Path(args.root), reconstructed_prices=args.reconstructed), args.start, args.end, thresholds, every=args.every
         )
     except ValueError as exc:
         print(f"data readiness: invalid input: {exc}")

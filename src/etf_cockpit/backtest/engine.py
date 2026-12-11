@@ -140,7 +140,7 @@ class BacktestDataUnavailableError(ValueError):
     """Raised when a backtest cannot be evaluated from a complete price panel."""
 
 
-BACKTEST_INPUT_CHECKSUM_REVISION = 2  # +1 in each change that alters a backtest result or a metadata value
+BACKTEST_INPUT_CHECKSUM_REVISION = 3  # +1 in each change that alters a backtest result or a metadata value
 
 
 def _file_digest(path: Path) -> str | None:
@@ -1840,6 +1840,7 @@ def run_backtest(
     metadata["cost_regime"] = cost_regime
     metadata["cost_stress_multiplier"] = stress_multiplier
     metadata["cost_stress_method"] = "fixed_path_doubled_cost_approximation"
+    metadata["price_vintage_basis"] = "latest_vintage_session_date_cutoff"  # T-B06 option 1 (ADR-0003)
     metadata["is_execution_evidence"] = False
     metadata["cost_regime_note"] = (
         _FLAT_COST_NOT_EVIDENCE

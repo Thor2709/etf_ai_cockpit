@@ -219,24 +219,29 @@ class PriceBook:
     def _load(self, instrument: str) -> None:
         """Index ``instrument`` on its first use; an instrument nobody asks for is never read."""
 
-        self.preload([instrument])
+        problem = self.preload([instrument])
+        if problem is not None:
+            raise ValueError(f"{instrument}: {problem}")
 
-    def preload(self, instruments: Iterable[str]) -> None:
+    def preload(self, instruments: Iterable[str]) -> str | None:
         """Index the ``instruments`` not indexed yet with one store read; a caller that knows its set calls it first.
 
-        Unusable rows (a duplicate session) set ``error`` as the whole-store book did; those instruments get no bar."""
+        Unusable rows (a duplicate session) set ``error`` as the whole-store book did and are returned; those instruments
+        stay unindexed, so a later use reads and fails again (the caller must check ``error`` after it)."""
 
         wanted = sorted({str(item).upper() for item in instruments} - set(self._dates))
         if self._rows_of is None or not wanted:
-            return
+            return None
         rows = self._rows_of(wanted)
         data, problem = (None, None) if rows.empty else self._prepared(rows)
-        for instrument in wanted:
-            self._bars[instrument], self._dates[instrument] = {}, []
         if problem is not None:
             self.error = self.error or problem
-        elif data is not None:
+            return problem
+        for instrument in wanted:
+            self._bars[instrument], self._dates[instrument] = {}, []
+        if data is not None:
             self._index(data)
+        return None
 
     @classmethod
     def from_root(
@@ -616,6 +621,8 @@ def _run(
                 prepare(store, bots_config, config_hash, book, warnings)
             decisions = _load_decisions(store, track, cutoff, warnings)
             book.preload(_priced_instruments(track, decisions))  # one store read instead of one per instrument
+            if book.error is not None:  # unusable rows of a priced instrument: as the whole-store book, before any plan
+                return ExecutionRunResult("unavailable", track.name, as_of_text, reason=book.error, label=track.label)
             frame, check = book.benchmark_check(cutoff)
             context = _Context(
                 track, root, cutoff, config, bots_config, config_hash, exec_hash, book, policy, policy_evidence, store, frame, check, warnings,

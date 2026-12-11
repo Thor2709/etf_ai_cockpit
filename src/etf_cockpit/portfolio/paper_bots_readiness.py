@@ -395,12 +395,13 @@ def evaluate_readiness(
 def paper_bot_readiness_failure(
     root: Path | None, start: date, end: date, *, reconstructed_prices: bool = False,
 ) -> str | None:
-    """Return the canonical readiness report when a paper-bot interval is blocked."""
+    """Return the canonical readiness report when a paper-bot interval is blocked (one session: its bounded read)."""
 
+    root = Path(root or ROOT)
     try:
-        report = evaluate_readiness(
-            load_inputs(Path(root or ROOT), reconstructed_prices=reconstructed_prices), start, end, load_thresholds()
-        )
+        inputs = (load_session_inputs(root, start) if start == end and not reconstructed_prices
+                  else load_inputs(root, reconstructed_prices=reconstructed_prices))
+        report = evaluate_readiness(inputs, start, end, load_thresholds())
     except Exception as exc:
         return f"DATA READINESS {start.isoformat()}..{end.isoformat()} -> FAIL\n  gate unavailable: {type(exc).__name__}: {str(exc)[:160]}"
     if report.passed:
@@ -453,8 +454,8 @@ class _Context:
         forward = run["provenance"].fillna("").eq("forward_nightly")
         if not forward.any():
             return close
-        if forward.all() and "created_at" in run:
-            stamps = _aware_utc(run["created_at"]).unique()
+        if forward.all() and "run_completed_at" in run:  # t_S of the forward run (daily_paper.py, step b)
+            stamps = _aware_utc(run["run_completed_at"]).unique()
             if len(stamps) == 1 and pd.notna(stamps[0]) and stamps[0].to_datetime64() >= close:
                 return stamps[0].to_datetime64()
         return np.datetime64("NaT", "ns")

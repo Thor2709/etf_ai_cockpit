@@ -337,6 +337,7 @@
     },
     "participation_cap": "float",
     "price_field": "str",
+    "price_vintage_basis": "str",
     "qualification_blockers": {
      "list_length": 0,
      "item": null

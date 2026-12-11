@@ -162,3 +162,22 @@ def test_passing_readiness_preserves_normal_replay_behavior(monkeypatch, tmp_pat
     assert records
     assert all(item["track"] == "replay" and item["label"] == REPLAY_LABEL for item in records)
     assert {item["session"] for item in records if item.get("session")}  # next-session fills remain active
+
+
+def test_cli_reconstructed_flag_selects_reconstructed_price_availability(monkeypatch, tmp_path: Path, capsys) -> None:
+    monkeypatch.setenv("ETF_COCKPIT_ROOT", str(tmp_path))
+    seen: list[bool] = []
+    monkeypatch.setattr(
+        data_readiness, "load_inputs",
+        lambda _root, *, reconstructed_prices=False: seen.append(reconstructed_prices) or data_readiness.ReadinessInputs(reconstructed_prices=reconstructed_prices),
+    )
+    spec = importlib.util.spec_from_file_location("data_readiness_cli", Path(__file__).resolve().parents[1] / "scripts" / "data_readiness.py")
+    cli = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cli)
+    day = "2026-12-08"
+
+    cli.main(["--root", str(tmp_path), "--start", day, "--end", day])
+    cli.main(["--root", str(tmp_path), "--start", day, "--end", day, "--reconstructed"])
+
+    assert seen == [False, True]
+    assert "Price coverage uses reconstructed historical availability." in capsys.readouterr().out

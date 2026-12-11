@@ -423,9 +423,9 @@ class _Builder:
             if "capex" in fields and any(period.has("capex_extra") for period in known):
                 return "capex total is partial: intangible capex is reported but PP&E capex is unavailable"
             if "net_income_parent" in fields and any(
-                (period.values.get("minority_interest") or 0.0) != 0.0 for period in known
+                (period.values.get("minority_interest") or 0.0) != 0.0 for period in known  # NaN: not known, blocks too
             ):
-                return "parent-attributable net income is unavailable; non-controlling interests are reported and consolidated income cannot be used"
+                return "parent-attributable net income is unavailable; non-controlling interests are reported or not known and consolidated income cannot be used"
             return "not reported by the source: " + ", ".join(name.replace("_", " ") for name in missing)
         quarters = sum(1 for p in known if p.period_type == "Q" and p.has(*fields))
         years = sum(1 for p in known if p.period_type == "FY" and p.has(*fields))
