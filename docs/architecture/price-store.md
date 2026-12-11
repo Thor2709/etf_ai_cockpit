@@ -42,10 +42,19 @@ data/validated/prices/prices_daily/
 directory. Paths are built by `price_manifest_path`.
 
 Each part holds all rows of one calendar month of `date`, for all instruments,
-sorted by instrument and date (`write_price_part`). `date` is stored as a
-timestamp without a zone. A part holds all columns of the frame, including the
-stamp columns. Parts can have different columns (an older month can lack a
-newer column). A reader gets nulls for a column that a part lacks.
+sorted by instrument and date, written in row groups of `PRICE_ROW_GROUP_ROWS`
+(10,000) rows (`write_price_part`). Because a part is sorted by instrument, the
+statistics of each row group let a read with an instrument filter skip the row
+groups of other instruments. `date` is stored as a timestamp without a zone. A
+part holds all columns of the frame, including the stamp columns.
+
+The store has one schema, which the manifest records (section 3). It is the union
+of the part schemas, with numeric promotion (int64 and double give double);
+`date` is `timestamp[ns]` without a zone and `ingested_at`, `known_at` and
+`available_at` are `timestamp[ns, tz=UTC]` (`price_store_schema`). An older part
+can physically lack a column that a newer part has. Every read casts each part to
+the manifest schema, so a missing column reads as nulls and each column has the
+store's type, whichever parts the read touches.
 
 Parts are immutable. A part is never changed in place. A commit writes a new
 file name, or keeps the old entry when the new bytes equal the old bytes.
@@ -56,14 +65,19 @@ file name, or keeps the old entry when the new bytes equal the old bytes.
 
 | Key | Content |
 |---|---|
-| `generation` | Integer. 1 after migration; each commit and each rollback adds 1. |
+| `generation` | Integer. 1 after migration; each commit that changes a part and each rollback adds 1. |
 | `digest` | sha256 over the lines `"<month> <sha256 of the part>\n"` in month order. |
 | `rows` | Sum of the rows of all parts. |
 | `months` | Object `YYYY-MM` -> `{file, rows, sha256}`, sorted by month. |
-| `columns` | Only in the manifest of an empty store: the column names. |
+| `schema` | Always present: the store schema as a list of `[name, Arrow type]` pairs. An empty store keeps its columns here. |
+
+`price_manifest_payload` raises `ValueError` if the schema has a column type that
+the pairs cannot record. `stored_price_columns` and every read take the column
+names and types from `schema` and open no part for it.
 
 The digest identifies content, not time. A commit that changes no part keeps the
-digest. A rollback to an older content gives that content's digest again. The
+digest and the generation, and writes no manifest (section 4). A rollback to an
+older content gives that content's digest again. The
 digest is the store identity for the run registry (`dataset:prices` in
 `core/versioning.py`), the `checksum` of the commit and the rollback records,
 and the binding of a staged batch (section 11).
@@ -93,23 +107,39 @@ Steps, in order:
 2. Take the writer lock (section 9).
 3. Migrate the single file at `clean_path` if the month store does not exist yet
    (`migrate_price_store_locked`, section 8).
-4. Read the current manifest. The new generation is its generation plus 1, or 1.
+4. Read the current manifest. The candidate generation is its generation plus 1,
+   or 1.
 5. Set `actions_evidenced` to False on every incoming row unless the provider is
    `yfinance` or `universe_fetch` (only a download that asked for actions is
    action evidence; `universe_fetch` promotes only staged rows whose actions its
    provider chain required, see `_validated_stage`).
 6. Build the new months (`_commit_months`, below).
-7. Build the new manifest. Write the raw audit copy: a copy of the source file
-   if the metadata names an existing file, else `result.data` as received, in
-   `data/raw/prices/`. In delta mode this is the fetched batch, not the store.
-8. Write one atomic group (`atomic_write_group`): the metadata JSON in
-   `data/snapshots/prices/`, the previous manifest (the old manifest bytes) and
-   the new manifest. All three or none become visible. This is the commit point.
-9. Delete every `*.parquet` in the dataset directory that neither manifest lists
-   (`_remove_unreferenced_parts`). A file that cannot be deleted (open on
-   Windows) stays until the next commit.
+7. Decide whether the commit changes the store. It does if there was no manifest
+   or the new months differ from the stored months (a month added, removed, or
+   with a new entry).
+   - If it changes the store, build the new manifest with the candidate
+     generation. Its schema is the union (`price_store_schema`) of the stored
+     schema, the schema of the stamped frame and the schemas of the parts this
+     commit wrote.
+   - If it changes no part (a no-change commit, for example an upsert of the same
+     bars), keep the current manifest, digest and generation. No manifest is
+     written.
+8. Write the raw audit copy: a copy of the source file if the metadata names an
+   existing file, else `result.data` as received, in `data/raw/prices/`. In delta
+   mode this is the fetched batch, not the store. Every commit writes it, also a
+   no-change commit.
+9. Write the metadata record in `data/snapshots/prices/`.
+   - Changing commit: one atomic group (`atomic_write_group`) with the metadata
+     JSON, the previous manifest (the old manifest bytes) and the new manifest.
+     All three or none become visible. This is the commit point. Then delete
+     every `*.parquet` in the dataset directory that neither manifest lists
+     (`_remove_unreferenced_parts`). A file that cannot be deleted (open on
+     Windows) stays until the next commit.
+   - No-change commit: only the metadata record is written. Both manifests stay
+     as they are, nothing is deleted, and the rollback target stays.
 10. Return `PriceImportCommit`. `clean_path` is the manifest, `previous_snapshot_path`
-    the previous manifest, `checksum` the store digest, `rows` the total rows.
+    the previous manifest (None if there is none), `checksum` the store digest,
+    `rows` the total rows.
 
 `_commit_months` works as follows. Only the incoming rows plus one stored month
 and one stamped month are in memory.
@@ -127,8 +157,9 @@ and one stamped month are in memory.
    - Whole-store mode: the new rows are the incoming rows of the month. A month
      without incoming rows is dropped.
    - Stamp the new rows against the stored month (`stamp_price_availability`).
-   - Write the part (`write_price_part`). If the sha256 of the new bytes equals
-     the stored entry, keep the old entry and write nothing.
+   - Write the part (`write_price_part`: sorted by instrument and date, in row
+     groups of `PRICE_ROW_GROUP_ROWS` rows). If the sha256 of the new bytes
+     equals the stored entry, keep the old entry and write nothing.
    - A month that has no rows left is dropped from the manifest.
 5. An untouched month after the first touched one (delta mode) is read for its
    instrument, date and `adjusted_close` columns only, to carry the last bar per
@@ -136,8 +167,11 @@ and one stamped month are in memory.
 
 ## 5. Stamps across month boundaries
 
-`stamp_price_availability` is unchanged: it is the one C1 rule of
-[ADR-0009](decisions/ADR-0009-forward-paper-path.md) and runs for both commit modes.
+The C1 rule of [ADR-0009](decisions/ADR-0009-forward-paper-path.md) is unchanged,
+and `stamp_price_availability` is its one implementation for both commit modes.
+The function has two optional arguments, `stored_before` and `incoming_before`: the
+last bar per instrument before the rows (id, date, `adjusted_close`), so that the
+rows of one month get the session returns of the whole store.
 
 - A new bar gets `ingested_at = known_at = retrieved_at` and `available_at =`
   the earlier of its session close (23:59:59 UTC) and `retrieved_at`.
@@ -181,17 +215,23 @@ generation until the next commit.
    sample data when the configuration allows synthetic data; otherwise the
    result is an empty frame with `attrs["status"] == "unavailable"`.
 2. Choose the parts: the months from `start` to `end` inclusive. If no month is
-   in range, read one part with the filters, so the schema stays.
-3. Read each part with Parquet filters: `etf_ids` on the instrument column
-   (`etf_id`, else `instrument_id`), `start` and `end` on `date`. With `columns`,
-   read only those, plus the instrument and date columns that give the order.
-   An empty `etf_ids` list reads no part and returns an empty frame with the
-   requested columns (`None` means all instruments).
-4. Concatenate the parts. Missing columns give nulls. Sort by instrument and
-   date. `columns` returns exactly `frame[columns]` in that order.
+   in range, or `etf_ids` is an empty list, no part is read: the result is an
+   empty frame with the store's columns from the manifest schema (or the
+   requested `columns`). `etf_ids=None` means all instruments.
+3. Read the parts as one Arrow dataset with the manifest schema and a filter:
+   `etf_ids` on the instrument column (`etf_id`, else `instrument_id`), `start`
+   and `end` on `date`. The filter is pushed into the read, and the instrument
+   filter skips row groups by their statistics. With `columns`, read only those,
+   plus the instrument and date columns that give the order. No part footer is
+   opened to find the schema.
+4. Every part is cast to the manifest schema. Missing columns give nulls. Sort by
+   instrument and date. `columns` returns exactly `frame[columns]` in that order.
 5. For the default path, drop rows whose `source` is synthetic, unless the
    configuration allows them (the `source` column is read for this gate and
-   dropped again from the result). An empty result is `unavailable`.
+   dropped again from the result). The gate runs only on a non-empty frame.
+   An existing store with no matching row returns an empty frame with the
+   requested columns. The result is `unavailable` only when no store exists (and
+   no sample can be created) or when the synthetic gate removes every row.
 6. Convert `date` to Python `date` objects.
 
 The result equals the full read, filtered. One call uses one manifest. If a
@@ -206,16 +246,20 @@ Other readers that do not load rows:
   (`_read_prices`), `scripts/acquire_sp500.py`, `valuation_views`,
   `financial_institution_views`, `stock_fundamentals`, `replay_membership`
   (`ListingHistory.from_root`), `paper_bot_challengers.known_prices`,
-  `initialise_store`, and the scripts `build_pit_cost_table.py`,
-  `ecb_cash_rates.py`, `import_vwce_anchor.py`, `run_pipeline_cli.py` and
-  `score_coverage_report.py`.
+  `initialise_store`, `daily_paper._build_as_of`, `FeatureService.compute_features`,
+  `PriceBook.from_root` and `paper_bots_readiness.load_benchmark_inputs` (a
+  missing store is unavailable there; the default-path read would have created a
+  sample store), and the
+  scripts `build_pit_cost_table.py`, `ecb_cash_rates.py`, `import_vwce_anchor.py`,
+  `run_pipeline_cli.py` and `score_coverage_report.py`.
 - `price_store_digest(path)`: the manifest digest, or None.
-- `stored_price_columns(path)`: the union of the part schemas (an empty store:
-  the columns its manifest keeps), without reading rows. It raises
-  `FileNotFoundError(path)` when nothing is stored. Used by the readiness
-  inputs (`paper_bots_readiness`), `ListingHistory.from_root`,
-  `rank_validation_service` and `paper_bot_challengers.known_prices`, to ask for
-  the columns a store has before reading them.
+- `stored_price_columns(path)`: the column names of the `schema` in the manifest
+  (an empty store too), else those of the single file. It opens no part and reads
+  no rows. It raises `FileNotFoundError(path)` when nothing is stored. Used by
+  the readiness inputs (`paper_bots_readiness`), `ListingHistory.from_root`,
+  `rank_validation_service`, `paper_bot_challengers.known_prices`,
+  `daily_paper._build_as_of` and `FeatureService.compute_features`, to ask for
+  only the columns a store has before reading them.
 - `price_store_index(path, as_of=None)`: one row per (instrument, currency
   label) with `first` and `last` session and `rows`, and with `as_of` also
   `last_as_of`. It streams one record batch at a time and never holds a part.
@@ -227,9 +271,15 @@ Other readers that do not load rows:
 Readiness reads the validated price path (`data/validated/prices/prices_daily.parquet`,
 `PRICES_RELATIVE_PATH` in `paper_bots_readiness.py`), not `data/clean/prices.parquet`,
 and only the price columns its checks use. `PriceBook.from_root` loads the
-benchmark when it is built and every other instrument the first time a bar, a
-last bar or its action bars are asked for. `PriceBook.from_root(..., eager=True)`
-reads all instruments, as `first_price_dates` needs.
+benchmark when it is built. A caller that knows its instruments calls
+`PriceBook.preload(instruments)`, which reads them all in one `load_prices` call:
+the paper-bot execution run (`_run`, with the decision targets and the
+instruments of each ledger's fills) and the track report
+(`build_track_report`). Loading one instrument the first time a bar, a last bar
+or its action bars are asked for is the fallback. If the rows of a preload have
+a duplicate session, `book.error` is set and those instruments get no bar.
+`PriceBook.from_root(..., eager=True)` reads all instruments, as
+`first_price_dates` needs.
 
 ## 7. Rollback
 
@@ -243,8 +293,10 @@ rollback is not a new observation of them. A second rollback swaps back.
 
 Parts of the previous generation stay on disk, because
 `_remove_unreferenced_parts` keeps the parts of both manifests. The next commit
-makes the current manifest the previous one and deletes the parts that only the
-older previous manifest listed. Rollback therefore reaches one generation back.
+that changes a part makes the current manifest the previous one and deletes the
+parts that only the older previous manifest listed. A commit that changes no part
+does neither: the rollback target stays. Rollback therefore reaches one
+generation back. The restored manifest keeps the schema of the previous manifest.
 It raises `FileNotFoundError` when there is no previous manifest.
 `DataService.rollback_latest_price_import` then loads the restored store and
 validates it in memory.
@@ -264,7 +316,8 @@ False when the month store exists or the source file does not. The source is
    `known_at` is empty and `ingested_at` is set, and write the part with
    generation 1. Every other stamp stays as stored. A row without stamps stays
    unstamped.
-4. Write the manifest last (with the source column names). Remove the spill.
+4. Write the manifest last, with the store schema: the union of the source schema
+   and the schemas of the written parts (`price_store_schema`). Remove the spill.
 
 The migration does not delete or change the source file. By design it checks
 dates only: it does not run `validate_prices`. The one full validation scan of
@@ -290,7 +343,9 @@ merge and commit.
    `INCREMENTAL_OVERLAP_DAYS`) or the full span. Reuse a staged batch if one
    matches (section 11).
 3. Under the in-process lock: if the digest changed since the index was read,
-   read the index again.
+   take the new digest first and read the index again. The digest is always read
+   before the index it goes with, so a later commit can only make the binding
+   older, never newer than the index.
 4. Incremental merge (`_merge_incremental_price_result`): one filtered read of
    the stored rows of the fetched instruments from the first fetched session on.
    An instrument whose stored rows agree on the shared sessions is upserted. An
@@ -328,11 +383,14 @@ Two behaviours of the refresh follow from the delta commit:
   fetched in the store. It no longer deletes them. (Before, an ok full result
   replaced the whole store with the fetched rows.)
 - If every fetched instrument is new (not in the store) and has only stale bars,
-  they are all left out, no row remains, and the refresh blocks with
-  `ALL: No price rows remain to commit.` It commits nothing, stages no batch and
-  leaves `last_operation_succeeded` False. The rule does not depend on the mode.
-  `tests/application/test_new_stale_instrument_left_out.py` covers it with a full
-  refresh.
+  they are all left out. In a non-incremental run (an incremental run on an empty
+  store falls back to a full fetch and counts here) no row remains, and the refresh
+  blocks with `ALL: No price rows remain to commit.` It commits nothing, stages no
+  batch and leaves `last_operation_succeeded` False. In an incremental run an
+  empty delta changes nothing: the run ends ok without new data. The message
+  lists the left-out instruments and reports a partial refresh, the commit is a
+  no-change commit (section 4, step 7) and the generation stays.
+  `tests/application/test_new_stale_instrument_left_out.py` covers both.
 
 ## 11. Failure and crash behaviour
 
@@ -341,9 +399,10 @@ Two behaviours of the refresh follow from the delta commit:
 | Crash before the manifest group is written | The old manifest stays valid. New parts and the raw copy remain unreferenced. The next commit reuses the generation number, overwrites a part of the same name and deletes unreferenced parts. |
 | Crash inside the atomic group | The group is published as one unit by `atomic_write_group` (`core/atomic_io.py`): all three files or none. |
 | Crash during migration | No manifest exists. The next call rebuilds from the source file. |
+| Crash after the migration manifest is written, before the spill is removed | `.migration/` stays. The next `migrate_price_store` call or the next commit removes it (it returns False, as the manifest exists). |
 | Second writer | Waits up to 900 s, then `TimeoutError`. No write. |
 | Row without a date | `ValueError` before any write. |
-| Validation blocks the refresh | No commit. The delta, its `replace_ids` and the store digest are staged in `data/staging/prices_<date>.parquet`. The next refresh for the same date, span and mode reuses it without fetching, only if the store digest still matches. |
+| Validation blocks the refresh | No commit. The delta, its `replace_ids` and the store digest are staged in `data/staging/prices_<date>.parquet`. The batch is bound to the digest that the refresh read before the index its validation used. The next refresh for the same date, span and mode reuses it without fetching, only if the store digest still matches. |
 | Reader holds a manifest across two commits | A listed part is gone. One retry with the current manifest, then `FileNotFoundError`. |
 | Part not deleted (open file, Windows) | Stays until the next commit. |
 
@@ -380,8 +439,11 @@ Two behaviours of the refresh follow from the delta commit:
 
 ## 14. Limits and open items
 
-- A reader that loads instruments on first use (`PriceBook.from_root` without
-  `eager=True`) can see two generations if a commit happens during its run.
+- A reader that makes more than one read can see two generations if a commit
+  happens during its run. `PriceBook.preload` reads a known set of instruments in
+  one call, which narrows this. The fallback (`PriceBook.from_root` without
+  `eager=True`, loading an instrument on first use) still reads one instrument
+  at a time.
 - `load_prices` returns Python `date` objects. This takes about 5 times the
   memory of the old dictionary-encoded read for each row (estimate, not
   measured).
@@ -397,9 +459,9 @@ Two behaviours of the refresh follow from the delta commit:
 - Readers that still load the whole store: `SignalService.generate_signals`,
   `ForecastService.run_forecasts`, `scripts/run_forecasts.py`,
   `DataService.validate_prices` and `dry_run_update` without a frame.
-- A universe promotion commits prices and then writes FX in a separate step. A
-  failure between them leaves the prices committed and the FX unwritten
-  (section 16).
+- A universe promotion writes FX first and then commits prices, in two separate
+  steps. A failure of the price commit leaves the FX rows written and the prices
+  unchanged. A rerun with `--resume --promote` commits the prices (section 16).
 - The full validation scan of the rollout is a manual step. No script for it is
   in the repository (section 15).
 - The effect of many part files on `data/backup_restore.py` is not checked.
@@ -438,15 +500,22 @@ a legacy file.
   `universe_fetch` counts as an action download (section 4, step 5).
 - The resume read of the stored rows (`_read_prices`) is a filtered
   `load_prices` of the items and the window.
-- Order: the precondition check (the universe revision and the bytes of the FX
-  file, read at the start) runs first; then the price commit; then one
-  `atomic_write_group` writes the FX raw copy, the previous FX snapshot, the FX
-  metadata and the FX file, with the same precondition again.
-- There is no transaction across the two steps. If the FX group fails or the
-  process stops after the price commit, the prices stay committed (a new
-  generation) and the FX file is unchanged. Nothing is rolled back or
-  compensated. The price commit can be rolled back with
+- Order: first one `atomic_write_group` writes the FX raw copy, the previous FX
+  snapshot, the FX metadata and the FX file, under a precondition (the universe
+  revision and the bytes of the FX file, read at the start). A changed FX file or
+  universe stops the promotion before anything is public. If there is no FX
+  group (an empty group checks nothing), the precondition is checked explicitly.
+  Then the price commit runs.
+- There is no transaction across the two steps. If the FX group fails, nothing is
+  written and the prices are not committed. If the price commit fails after the
+  FX group, the FX rows stay written and the prices are unchanged. The staged
+  files stay, so a rerun with `--resume --promote` commits the prices; the FX
+  rows upsert again to the same values. Nothing is rolled back or compensated.
+  A committed price promotion can be rolled back with
   `rollback_latest_price_import`.
+- A price promotion that changes no part is a no-change commit (section 4,
+  step 7): it keeps the generation and writes only a raw copy and a metadata
+  record.
 - Provenance of the price promotion: the commit writes its own raw copy
   (`data/raw/prices/`), its metadata record
   (`data/snapshots/prices/<timestamp>_<digest12>_prices_metadata.json`) and the
@@ -497,8 +566,17 @@ delta.
 - `tests/test_price_store_partitions.py`: commit modes and stamps, one-month
   delta, filtered reads, migration and its stamps, rollback, crash before the
   manifest, restamp across an untouched month, rows without a date, second
-  writer, differing part columns, empty store, raw copy, month store over a
-  legacy file, interrupted migration.
+  writer, parts with different columns and one schema for every read, a
+  date-bounded read with the dtypes of the full read, a commit that changes no
+  part, an empty read with the store columns, row-group skipping for one
+  instrument, empty store, raw copy, month store over a legacy file, interrupted
+  migration and a spill left after the manifest.
+- `tests/test_price_readers_month_store.py`, `tests/test_price_readers_narrow.py`
+  and `tests/test_price_readers_dataset_20261211.py`: the narrowed readers
+  (`PriceBook` with preload, readiness inputs, known prices, features, backfill,
+  snapshot, forecast, rank validation).
+- `tests/test_paper_bots_execution.py`: a nightly run reads its instruments in
+  one store read.
 - `tests/test_price_store_readers.py`: registry digest, health row, data
   fingerprint, rollback preview, and the single-instrument and script readers.
 - `tests/test_price_store_atomic.py`: a failed write leaves the previous file.
