@@ -10,6 +10,7 @@ import time
 from datetime import datetime, timedelta, timezone
 
 import pandas as pd
+import pytest
 
 from etf_cockpit.analysis import stock_universe as su
 from etf_cockpit.data import stock_fundamentals as store
@@ -366,11 +367,55 @@ def test_batched_quotes_store_the_snapshot_rows_of_the_per_stock_quote(tmp_path,
     records["S0003"]["symbol"] = "s0003"  # matched without regard to case, as the daily sweep matches
     old = _fake_yahoo(monkeypatch, records)
     _yahoo_run(tmp_path / "old", names, fetch=lambda symbol, cfg, now: src.fetch_yfinance(symbol, cfg, now=now))
-    new = _fake_yahoo(monkeypatch, records, failing_batch=2)  # the second batch fails: its 2 stocks send their own request
+    new = _fake_yahoo(monkeypatch, records, failing_batch=2)  # the second batch fails: its 2 stocks send their own request, as does S0007 (no record)
     _yahoo_run(tmp_path / "new", names)
-    assert (old["per-stock quote"], new["batch quote"], new["per-stock quote"]) == (502, 2, 2)
+    assert (old["per-stock quote"], new["batch quote"], new["per-stock quote"]) == (502, 2, 3)
     pd.testing.assert_frame_equal(store.read_snapshots(tmp_path / "new"), store.read_snapshots(tmp_path / "old"))
     pd.testing.assert_frame_equal(store.read_fundamentals(tmp_path / "new"), store.read_fundamentals(tmp_path / "old"))
+
+
+def test_a_symbol_that_yahoo_answers_under_another_symbol_or_not_at_all_gets_the_per_stock_request(tmp_path, monkeypatch) -> None:
+    names = ["S0000", "S0001", "S0002", "S0003"]
+    records = _records(names)
+    records["S0001"]["symbol"] = "OTHER"  # the batch answers this symbol under another one; the per-stock request takes the record as it is
+    del records["S0002"]  # no record at all
+    old = _fake_yahoo(monkeypatch, records)
+    _yahoo_run(tmp_path / "old", names, fetch=lambda symbol, cfg, now: src.fetch_yfinance(symbol, cfg, now=now))
+    new = _fake_yahoo(monkeypatch, records)
+    _yahoo_run(tmp_path / "new", names)
+    assert (old["per-stock quote"], new["batch quote"], new["per-stock quote"]) == (4, 1, 2)  # S0001 and S0002 only
+    pd.testing.assert_frame_equal(store.read_snapshots(tmp_path / "new"), store.read_snapshots(tmp_path / "old"))
+    pd.testing.assert_frame_equal(store.read_fundamentals(tmp_path / "new"), store.read_fundamentals(tmp_path / "old"))
+    snapshots = store.read_snapshots(tmp_path / "new").set_index("instrument_id")
+    assert snapshots.loc["S0001", "market_cap_provider"] == 1101.0  # the alias record's own market cap, not the quoteSummary one
+
+
+def test_a_rate_limit_inside_a_stock_fetch_is_a_failed_fetch_never_no_data_and_the_stored_rows_stay(tmp_path, monkeypatch) -> None:
+    from etf_cockpit.data.yfinance_provider import YahooRateLimited
+
+    names = [f"S{index:04d}" for index in range(6)]
+    _fake_yahoo(monkeypatch, _records(names))
+    first = datetime(2025, 1, 6, tzinfo=UTC)
+    _yahoo_run(tmp_path, names, now=first)
+    stored = store.read_fundamentals(tmp_path)
+    recorded = src._yahoo_json
+
+    def limited(url: str, params: dict) -> dict:  # S0002: the pacer is exhausted at the statements request; S0003 on: before the first request
+        symbol = params.get("symbol") or params.get("symbols")
+        if symbol in names[3:] or (symbol == names[2] and "timeseries" in url):
+            raise YahooRateLimited("Yahoo blocked this IP 4 times")
+        return recorded(url, params)
+
+    monkeypatch.setattr(src, "_yahoo_json", limited)
+    later = first + timedelta(weeks=1)
+    report = _yahoo_run(tmp_path, names, now=later)
+    pd.testing.assert_frame_equal(store.read_fundamentals(tmp_path), stored)
+    snapshots = store.read_snapshots(tmp_path)
+    newest = snapshots[pd.to_datetime(snapshots["known_at"], utc=True) == pd.Timestamp(later)].set_index("instrument_id")
+    assert newest["status"].to_dict() == {name: "ok" if index < 2 else "error" for index, name in enumerate(names)}
+    assert all("throttled" in newest.loc[name, "reason"] for name in names[2:])
+    assert all("throttled" in report.per_instrument[name] for name in names[2:]) and set(report.per_instrument[name] for name in names[:2]) == {"ok"}
+    assert report.heavy_failure == "yfinance: 4 of 6 fetches failed"
 
 
 def _quarters(*ends: str) -> pd.DataFrame:
@@ -456,3 +501,75 @@ def test_with_the_rule_off_every_statement_request_is_sent_and_the_rule_is_count
     assert calls["statements"] == len(names) and 0 < len(would_skip) < len(names)
     assert report.statements_rule == (f"Yahoo statements rule off (shadow): {len(would_skip)} of {len(names)} stocks not due; "
                                       f"1 of them stored new or changed statement rows: {delayed}")
+
+
+# --- W3 review: a skipped statement request gives the profile result that the fetch path gives -------------------------
+
+
+class _InfoTicker:
+    """A Yahoo ticker with a fixed ``info`` and one stored annual period as its whole statements answer."""
+
+    eps_trend = pd.DataFrame({"current": [2.0], "90daysAgo": [1.5]}, index=["0y"])
+    eps_revisions = pd.DataFrame({"upLast30days": [3], "downLast30days": [1]}, index=["0y"])
+    income_stmt = pd.DataFrame({pd.Timestamp("2025-12-31"): [100.0]}, index=["Total Revenue"])
+    cashflow = balance_sheet = quarterly_income_stmt = quarterly_cashflow = quarterly_balance_sheet = pd.DataFrame()
+
+    def __init__(self, info: dict | None) -> None:
+        if info is None:
+            raise RuntimeError("quote not found")
+        self.info = info
+
+
+_FULL_INFO = {"quoteType": "EQUITY", "longName": "Alpha", "currency": "EUR", "financialCurrency": "EUR", "marketCap": 1e9, "sharesOutstanding": 1e7}
+_INFO_SHAPES = {
+    "complete": _FULL_INFO,
+    "no financialCurrency": {key: value for key, value in _FULL_INFO.items() if key != "financialCurrency"},
+    "no quoteType": {key: value for key, value in _FULL_INFO.items() if key != "quoteType"},
+    "no quote fields": {key: _FULL_INFO[key] for key in ("quoteType", "longName", "financialCurrency")},
+    "empty info": {},
+    "quote not found": None,
+}
+
+_SHAPE_STATUS = {"complete": "ok", "no financialCurrency": "unavailable", "no quoteType": "ok", "no quote fields": "ok", "empty info": "not_found", "quote not found": "not_found"}
+
+
+@pytest.mark.parametrize("shape", list(_INFO_SHAPES))
+def test_a_skipped_statement_request_gives_the_status_reason_and_fields_of_the_fetch_path(shape) -> None:
+    results = {flag: src.fetch_yfinance("ALP", CONFIG, now=NOW, ticker_factory=lambda _symbol: _InfoTicker(_INFO_SHAPES[shape]), with_statements=flag)
+               for flag in (True, False)}
+    full, skipped = results[True], results[False]
+    assert (skipped.status, skipped.reason, skipped.snapshot) == (full.status, full.reason, full.snapshot)
+    assert skipped.rows == [] and full.status == _SHAPE_STATUS[shape]
+
+
+def test_a_not_due_stock_without_financial_currency_stores_no_analyst_row_and_asks_for_no_fx(tmp_path, monkeypatch) -> None:
+    names = [f"S{index:04d}" for index in range(30)]
+    _fake_yahoo(monkeypatch, _records(names))
+    first = datetime(2025, 1, 6, tzinfo=UTC)
+    _yahoo_run(tmp_path, names, now=first)
+    stored = store.read_fundamentals(tmp_path)
+    later = first + timedelta(weeks=1)
+    assert 0 < sum(not store.statements_due(name, stored[stored["instrument_id"] == name], later.date()) for name in names) < len(names)
+    _fake_yahoo(monkeypatch, {name: {**record, "currency": "USD"} for name, record in _records(names).items()})
+    recorded = src._yahoo_json
+
+    def without_financial_currency(url: str, params: dict) -> dict:  # Yahoo answers with an earnings trend and no financialCurrency
+        answer = recorded(url, params)
+        if "quoteSummary" in url:
+            module = answer["quoteSummary"]["result"][0]
+            module["financialData"].pop("financialCurrency")
+            module["earningsTrend"] = {"trend": [{"period": "0y", "epsTrend": {"current": {"raw": 2.0}, "90daysAgo": {"raw": 1.5}},
+                                                  "epsRevisions": {"upLast30days": {"raw": 3}, "downLast30days": {"raw": 1}}}]}
+        return answer
+
+    monkeypatch.setattr(src, "_yahoo_json", without_financial_currency)
+    fx_requests: list[tuple[str, str]] = []
+    switch_on = {**CONFIG, "sources": {**CONFIG["sources"], "chain": ["yfinance"], "yfinance_statements_only_when_due": True}}
+    store.refresh_stock_fundamentals([store.StockTarget(name, name, name) for name in names], root=tmp_path, now=later, config=switch_on, environ={},
+                                     fx_fetch=lambda base, quote: fx_requests.append((base, quote)) or [])
+    assert fx_requests == []
+    assert not store.read_fundamentals(tmp_path)["period_type"].eq("ANALYST").any()
+    snapshots = store.read_snapshots(tmp_path)
+    newest = snapshots[pd.to_datetime(snapshots["known_at"], utc=True) == pd.Timestamp(later)]
+    assert len(newest) == len(names) and set(newest["status"]) == {"unavailable"}
+    assert all("financialCurrency is unavailable" in reason for reason in newest["reason"])
