@@ -1190,7 +1190,7 @@ def test_cancel_guard_blocks_real_price_and_forecast_write_boundaries(tmp_path, 
     monkeypatch.setattr(data_service, "validate_prices", lambda *_args, **_kwargs: SimpleNamespace(issues=[]))
     price_commit_called = False
 
-    def commit_prices(_result):
+    def commit_prices(_result, **_mode):
         nonlocal price_commit_called
         price_commit_called = True
 
@@ -1405,7 +1405,7 @@ def test_yfinance_reference_failure_redacts_secret_and_cancellation_is_not_swall
     )
     monkeypatch.setattr(YFinanceProvider, "from_config", staticmethod(lambda _config: provider))
     monkeypatch.setattr(data_service, "validate_prices", lambda *_args, **_kwargs: SimpleNamespace(issues=[]))
-    monkeypatch.setattr(data_service, "commit_price_import", lambda _result: SimpleNamespace(rows=1, clean_path="prices", previous_snapshot_path=None))
+    monkeypatch.setattr(data_service, "commit_price_import", lambda _result, **_mode: SimpleNamespace(rows=1, clean_path="prices", previous_snapshot_path=None))
     monkeypatch.setattr(DataService, "_reference_context", lambda _self: {"known_etfs": [], "isin_to_etf_id": {}, "ticker_to_etf_id": {}})
     monkeypatch.setattr(data_service, "commit_reference_import", lambda *_args, **_kwargs: (_ for _ in ()).throw(ValueError("token=raw-provider-secret")))
     # The fundamentals ride-along fetches through libcurl; it is outside what this test checks.
@@ -1599,16 +1599,22 @@ def test_sample_publication_scope_serialises_cancel_and_rejects_clean_store_writ
 def test_rollback_publication_scope_serialises_cancel_and_rejects_later_restore(tmp_path, monkeypatch) -> None:
     state = _state()
     action_id = state.begin_activity("Rollback prices", "Restoring prices").action_id
+    from etf_cockpit.data.providers import ProviderResult
+
     snapshots = tmp_path / "snapshots"
-    snapshots.mkdir()
+    store = tmp_path / "validated" / "prices.parquet"
     frame = pd.DataFrame({"date": ["2026-08-08"], "etf_id": ["VWCE"], "adjusted_close": [100.0]})
-    snapshot_path = snapshots / "001_previous_prices.parquet"
-    frame.to_parquet(snapshot_path, index=False)
+    for close in (100.0, 101.0):  # a previous generation to restore
+        import_pipeline_module.commit_price_import(
+            ProviderResult("test", "prices", "ok", "t", frame.assign(adjusted_close=close)),
+            clean_path=tmp_path / "clean" / "prices.parquet", compatibility_path=store,
+            raw_dir=tmp_path / "raw", snapshots_dir=snapshots,
+        )
     entered = threading.Event()
     release = threading.Event()
     cancelled = threading.Event()
     writes = 0
-    original_write = import_pipeline_module._write_price_stores_atomically
+    original_write = import_pipeline_module.atomic_write_group
 
     def blocking_write(*args, **kwargs):
         nonlocal writes
@@ -1617,12 +1623,12 @@ def test_rollback_publication_scope_serialises_cancel_and_rejects_later_restore(
         assert release.wait(_WAIT_S)
         return original_write(*args, **kwargs)
 
-    monkeypatch.setattr(import_pipeline_module, "_write_price_stores_atomically", blocking_write)
+    monkeypatch.setattr(import_pipeline_module, "atomic_write_group", blocking_write)
 
     def restore() -> None:
         import_pipeline_module.rollback_latest_price_import(
             clean_path=tmp_path / "clean" / "prices.parquet",
-            compatibility_path=tmp_path / "validated" / "prices.parquet",
+            compatibility_path=store,
             snapshots_dir=snapshots,
             publish_guard=lambda: state.activity_publication(action_id),
         )
@@ -1678,7 +1684,7 @@ def test_api_status_publication_scope_serialises_cancel_and_redacts_unavailable(
 
     monkeypatch.setattr(app_state_module, "build_snapshot", guarded_snapshot)
 
-    def blocking_commit(_result):
+    def blocking_commit(_result, **_mode):
         entered.set()
         assert release.wait(_WAIT_S)
         return SimpleNamespace(rows=1, clean_path="prices", previous_snapshot_path=None)

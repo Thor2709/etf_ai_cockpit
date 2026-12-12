@@ -255,6 +255,15 @@ input is rejected or marked unavailable; no zero-fill occurs. **Audit:** source
 hash, validation/conflict reasons and publication identity. This flow is
 **VERIFIED CURRENT** for implemented asset/provider contracts.
 
+The daily price store is one dataset of monthly Parquet parts behind a manifest
+(`data/validated/prices/prices_daily/`). The manifest write is the commit point;
+the price refresh commits only the fetched rows; readers pass instrument, date
+and column filters. Per-bar stamps, adjusted values as fetched, provenance and
+rollback to the previous generation are unchanged. Layout, protocols and limits:
+[price-store.md](price-store.md),
+[ADR-0010](decisions/ADR-0010-month-partitioned-price-store.md). This store is
+**PARTIALLY IMPLEMENTED** (branch `perf/price-store-20261211`, not merged).
+
 ### 7.5 Portfolio valuation and analysis
 
 **Inputs:** local holdings/imports, as-of adjusted marks, FX and portfolio
@@ -578,6 +587,8 @@ broker designs under `future/` are **TARGET / PLANNED**, not accepted execution
 authority.
 [ADR-0009](decisions/ADR-0009-forward-paper-path.md) is proposed and records
 the forward nightly paper path design.
+[ADR-0010](decisions/ADR-0010-month-partitioned-price-store.md) is proposed and
+records the month-partitioned price store.
 
 [Decision Architecture v1](decision-architecture-v1.md) defines the additive, read-only domain scoring layer and its migration policy.
 

@@ -209,7 +209,7 @@ def test_the_decision_session_reads_the_build_as_of_without_a_build(monkeypatch,
     session = SimpleNamespace(snapshot=SimpleNamespace(config=snapshot.config), refresh_snapshot=lambda: pytest.fail("no snapshot build"))
     calendar = pd.DataFrame({"etf_id": daily_paper.CALENDAR_INSTRUMENT_ID, "date": [build_as_of + timedelta(days=d) for d in (-1, 0, 1)]})
     monkeypatch.setattr(daily_paper, "_new_session", lambda _root: session)
-    monkeypatch.setattr(daily_paper.data_readiness, "load_inputs", lambda _root: SimpleNamespace(prices=calendar))
+    monkeypatch.setattr(daily_paper.data_readiness, "load_benchmark_inputs", lambda _root: SimpleNamespace(prices=calendar))
     monkeypatch.setattr(daily_paper, "load_backfill_score_history", lambda _root, _provenances: pd.DataFrame())
     now = datetime.combine(build_as_of + timedelta(days=3), datetime.min.time(), tzinfo=timezone.utc)
     # S is bounded by the as-of: the next calendar day is also a completed session

@@ -49,7 +49,8 @@ def test_full_refresh_rejects_whole_adjusted_series(monkeypatch, tmp_path, inval
 
     from etf_cockpit.application import data_service
     from etf_cockpit.data import holdings_registry
-    from etf_cockpit.data.provenance import metadata_from_frame, sha256_dataframe
+    from etf_cockpit.data.duckdb_store import load_prices, price_store_digest
+    from etf_cockpit.data.provenance import metadata_from_frame
 
     today = date.today()
     recent = pd.bdate_range(end=today, periods=3)
@@ -72,15 +73,17 @@ def test_full_refresh_rejects_whole_adjusted_series(monkeypatch, tmp_path, inval
     monkeypatch.setattr(data_service.YFinanceProvider, "from_config", classmethod(lambda *_: provider))
     monkeypatch.setattr(data_service, "ROOT", tmp_path)
     monkeypatch.setattr(data_service, "CLEAN_DIR", clean_path.parent)
+    store = tmp_path / "compat" / "prices.parquet"
+    monkeypatch.setattr(data_service, "PRICE_PARQUET", store)
     monkeypatch.setattr(holdings_registry, "collect_daily", lambda *_args, **_kwargs: ())
     committed = []
     real_commit = data_service.commit_price_import
 
-    def commit(result):
+    def commit(result, **mode):
         committed.append(result)
         return real_commit(
-            result, clean_path=clean_path, compatibility_path=tmp_path / "compat" / "prices.parquet",
-            raw_dir=tmp_path / "raw", snapshots_dir=tmp_path / "snapshots",
+            result, clean_path=clean_path, compatibility_path=store,
+            raw_dir=tmp_path / "raw", snapshots_dir=tmp_path / "snapshots", **mode,
         )
 
     monkeypatch.setattr(data_service, "commit_price_import", commit)
@@ -89,7 +92,8 @@ def test_full_refresh_rejects_whole_adjusted_series(monkeypatch, tmp_path, inval
     )
 
     assert len(committed) == 1, message
-    final = pd.read_parquet(clean_path)
+    final = load_prices(store)
+    final["date"] = pd.to_datetime(final["date"])
     # A new bar is restamped at retrieval; an unchanged stored bar keeps its stamps (C1).
     unstamped = fetched.columns.drop("available_at")
     pd.testing.assert_frame_equal(final.loc[final.etf_id.eq("A"), unstamped].reset_index(drop=True), fetched.iloc[[0]][unstamped])
@@ -98,7 +102,8 @@ def test_full_refresh_rejects_whole_adjusted_series(monkeypatch, tmp_path, inval
     else:
         assert set(final.etf_id) == {"A"}
         assert "PARTIAL refresh, not ok: no price data for B." in message
-    assert committed[0].metadata.checksum == sha256_dataframe(committed[0].data)
+    snapshot = next((tmp_path / "snapshots").glob("*_prices_metadata.json"))
+    assert pd.read_json(snapshot, typ="series")["checksum"] == price_store_digest(store)
     quarantine = pd.read_parquet(tmp_path / "data" / "quality" / f"price_quarantine_{today.isoformat()}.parquet")
     pd.testing.assert_frame_equal(
         quarantine.drop(columns="quarantine_reason"), fetched.loc[fetched.etf_id.eq("B")].reset_index(drop=True),

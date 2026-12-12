@@ -17,6 +17,7 @@ page under `docs/architecture/` or `docs/sdd/` is missing from this index.
 - [ADR-0070 product scope and authority](../architecture/ADR-0070-product-scope-and-authority.md) - local-first scope and staged authority.
 - [Architecture decisions](../architecture/decisions/README.md) - accepted decision records.
 - [Hybrid local data platform](../architecture/hybrid-local-data-platform.md) - analytical and transactional stores.
+- [Price store](../architecture/price-store.md) - month parts behind one manifest: layout, commit, read and rollback.
 - [Source-of-truth reconciliation](../architecture/source-of-truth-reconciliation.md) - which store owns which fact.
 - [Versioned lineage registry](../architecture/versioned-lineage-registry.md) - provenance and version identity.
 - [Local application API](../architecture/application-api.md) - the typed boundary between pages and services.

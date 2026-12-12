@@ -46,7 +46,7 @@ from etf_cockpit.application.score_backfill import CALENDAR_INSTRUMENT_ID, backf
 from etf_cockpit.core.config import load_config
 from etf_cockpit.core.session_log import redact_text
 from etf_cockpit.core.settings_bundle import load_settings_bundle
-from etf_cockpit.data import sp500_capture
+from etf_cockpit.data import duckdb_store, sp500_capture
 from etf_cockpit.data.duckdb_store import load_prices
 from etf_cockpit.data.score_history_backfill import FORWARD_PROVENANCE, STORE_PROVENANCES, load_backfill_score_history
 from etf_cockpit.data.trade_candidate_analysis import load_candidate_price_snapshot
@@ -205,19 +205,25 @@ def _build_as_of(config: Any) -> date:
     """
 
     ids = set(config.universe.enabled_ids)
-    prices = load_prices(config=config)
-    if not prices.empty and "etf_id" in prices:
-        prices = prices[prices["etf_id"].astype(str).isin(ids)]
+    if not ids:  # no stored row and no candidate counts
+        return date.today()
+    # Enabled ids; the date is the only value read. The other stored required columns count by name in the schema
+    # check below: a read of them returns exactly these columns (an emptied gate read returns all required ones).
+    store = duckdb_store.PRICE_PARQUET
+    names = set(duckdb_store.stored_price_columns(store)) if duckdb_store.price_store_exists(store) else REQUIRED_PRICE_COLUMNS
+    prices = load_prices(config=config, columns=sorted({"date", "etf_id"} & names), etf_ids=ids)
+    columns = set(prices.columns) | (REQUIRED_PRICE_COLUMNS & names)
     candidates = load_candidate_price_snapshot()
     if not candidates.empty and {"etf_id", "date"}.issubset(candidates.columns):
         existing = set(prices.get("etf_id", pd.Series(dtype=str)).astype(str))
         candidates = candidates.loc[candidates["etf_id"].astype(str).isin(ids - existing)]
         if not candidates.empty:
             prices = pd.concat([prices, candidates], ignore_index=True, sort=False)
-    if prices.empty or not REQUIRED_PRICE_COLUMNS.issubset(prices.columns):
+            columns |= set(candidates.columns)
+    if prices.empty or not REQUIRED_PRICE_COLUMNS.issubset(columns):
         return date.today()
     dates = pd.to_datetime(prices["date"], errors="coerce").dropna()
-    return max(dates.dt.date) if not dates.empty else date.today()
+    return dates.max().date() if not dates.empty else date.today()  # the max session; no date object per row
 
 
 def _latest_completed_session(inputs: data_readiness.ReadinessInputs, report_date: date, now: datetime) -> date:
@@ -247,7 +253,7 @@ def _decision_session(root: Path, clock: Callable[[], datetime]) -> tuple[date, 
     require_storage_root(root)  # the store read below is import-scoped, as the replaced build checked
     report_date = _build_as_of(_new_session(root).snapshot.config)
     now = clock()
-    day = _latest_completed_session(data_readiness.load_inputs(root), report_date, now)
+    day = _latest_completed_session(data_readiness.load_benchmark_inputs(root), report_date, now)
     return day, _is_new_session(load_backfill_score_history(root, STORE_PROVENANCES), day)
 
 
@@ -275,7 +281,7 @@ def _readiness_snapshot_id(inputs: data_readiness.ReadinessInputs, decision_sess
 def _validate_readiness(root: Path, decision_session: date) -> tuple[Any, str, str]:
     """Step c: the readiness report of S on the stored run, with that run's H and run id."""
 
-    inputs = data_readiness.load_inputs(root)
+    inputs = data_readiness.load_session_inputs(root, decision_session)  # the report of S: no whole-history read
     report = data_readiness.evaluate_readiness(
         inputs, decision_session, decision_session, data_readiness.load_thresholds(), every=1,
     )

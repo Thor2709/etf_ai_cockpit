@@ -420,9 +420,13 @@ def _repo_write_guard() -> Iterator[None]:
 
 @pytest.fixture(autouse=True, scope="session")
 def _no_external_network() -> Iterator[None]:
-    """The suite is offline: a Python-level lookup of, or connect to, another machine fails at once."""
+    """The suite is offline: a Python-level lookup of, or connect to, another machine fails at once. yfinance sends its
+    requests through libcurl (curl_cffi), which opens its own sockets: its session is checked by URL host instead."""
 
     import ipaddress
+    from urllib.parse import urlsplit
+
+    from curl_cffi.requests import Session as CurlSession
 
     real_connect, real_connect_ex, real_getaddrinfo = socket.socket.connect, socket.socket.connect_ex, socket.getaddrinfo
     local_names = {"", "localhost", socket.gethostname().lower()}
@@ -451,11 +455,19 @@ def _no_external_network() -> Iterator[None]:
         check(host)
         return real_getaddrinfo(host, *args, **kwargs)
 
+    real_curl_request = CurlSession.request
+
+    def curl_request(self: CurlSession, method: str, url: str, *args: object, **kwargs: object) -> object:
+        check(urlsplit(str(url)).hostname or "")
+        return real_curl_request(self, method, url, *args, **kwargs)
+
     socket.socket.connect, socket.socket.connect_ex, socket.getaddrinfo = connect, connect_ex, getaddrinfo  # type: ignore[method-assign,assignment]
+    CurlSession.request = curl_request  # type: ignore[method-assign]
     try:
         yield
     finally:
         socket.socket.connect, socket.socket.connect_ex, socket.getaddrinfo = real_connect, real_connect_ex, real_getaddrinfo  # type: ignore[method-assign]
+        CurlSession.request = real_curl_request  # type: ignore[method-assign]
 
 
 @pytest.fixture

@@ -148,6 +148,7 @@ class BatchRetriever(Generic[T]):
         unavailable_ttl_seconds: float = DEFAULT_UNAVAILABLE_TTL_SECONDS,
         unavailable_retry_passes: int = 0,
         retry_cooldown_seconds: float = 60.0,
+        retry_unavailable: Callable[[], bool] | None = None,
         workers: int = 1,
     ) -> None:
         if not str(provider).strip():
@@ -183,6 +184,7 @@ class BatchRetriever(Generic[T]):
         self.unavailable_ttl_seconds = float(unavailable_ttl_seconds)
         self.unavailable_retry_passes = unavailable_retry_passes
         self.retry_cooldown_seconds = retry_cooldown_seconds
+        self.retry_unavailable = retry_unavailable
         self.workers = workers
         self._write_lock = threading.Lock()
         self._memory_manifest: dict[str, object] | None = None
@@ -260,12 +262,13 @@ class BatchRetriever(Generic[T]):
             values = {symbol: values[symbol] for symbol in ordered_symbols}
 
         # An empty answer can be transient (provider throttling): after a cool-down, retry the
-        # symbols this run fetched as unavailable; stop when a pass recovers nothing.
+        # symbols this run fetched as unavailable; stop when a pass recovers nothing. A provider that can tell
+        # passes ``retry_unavailable``: a pass runs only while it says an answer of this run may have been transient.
         retried: set[str] = set()
         recovered = 0
         for _ in range(self.unavailable_retry_passes):
             pending = [symbol for symbol in fetched if values[symbol].status == "unavailable"]
-            if not pending:
+            if not pending or (self.retry_unavailable is not None and not self.retry_unavailable()):
                 break
             self.sleep(self.retry_cooldown_seconds)
             retried.update(pending)

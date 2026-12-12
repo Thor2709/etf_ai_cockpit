@@ -17,7 +17,7 @@ import stat
 import time
 from typing import Any, Iterable, Mapping
 
-from etf_cockpit.core.atomic_io import atomic_write_json, json_payload, unchanged_on_disk
+from etf_cockpit.core.atomic_io import atomic_write_json, json_payload, unchanged_on_disk, wait_for_atomic_group
 from etf_cockpit.core.paths import DERIVED_DIR, ROOT
 
 
@@ -446,8 +446,13 @@ def _build_records(root: Path) -> tuple[VersionRecord, ...]:
     records: list[VersionRecord] = []
     for artifact_id, kind, version, relative_source, dependencies, metadata_key in specs:
         source_path = root / relative_source
-        available = source_path.exists()
-        content_hash = _hash_path(source_path) if available else ""
+        store_digest = None
+        manifest = source_path.with_suffix("") / "manifest.json"  # the month store (duckdb_store.price_manifest_path)
+        if artifact_id == "dataset:prices" and manifest.is_file():  # its digest; reading the parts' bytes is never needed
+            wait_for_atomic_group(manifest)  # as duckdb_store.price_store_digest, which core must not import
+            store_digest = str(json.loads(manifest.read_bytes())["digest"])
+        available = store_digest is not None or source_path.exists()
+        content_hash = store_digest or (_hash_path(source_path) if available else "")
         metadata: dict[str, object] = {"source_version": _read_source_version(source_path, metadata_key)}
         if kind == "model":
             metadata["optional"] = artifact_id != "model:baseline"

@@ -28,7 +28,7 @@ import pandas as pd
 import numpy as np
 
 from etf_cockpit.core.config import AppConfig, load_config
-from etf_cockpit.data.duckdb_store import SYNTHETIC_PRICE_SOURCES
+from etf_cockpit.data.duckdb_store import SYNTHETIC_PRICE_SOURCES, load_prices, price_store_exists, stored_price_columns
 from etf_cockpit.data.import_pipeline import RECONSTRUCTED_PIT, reconstructed_price_availability
 
 
@@ -40,6 +40,9 @@ PRICE_LISTING_EVIDENCE = "listing_from_price_history"
 DELISTING_UNVERIFIED_STATUS = "listed_delisting_unverified"
 OBSERVED_TRADING_STATUS = "etf_observed_trading"
 MAX_STALE_BUSINESS_DAYS = 5
+_OBSERVED_REQUIRED = ("etf_id", "date", "available_at", "source", "close", "volume")
+_SYNTHETIC_FLAGS = ("is_synthetic", "synthetic", "is_filled", "filled")
+OBSERVED_TRADING_COLUMNS = (*_OBSERVED_REQUIRED, *_SYNTHETIC_FLAGS)  # every price column ``with_observed_trading`` reads
 ETF_UNIVERSE_CAVEAT = "ETF universe is drawn from current listings; closed ETFs are absent. Observed trading proves only the decision's staleness window."
 SURVIVORSHIP_UNVERIFIED_BANNER = (
     "SURVIVORSHIP UNVERIFIED: survivorship-mode unverified-delistings is on; the instruments below have a listing date derived from "
@@ -78,15 +81,13 @@ class ListingHistory:
         Explicit synthetic/fill flags and non-trading rows cannot prove listing.
         Stored listing records retain precedence over these observations.
         """
-        required = {"etf_id", "date", "available_at", "source", "close", "volume"}
-        if not required.issubset(prices.columns):
+        if not set(_OBSERVED_REQUIRED).issubset(prices.columns):
             return replace(self, observed_trading={})
-        etfs = {key for key, item in config.universe.by_id().items() if item.instrument_type.casefold() == "etf"}
-        frame = reconstructed_price_availability(prices.loc[prices["etf_id"].isin(etfs)])
+        frame = reconstructed_price_availability(prices.loc[prices["etf_id"].isin(_etf_ids(config))])
         source = frame["source"].astype("string").str.strip().str.casefold()
         genuine = source.notna() & source.ne("") & ~source.isin(SYNTHETIC_PRICE_SOURCES)
         genuine &= ~source.str.contains("synthetic|sample|fill|interpolat", na=True)
-        for column in ("is_synthetic", "synthetic", "is_filled", "filled"):
+        for column in _SYNTHETIC_FLAGS:
             if column in frame:
                 genuine &= frame[column].eq(False)  # unknown flags do not prove a genuine bar
         for column in ("close", "volume"):
@@ -147,9 +148,17 @@ class ListingHistory:
         root = Path(root)
         history = cls._listing_records(root, reconstructed)
         prices_path = root / "data/validated/prices/prices_daily.parquet"
-        if not prices_path.is_file():
+        if not price_store_exists(prices_path):
             return history
-        return history.with_observed_trading(pd.read_parquet(prices_path), load_config(root / "configs"))
+        config = load_config(root / "configs")
+        names, etfs = stored_price_columns(prices_path), _etf_ids(config)
+        if not etfs or not set(_OBSERVED_REQUIRED).issubset(names):
+            return history  # ``with_observed_trading`` attaches nothing without ETFs or these columns
+        # Only the ETF rows and columns ``with_observed_trading`` reads: it drops every other row and column first.
+        prices = load_prices(
+            prices_path, config=config, columns=[name for name in OBSERVED_TRADING_COLUMNS if name in names], etf_ids=etfs,
+        )
+        return history.with_observed_trading(prices, config)
 
     @classmethod
     def _listing_records(cls, root: Path, reconstructed: bool = False) -> ListingHistory:
@@ -269,6 +278,10 @@ class ListingHistory:
             if when <= cutoff and instrument not in self.snapshot(when, [instrument]).eligible_ids:
                 events.add((when, instrument, day))
         return tuple(sorted(events))
+
+
+def _etf_ids(config: AppConfig) -> set[str]:
+    return {key for key, item in config.universe.by_id().items() if item.instrument_type.casefold() == "etf"}
 
 
 def reconstructed_licensed_rows(rows) -> list[dict[str, object]]:

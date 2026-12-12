@@ -62,7 +62,9 @@ def run_forecast_recipe(
 ) -> dict[str, Any]:
     """Run the full-universe recipe; optional factories preserve CLI patch points."""
 
-    price_frame = (prices if prices is not None else load_prices(config=config)).copy()
+    # Only the enabled ids are read: the frame is cut to them before anything else uses it.
+    # (`or None`: load_prices cannot filter on an empty id list.)
+    price_frame = (prices if prices is not None else load_prices(config=config, etf_ids=config.universe.enabled_ids or None)).copy()
     if price_frame.empty or not {"etf_id", "date"}.issubset(price_frame.columns):
         raise ValueError("Cached prices contain no dated observations.")
     enabled_ids = tuple(str(value) for value in config.universe.enabled_ids)

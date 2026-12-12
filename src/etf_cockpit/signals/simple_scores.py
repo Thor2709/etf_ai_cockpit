@@ -12,6 +12,7 @@ import re
 from types import SimpleNamespace
 from typing import Iterable, Literal
 
+import numpy as np
 import pandas as pd
 import yaml
 
@@ -1757,14 +1758,16 @@ def build_universe_simple_scores(
             signal_cutoffs.setdefault(str(signal.etf_id), _parse_date(signal.signal_date))
         default_cutoff = max((day for day in signal_cutoffs.values() if day is not None), default=None)
         dates = pd.to_datetime(prices["date"], errors="coerce", utc=True)
-        cutoffs = prices["etf_id"].astype(str).map(lambda key: signal_cutoffs.get(key, default_cutoff))
-        known = dates.notna() & pd.Series(
-            [day is not None and (cutoff is None or day <= cutoff) for day, cutoff in zip(dates.dt.date, cutoffs)],
-            index=prices.index,
-        )
+        # Each row's UTC date against its id's cutoff as datetime64[D]: one lookup per id, no date object per row.
+        codes, ids = pd.factorize(prices["etf_id"].astype(str))
+        limits = np.array([signal_cutoffs.get(key, default_cutoff) or np.datetime64("NaT") for key in ids], dtype="datetime64[D]")[codes]
+        days = dates.dt.tz_convert(None).to_numpy(dtype="datetime64[D]")
+        if (np.isnat(days) & ~np.isnat(limits)).any():  # as the per-row comparison of NaT with a date failed
+            raise TypeError("Cannot compare NaT with datetime.date object")
+        known = dates.notna() & pd.Series(np.isnat(limits) | (days <= limits), index=prices.index)
         if stock_decision_time is not None:
             known &= dates <= pd.to_datetime(stock_decision_time, utc=True)
-        prices = with_as_traded_factors(prices).loc[known].copy()
+        prices = with_as_traded_factors(prices).take(known.to_numpy().nonzero()[0])  # .loc[known].copy() without its second copy
     latest_prices = _latest_price_lookup(prices)
     price_quality = _price_quality_lookup(prices)
     liquidity = _price_liquidity_lookup(
@@ -4966,9 +4969,9 @@ def _candidate_revision_why(row: pd.Series) -> str:
 def _latest_price_lookup(prices: pd.DataFrame) -> dict[str, dict[str, object]]:
     if prices.empty or not {"etf_id", "date"}.issubset(prices.columns):
         return {}
-    frame = prices.copy()
+    price_column = "adjusted_close" if "adjusted_close" in prices else "close"
+    frame = prices[[name for name in ("etf_id", "date", price_column) if name in prices.columns]].copy()  # the columns read below
     frame["date"] = pd.to_datetime(frame["date"], errors="coerce")
-    price_column = "adjusted_close" if "adjusted_close" in frame else "close"
     rows = (
         frame.dropna(subset=["date"])
         .sort_values(["etf_id", "date"])
@@ -4987,7 +4990,7 @@ def _latest_price_lookup(prices: pd.DataFrame) -> dict[str, dict[str, object]]:
 def _price_quality_lookup(prices: pd.DataFrame) -> dict[str, dict[str, object]]:
     if prices.empty or not {"etf_id", "date"}.issubset(prices.columns):
         return {}
-    frame = prices.copy()
+    frame = prices[[name for name in ("etf_id", "date", "adjusted_close", "is_adjusted") if name in prices.columns]].copy()  # the columns read below
     frame["date"] = pd.to_datetime(frame["date"], errors="coerce")
     if "adjusted_close" not in frame:
         frame["adjusted_close"] = pd.NA
@@ -5034,7 +5037,7 @@ def _price_liquidity_lookup(
 
     if prices.empty or not {"etf_id", "date", "close", "volume"}.issubset(prices.columns):
         return {}
-    frame = prices.copy()
+    frame = prices[[name for name in ("etf_id", "date", "close", "high", "low", "volume", "currency") if name in prices.columns]].copy()  # the columns read below
     frame["date"] = pd.to_datetime(frame["date"], errors="coerce")
     for column in ("close", "high", "low", "volume"):
         if column not in frame:

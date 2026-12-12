@@ -106,6 +106,13 @@ def _prices_as_of(prices: pd.DataFrame, as_of_date: date | None) -> pd.DataFrame
     return prices.loc[sessions <= pd.Timestamp(as_of_date)].copy()
 
 
+def _load_prices_as_of(config: AppConfig, as_of_date: date | None) -> pd.DataFrame:
+    """The stored prices known on ``as_of_date``: later months and rows are not read (stored dates are midnight)."""
+
+    end = None if as_of_date is None else pd.Timestamp(as_of_date).date()
+    return _prices_as_of(load_prices(config=config, end=end), as_of_date)
+
+
 def _json_safe_records(frame: pd.DataFrame) -> list[dict[str, object]]:
     """Table rows with NaN/inf replaced by None so the published metadata is strict JSON."""
 
@@ -344,7 +351,7 @@ class BacktestService:
         as_of_date: date | None = None,
     ) -> BacktestReport:
         settings_identity = current_settings_identity()
-        prices = _prices_as_of(load_prices(config=self.config), as_of_date)
+        prices = _load_prices_as_of(self.config, as_of_date)
         reference_context = _backtest_calculation_context(self.config, self.reference_context, prices)
         fundamentals = load_fundamental_evidence()
         try:
@@ -468,7 +475,7 @@ class BacktestService:
 
     def _load_cached_backtest(self, as_of_date: date | None = None) -> BacktestReport | None:
         settings_revision = current_settings_revision()
-        prices = _prices_as_of(load_prices(config=self.config), as_of_date)
+        prices = _load_prices_as_of(self.config, as_of_date)
         reference_context = _backtest_calculation_context(self.config, self.reference_context, prices)
         checksum_prices = _backtest_prices_for_reference(prices, reference_context)
         if checksum_prices is None:

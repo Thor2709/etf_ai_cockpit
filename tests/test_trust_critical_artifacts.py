@@ -133,7 +133,7 @@ def test_snapshot_retains_configured_manual_holdings_for_audit_export(monkeypatc
         def update_prices(self, force_sample=False):
             return None
 
-        def load_prices(self):
+        def load_prices(self, etf_ids=None):
             return pd.DataFrame(columns=["etf_id", "date"])
 
         def validate_prices(self, prices, holdings=None):

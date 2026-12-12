@@ -18,7 +18,7 @@ and fills it at the next session open with a price known at the fill time. Paper
 
 | Store | Writer (only) | Readers |
 |---|---|---|
-| `data/validated/prices/prices_daily.parquet`, `data/clean/prices.parquet` | `stamp_price_availability` via `commit_price_import`, `promote_staging`, `rollback_latest_price_import` | score run, readiness, PriceBook, optimiser, panel |
+| `data/validated/prices/prices_daily/` (month store, [price-store.md](price-store.md); the two single files are legacy) | `stamp_price_availability` via `commit_price_import`, `promote_staging`, `rollback_latest_price_import` | score run, readiness, PriceBook, optimiser, panel |
 | `data/derived/universe_membership/membership.sqlite` (scope `listing:sp500:all`) | nightly capture via `record_listing_capture` | `ListingHistory`, panel `membership_frame` |
 | `data/derived/universe_membership/index_coverage.parquet` (scope `listing:sp500:all`) | nightly capture census writer | readiness `index_coverage` |
 | `score_history_backfill*.parquet` (backfill store) | forward score run and historical backfill (`backfill_score_history`) | readiness and recorder (both provenances, C4); historical replay (`historical_backfill` only) |
@@ -48,7 +48,7 @@ Night D (job 21:30 UTC = 22:30 CET); all paper stages hold the cross-process wri
         e. recorder(as_of = clock, decision_session = S, snapshot = H; slot month = month of S)
            -> decision decided_at = t_d (date d = UTC date of t_d); driver checks candidate_snapshot == H
         f. execution: fill intents for sessions F with d < F < as_of.date(); AI account
- ~21:45 g. refresh prices + FX (2.5-3.5 h)  -> stamps (C1); bars of D for tomorrow's S = D
+ ~21:45 g. refresh prices + FX (2.5-3.5 h)  -> stamps (C1); bars before D (end D is exclusive), so tomorrow's S = D-1
            g runs whatever b-f do (finally-style); a failure in b-f keeps the exit code non-zero
            No snapshot build after the refresh; h builds the one snapshot publish reads.
         g2. forecasts: parked (OD-8, forecast weight 0). The nightly runs no forecast stage; a manual run
@@ -64,12 +64,11 @@ Day F (first VWCE session after d)
 Night F+1 (as_of.date() = F+1 > F): step f books the fill at F 15:20 with that price.
 ```
 
-Lag summary: data of session S → decision on night S+1 → fill at the open of the first session after the
+Lag summary: data of session S (stored by night S+1's refresh) → decision on night S+2 → fill at the open of the first session after the
 decision date → booked on night F+1. The first night after go-live fails readiness (no prior census).
 
-The daily job runs every day. A Monday night has S = Friday, because Monday's bars arrive only with
-Monday night's refresh (step g). Saturday night already used S = Friday, so Sunday and Monday nights skip
-with `no_new_session`.
+The daily job runs every day. Night D's refresh stores the bars before D (yfinance drops bars on or after
+`end`), so Sunday night has S = Friday and Monday and Tuesday nights skip with `no_new_session`.
 
 Example: the month change on Sunday 1 November 2026.
 
@@ -164,7 +163,7 @@ No `availability_basis` column for prices: no price reader exists (it stays an F
 - Store `session_opens.parquet` (append-only), columns: `instrument_id`, `session_date`, `open`, `volume`, `currency`, `dividends`, `stock_splits`, `actions_evidenced`, `provider_symbol`, `source`, `provider`, `known_at` = retrieval time.
 - The job sets `session_date` from the bar date and drops a bar whose date is not F. `actions_evidenced` = false when the provider returns no action columns for that row.
 - Instruments: the union over bots of the targets of non-terminal decisions and the held positions (read only).
-- The job does not wait on the data-jobs mutex `Global\ETF-Cockpit-Data-Jobs` (`scripts/scheduled_refresh.ps1:44-47`); it writes only its own store, with an atomic replace of the whole file (old rows + new rows). Bounded start check: the job observes only when today is a VWCE session and the clock is before `fill_time_utc`; otherwise it logs the reason and writes nothing.
+- The job does not wait on the data-jobs mutex `Global\ETF-Cockpit-Data-Jobs` (`scripts/scheduled_refresh.ps1:48-56`); it writes only its own store, with an atomic replace of the whole file (old rows + new rows). Bounded start check: the job observes only when today is a VWCE session and the clock is before `fill_time_utc`; otherwise it logs the reason and writes nothing.
 - Config: `fill_time_utc: "15:20"`, with the comment "after every listing venue has opened, after the 14:45/13:45 UTC opening observation, and before the 15:30 UTC Xetra close in CEST".
 - Fill price (one source for `next_session_open` fills): the latest observation for (instrument, session) with `known_at ≤ fill_time`. If there is none: miss `price_not_known_at_fill_time` (same reason). `volume > 0`, the currency check and `require_actions` use the observation. The daily bar and `ledger_bar` are not used for these fills; they stay for valuation marks and corporate-action sync.
 - A fill miss is terminal: there is no retry on a later session. Only a `deferred` record (waiting for settled cash) is retried (`paper_bots_execution.py:1197-1200`).
@@ -181,7 +180,7 @@ No `availability_basis` column for prices: no price reader exists (it stays an F
 - A readiness FAIL also skips the recorder and execution, and the refresh still runs (tomorrow needs tonight's bars). The run exit code stays non-zero on a FAIL.
 - No new session (§3 step b) → skip the paper stages with stage `no_new_session` in the run JSON. This is not an error (exit code 0 when the refresh succeeds).
 - The refresh runs whatever the paper stages do (finally-style). Today the `_StageFailure` handler (`daily_paper.py:345-346`) returns the run as blocked; with the new order it would return before the refresh. A paper-stage failure keeps a non-zero exit code.
-- `--dry-run` leaves `scheduled_refresh.ps1:39` and its header line 3.
+- `--dry-run` leaves `scheduled_refresh.ps1:41` and its header line 3.
 - A `partial` run is accepted only if every cadence-due B0-B3 bot has an `available` record and every unavailable record is B1-r or B2-o with a `NO_NEW_TRADE` reason. The run JSON lists each bot outcome. Otherwise the run raises. This is a bounded relaxation of today's rule (`daily_paper.py:308-309` raises on any non-`available` status), taken from the activation plan of 2026-11-19, §5.3 step 6.
 - Paper decisions come only from this nightly driver. The UI/MCP `paper_bots_run` workflow records nothing and returns `unavailable` ("forward decisions run only in the nightly job"), so there is one decision path.
 
@@ -234,7 +233,7 @@ No `availability_basis` column for prices: no price reader exists (it stays an F
 
 ## 7. Accepted limitations
 
-- Two-session data lag (data of S, decision on night S+1, fill on the next session after the decision date).
+- Two-session data lag (data of S, decision on night S+2, fill on the next session after the decision date).
 - B1-r records `NO_NEW_TRADE` for about 2 years after the first capture.
 - Only S&P 500 stocks and observed-trading ETFs are bot-eligible; other stocks stay `survivorship_unverified`.
 - Asian listings fill at their open with a 15:20 UTC clock after their close (the price is still known at the fill time).

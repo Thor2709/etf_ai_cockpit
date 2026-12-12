@@ -4,6 +4,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -11,6 +12,7 @@ from etf_cockpit.application import data_service
 from etf_cockpit.application.data_service import DataService
 from etf_cockpit.core.values import years_before
 from etf_cockpit.core.workflow import WorkflowTransitionError
+from etf_cockpit.data.duckdb_store import load_prices, price_store_digest, read_price_manifest
 from etf_cockpit.data.provenance import metadata_from_frame
 from etf_cockpit.data.providers import ProviderResult
 
@@ -116,6 +118,7 @@ def _prepare(monkeypatch, tmp_path: Path, provider: _FakeProvider, stored: pd.Da
 
     monkeypatch.setattr(data_service, "date", _FrozenDate)
     monkeypatch.setattr(data_service, "CLEAN_DIR", clean_dir)
+    monkeypatch.setattr(data_service, "PRICE_PARQUET", _store(clean_path))
     monkeypatch.setattr(data_service, "ROOT", tmp_path)
     monkeypatch.setattr(data_service.YFinanceProvider, "from_config", classmethod(lambda cls, _config: provider))
     monkeypatch.setattr(data_service, "validate_prices", lambda *_args, **_kwargs: SimpleNamespace(issues=[]))
@@ -125,13 +128,14 @@ def _prepare(monkeypatch, tmp_path: Path, provider: _FakeProvider, stored: pd.Da
     monkeypatch.setattr(holdings_registry, "collect_daily", lambda *_args, **_kwargs: ())
     commit = data_service.commit_price_import
 
-    def commit_to_tmp(result):
+    def commit_to_tmp(result, **mode):
         return commit(
             result,
             clean_path=clean_path,
-            compatibility_path=tmp_path / "data" / "compat" / "prices.parquet",
+            compatibility_path=_store(clean_path),
             raw_dir=tmp_path / "data" / "raw" / "prices",
             snapshots_dir=tmp_path / "data" / "snapshots" / "prices",
+            **mode,
         )
 
     monkeypatch.setattr(data_service, "commit_price_import", commit_to_tmp)
@@ -149,10 +153,14 @@ def _run(provider: _FakeProvider, monkeypatch, tmp_path: Path, stored: pd.DataFr
     return clean_path, message
 
 
+def _store(clean_path: Path) -> Path:
+    """The price store the refresh reads and commits to; ``clean_path`` holds the legacy fixture it migrates once."""
+
+    return clean_path.parents[1] / "compat" / "prices.parquet"
+
+
 def _stored(clean_path: Path) -> pd.DataFrame:
-    frame = pd.read_parquet(clean_path)
-    frame["date"] = pd.to_datetime(frame["date"]).dt.date
-    return frame
+    return load_prices(_store(clean_path))
 
 
 def _fx_frame(pair: str, rows: list[tuple[date, float, datetime]]) -> pd.DataFrame:
@@ -581,7 +589,7 @@ def test_failed_fx_pair_keeps_stored_rows_and_price_commit(monkeypatch, tmp_path
     )
 
     assert service.last_operation_succeeded
-    assert clean_path.is_file()
+    assert price_store_digest(_store(clean_path)) is not None
     assert _stored(clean_path)["date"].max() == _TODAY
     assert _read_fx(fx_path)["rate"].tolist() == [0.006]
     assert len(commits) == 0
@@ -895,14 +903,14 @@ def test_blocked_refresh_keeps_the_batch_and_the_rerun_commits_it_without_fetchi
 
 def test_blocked_staged_rerun_still_blocks_and_keeps_the_batch(monkeypatch, tmp_path):
     clean_path, staged, _ = _blocked_run(monkeypatch, tmp_path)
-    store_before = clean_path.read_bytes()
+    store_before = read_price_manifest(_store(clean_path))
 
     rerun = _FakeProvider(("LIVE", "LATE"), [])
     message = _rerun(monkeypatch, rerun)
 
     assert rerun.calls == []
     assert message.startswith("Yahoo Finance prices fetched but not committed because validation blocked them: LATE")
-    assert clean_path.read_bytes() == store_before
+    assert read_price_manifest(_store(clean_path)) == store_before
     assert staged.is_file()
 
 
@@ -910,7 +918,7 @@ def test_changed_store_fetches_instead_of_committing_the_staged_batch(monkeypatc
     clean_path, staged, floor = _blocked_run(monkeypatch, tmp_path)
     changed = _stored(clean_path)
     changed = changed.loc[changed.etf_id.eq("LIVE")]
-    changed.to_parquet(clean_path, index=False)  # another writer committed after the batch was staged
+    data_service.commit_price_import(_result(changed))  # another writer committed after the batch was staged
 
     rerun = _FakeProvider(("LIVE",), [_result(_price_frame("LIVE", [_bar(date(2026, 10, 30)), _bar(_TODAY, 104)]))])
     message = _rerun(monkeypatch, rerun)
@@ -921,8 +929,36 @@ def test_changed_store_fetches_instead_of_committing_the_staged_batch(monkeypatc
     assert final.loc[final.etf_id.eq("LIVE") & final.date.eq(_TODAY), "close"].tolist() == [104]
 
 
-def test_incremental_refresh_hashes_each_distinct_frame_once(monkeypatch, tmp_path):
-    """The nightly shape (quarantine, then a stale instrument kept): only the commit input and the stored frame are hashed."""
+def test_a_blocked_batch_is_bound_to_the_store_its_index_was_read_from(monkeypatch, tmp_path):
+    floor = years_before(_TODAY, 5)
+    stored = pd.concat([_price_frame("LIVE", [_bar(floor), _bar(date(2026, 10, 30))]),
+                        _price_frame("LATE", [_bar(floor), _bar(date(2026, 10, 16))])], ignore_index=True)
+    window = pd.concat([_price_frame("LIVE", [_bar(date(2026, 10, 30)), _bar(_TODAY)]),
+                        _price_frame("LATE", [_bar(date(2026, 10, 16)), _bar(date(2026, 10, 19))])], ignore_index=True)
+    real_validate = data_service.validate_prices
+    clean_path = _prepare(monkeypatch, tmp_path, _FakeProvider(("LIVE", "LATE"), [_result(window)]), stored)
+    store = _store(clean_path)
+    indexed: list[str | None] = []
+
+    def validate_after_another_commit(*args, **kwargs):
+        indexed.append(price_store_digest(store))  # nothing was committed since the index was read
+        other = load_prices(store, etf_ids=["LIVE"])
+        data_service.commit_price_import(_result(other.assign(close=other["close"] + 1)), replace_ids=())
+        return real_validate(*args, **kwargs)
+
+    monkeypatch.setattr(data_service, "validate_prices", validate_after_another_commit)
+    message = DataService(config=None).refresh_yfinance_data(
+        include_reference_data=False, include_fundamentals=False, incremental=True,
+    )
+
+    assert message.startswith("Yahoo Finance prices fetched but not committed because validation blocked them: LATE")
+    staged = pd.read_parquet(tmp_path / "data" / "staging" / f"prices_{_TODAY.isoformat()}.parquet")
+    assert staged.attrs["staging"]["store_sha256"] == indexed[0] != price_store_digest(store)
+
+
+def test_incremental_refresh_hashes_no_price_frame(monkeypatch, tmp_path):
+    """The nightly shape (quarantine, then a stale instrument kept): no price frame is hashed; the commit records the
+    store digest."""
     import json
 
     from etf_cockpit.data import import_pipeline, price_quarantine, provenance
@@ -944,12 +980,596 @@ def test_incremental_refresh_hashes_each_distinct_frame_once(monkeypatch, tmp_pa
         return digests[-1]
 
     for module in (data_service, price_quarantine, import_pipeline, provenance):
-        monkeypatch.setattr(module, "sha256_dataframe", counted)
+        if hasattr(module, "sha256_dataframe"):
+            monkeypatch.setattr(module, "sha256_dataframe", counted)
 
     clean_path, message = _run_real_validation(provider, monkeypatch, tmp_path, stored)
 
     assert "Quarantined 1 invalid OHLC rows" in message
     assert "No new bar, stored history kept (stale): DEAD." in message
     metadata = next((tmp_path / "data" / "snapshots" / "prices").glob("*_prices_metadata.json"))
-    assert len(digests) == len(set(digests)) == 2, digests
-    assert digests[-1] == json.loads(metadata.read_text(encoding="utf-8"))["checksum"]
+    assert digests == []
+    assert json.loads(metadata.read_text(encoding="utf-8"))["checksum"] == price_store_digest(_store(clean_path))
+
+
+def _multi_month_refresh(monkeypatch, tmp_path):
+    """A stored history of six months for AAA, BBB and CCC, and one incremental refresh at a fixed commit time: AAA
+    gets its window with one revised bar (upserted), BBB an adjusted-close mismatch (fully refetched), CCC nothing."""
+
+    from etf_cockpit.data import import_pipeline
+
+    days = [day.date() for day in pd.bdate_range("2026-06-01", "2026-11-06")]
+    window_days = [day for day in days if day >= date(2026, 10, 23)]
+    t0, t1 = datetime(2026, 11, 7, 6, tzinfo=_UTC), datetime(2026, 11, 8, 22, tzinfo=_UTC)
+    stored = import_pipeline.stamp_price_availability(
+        None, pd.concat([_price_frame(name, [_bar(day) for day in days]) for name in ("AAA", "BBB", "CCC")],
+                        ignore_index=True), retrieved_at=t0)
+    window = pd.concat([
+        _price_frame("AAA", [_bar(day, 101 if day == date(2026, 11, 2) else 100, adjusted=100) for day in [*window_days, _TODAY]]),
+        _price_frame("BBB", [_bar(day, adjusted=98) for day in [*window_days, _TODAY]]),
+    ], ignore_index=True)
+    full = _price_frame("BBB", [_bar(day, adjusted=98) for day in [*days, _TODAY]])
+    provider = _FakeProvider(("AAA", "BBB", "CCC"), [_result(window), _result(full)])
+    clean_path = _prepare(monkeypatch, tmp_path, provider, stored)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return t1
+
+    monkeypatch.setattr(import_pipeline, "datetime", Clock)
+    return clean_path, provider, stored, window, full, date(2026, 10, 23), t1
+
+
+def test_incremental_refresh_reads_no_whole_store_and_commits_only_the_fetched_rows(monkeypatch, tmp_path):
+    import pyarrow.parquet as pq
+
+    clean_path, provider, _stored_frame, window, full, window_start, _t1 = _multi_month_refresh(monkeypatch, tmp_path)
+    loads, frames, parts, commits = [], [], [], []
+    real_load, real_read_parquet, real_read_table = data_service.load_prices, pd.read_parquet, pq.read_table
+    real_commit = data_service.commit_price_import
+    store_dir = _store(clean_path).with_suffix("")
+
+    def load(*args, **kwargs):
+        loads.append(kwargs)
+        frames.append(real_load(*args, **kwargs))
+        return frames[-1]
+
+    def read_parquet(path, *args, **kwargs):
+        if isinstance(path, (str, Path)):
+            parts.append((Path(path), kwargs.get("filters")))
+        return real_read_parquet(path, *args, **kwargs)
+
+    def read_table(path, *args, **kwargs):
+        if isinstance(path, (str, Path)):
+            parts.append((Path(path), kwargs.get("filters")))
+        return real_read_table(path, *args, **kwargs)
+
+    monkeypatch.setattr(data_service, "load_prices", load)
+    monkeypatch.setattr(pd, "read_parquet", read_parquet)
+    monkeypatch.setattr(pq, "read_table", read_table)
+    monkeypatch.setattr(data_service, "commit_price_import",
+                        lambda result, **mode: commits.append((result.data, mode)) or real_commit(result, **mode))
+
+    message = DataService(config=None).refresh_yfinance_data(years=5, include_reference_data=False, incremental=True)
+
+    assert "1 incremental instruments, 1 full refetches" in message
+    assert loads and all(kwargs.get("etf_ids") and kwargs.get("start") >= window_start for kwargs in loads)
+    assert all(len(frame) < 3 * 30 for frame in frames)  # a window, never the six months of three instruments
+    assert clean_path not in {path for path, _ in parts}
+    # Every other read is one month part: the one-time migration spill, or a month the commit rewrites (BBB).
+    assert [path for path, _ in parts if path.parent not in (store_dir, store_dir / ".migration")] == []
+    (data, mode), = commits
+    expected = pd.concat([window[window["etf_id"].eq("AAA")], full], ignore_index=True)
+    assert mode == {"replace_ids": ["BBB"]}
+    pd.testing.assert_frame_equal(
+        data.sort_values(["etf_id", "date"]).reset_index(drop=True),
+        expected.sort_values(["etf_id", "date"]).reset_index(drop=True), check_dtype=False)
+
+
+def test_incremental_refresh_stores_the_rows_and_stamps_of_the_whole_store_merge(monkeypatch, tmp_path):
+    from etf_cockpit.data import import_pipeline
+
+    clean_path, _provider, stored, window, full, window_start, t1 = _multi_month_refresh(monkeypatch, tmp_path)
+
+    DataService(config=None).refresh_yfinance_data(years=5, include_reference_data=False, incremental=True)
+
+    # The pre-change rule: stored rows kept, window rows upserted, full-refetch instruments replaced; one whole stamp.
+    aaa = window[window["etf_id"].eq("AAA")]
+    replaced = stored["etf_id"].eq("BBB") | (
+        stored["etf_id"].eq("AAA") & stored["date"].ge(window_start) & stored["date"].isin(set(aaa["date"])))
+    merged = pd.concat([stored[~replaced], aaa, full], ignore_index=True)
+    merged["date"] = pd.to_datetime(merged["date"]).dt.date
+    path = tmp_path / "expected.parquet"
+    path.write_bytes(import_pipeline._parquet_bytes(import_pipeline.stamp_price_availability(stored, merged, retrieved_at=t1)))
+    expected = load_prices(path)
+
+    def ordered(frame):
+        return frame.sort_values(["etf_id", "date"], kind="stable").reset_index(drop=True)
+
+    actual = _stored(clean_path)
+    pd.testing.assert_frame_equal(ordered(actual)[expected.columns], ordered(expected))
+    assert actual.loc[actual["etf_id"].eq("AAA") & actual["date"].eq(date(2026, 11, 2)), "known_at"].tolist() == [pd.Timestamp(t1)]
+
+
+class _AlwaysFetchProvider(_FakeProvider):
+    """Records the provider's ``always_fetch`` at each price call."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.always_fetch: set[str] = set()
+        self.always_fetch_seen: list[set[str]] = []
+
+    def fetch_prices(self, symbols, start_date, end_date):
+        self.always_fetch_seen.append(set(self.always_fetch))
+        return super().fetch_prices(symbols, start_date, end_date)
+
+
+def test_instruments_with_a_bar_in_the_last_10_days_always_get_their_history_call(monkeypatch, tmp_path):
+    floor = years_before(_TODAY, 5)
+    recent, old = _TODAY - timedelta(days=3), _TODAY - timedelta(days=40)
+    stored = pd.concat([_price_frame("A", [_bar(floor), _bar(recent)]), _price_frame("B", [_bar(floor), _bar(old)])],
+                       ignore_index=True)
+    window = _price_frame("A", [_bar(recent, adjusted=90.0), _bar(_TODAY - timedelta(days=2))])  # adjusted mismatch
+    full = _price_frame("A", [_bar(floor), _bar(recent), _bar(_TODAY - timedelta(days=2))])
+    provider = _AlwaysFetchProvider(("A", "B"), [_result(window), _result(full)])
+
+    _run(provider, monkeypatch, tmp_path, stored)
+
+    assert provider.calls[1][0] == ("A",)  # the window fetch and the full refetch
+    assert provider.always_fetch_seen == [{"A"}, {"A"}]
+
+
+@pytest.mark.parametrize("unquoted", ["A", "B"])
+def test_unquoted_instrument_is_fetched_only_with_a_recent_stored_bar(monkeypatch, tmp_path, unquoted):
+    import sys
+
+    from etf_cockpit.core.config import ProviderSection
+    from etf_cockpit.data.yfinance_provider import YFinanceProvider
+
+    floor, recent, new = years_before(_TODAY, 5), _TODAY - timedelta(days=3), _TODAY - timedelta(days=2)
+    stored = pd.concat([_price_frame("A", [_bar(floor), _bar(recent)]),
+                        _price_frame("B", [_bar(floor), _bar(_TODAY - timedelta(days=40))])], ignore_index=True)
+    quoted = "B" if unquoted == "A" else "A"
+    calls: list[str] = []
+
+    def download(symbol, **_kwargs):
+        calls.append(symbol)
+        if symbol != "A.DE":
+            return pd.DataFrame()
+        return pd.DataFrame({"Open": 100.0, "High": 101.0, "Low": 99.0, "Close": 100.0, "Adj Close": 100.0,
+                             "Volume": 100.0, "Dividends": 0.0, "Stock Splits": 0.0},
+                            index=pd.to_datetime([recent, new]))
+
+    class YfData:
+        def __init__(self, session=None):
+            pass
+
+        def get_raw_json(self, url, params=None, timeout=30):
+            return {"quoteResponse": {"result": [{"symbol": f"{quoted}.DE", "regularMarketPrice": 100.0}], "error": None}}
+
+    monkeypatch.setitem(sys.modules, "yfinance", SimpleNamespace(download=download, data=SimpleNamespace(YfData=YfData)))
+    provider = YFinanceProvider(ProviderSection(symbols_map={"A": "A.DE", "B": "B.DE"}),
+                                instrument_metadata={"A": {"currency": "EUR"}, "B": {"currency": "EUR"}},
+                                retry_cooldown_seconds=0)
+
+    clean_path, message = _run(provider, monkeypatch, tmp_path, stored)
+
+    final = _stored(clean_path)
+    assert "A.DE" in calls
+    assert new in set(final.loc[final["etf_id"].eq("A"), "date"])
+    assert set(final.loc[final["etf_id"].eq("B"), "date"]) == {floor, _TODAY - timedelta(days=40)}
+    if unquoted == "B":
+        assert calls == ["A.DE"]
+        assert "B/B.DE: unknown to Yahoo quote" in message
+
+
+# Thin tier (fetch-speed plan step 4, lever D4): one history call per 4 sessions.
+
+
+def _tier_config(on: bool):
+    from etf_cockpit.core.config import DataSettings
+
+    return SimpleNamespace(data=DataSettings(thin_tier_refresh=on), universe=SimpleNamespace(etfs=[]))
+
+
+def _tier_frame(instrument_id: str, days: list[date], close: float, volume: float, currency: str = "EUR") -> pd.DataFrame:
+    frame = _price_frame(instrument_id, [_bar(day, close + 0.1 * (day.toordinal() % 7)) for day in days])
+    return frame.assign(volume=volume, currency=currency)
+
+
+def _ordered(frame: pd.DataFrame) -> pd.DataFrame:
+    return frame.sort_values(["etf_id", "date"], kind="stable").reset_index(drop=True)
+
+
+def test_thin_tier_calls_only_known_thin_instruments_thin(monkeypatch, tmp_path):
+    from etf_cockpit.data.duckdb_store import price_store_index
+    from etf_cockpit.portfolio import paper_bots_execution, paper_trading
+
+    end = date(2026, 11, 9)
+    days = [day.date() for day in pd.bdate_range("2026-07-01", "2026-11-06")]
+    mixed = _tier_frame("MIX", days, 10.0, 100.0)
+    mixed.loc[:9, "currency"] = "GBP"  # two stored labels: a full refetch
+    stored = pd.concat([
+        _tier_frame("THIN", days, 10.0, 100.0),  # EUR 1,000 a day
+        _tier_frame("LIQ", days, 100.0, 1e6),  # EUR 100M a day
+        _tier_frame("NOVOL", days, 10.0, 0.0),
+        _tier_frame("NANVOL", days, 10.0, float("nan")),
+        _tier_frame("FEW", days[-19:], 10.0, 100.0),  # 19 sessions
+        _tier_frame("NOFX", days, 10.0, 100.0, "USD"),  # no USD rate in the FX store
+        _tier_frame("CUR", days, 10.0, 100.0),
+        _tier_frame("HELD", days, 10.0, 100.0),
+        _tier_frame("ACC", days, 10.0, 100.0),
+        mixed,
+    ], ignore_index=True)
+    path = tmp_path / "prices.parquet"
+    stored.to_parquet(path, index=False)
+    (tmp_path / "configs").mkdir()
+    (tmp_path / "configs" / "universe.yaml").write_text("etfs:\n  - id: CUR\n", encoding="utf-8")
+    account = tmp_path / "data" / "operations" / "paper" / "accounts" / "ai-paper"
+    account.mkdir(parents=True)
+    (account / "ledger.jsonl").write_text("", encoding="utf-8")
+
+    class _Ledger:
+        def __init__(self, root, *, account_id):
+            assert (root, account_id) == (tmp_path, "ai-paper")
+
+        def snapshot(self):
+            return SimpleNamespace(positions=[SimpleNamespace(instrument_id="ACC", quantity=5.0)])
+
+    monkeypatch.setattr(data_service, "ROOT", tmp_path)
+    monkeypatch.setattr(data_service, "CLEAN_DIR", tmp_path / "clean")
+    monkeypatch.setattr(paper_bots_execution, "pending_fill_instruments", lambda root, cutoff: ["HELD"])
+    monkeypatch.setattr(paper_trading, "PaperLedger", _Ledger)
+
+    thin, _not_due = data_service._thin_tier(path, price_store_index(path, as_of=end), _tier_config(True), end)
+
+    assert thin == {"THIN"}  # a new instrument has no stored row, so it is never a candidate
+
+
+def _thin_due_days(ids: list[str], weekdays: list[date], *, no_run=(), closed=(), failed=None, every_night=False):
+    """Run days on which each id gets its history call. ``closed``: sessions without a bar; ``failed``: (day, ids)
+    whose call fails. A successful call stores the bars up to the session before the run day. Runs on ``weekdays``
+    only, or on every night from the first to the last weekday."""
+
+    if every_night:
+        weekdays = [weekdays[0] + timedelta(days=number) for number in range((weekdays[-1] - weekdays[0]).days + 1)]
+
+    sessions = [day for day in pd.bdate_range(weekdays[0] - timedelta(days=14), weekdays[-1]).date if day not in closed]
+    newest = {key: sorted(day for day in sessions if day < weekdays[0])[-2] for key in ids}  # the last run's store
+    fetched: dict[str, list[date]] = {key: [] for key in ids}
+    sizing_days = _sizing_days()
+    ages: list[int] = []
+    for day in weekdays:
+        if day in no_run:
+            continue
+        for key in ids:
+            ages.append(int(np.busday_count(newest[key], day)))
+            if data_service._thin_due(key, newest[key], day, sizing_days):
+                fetched[key].append(day)
+                if not (failed and day == failed[0] and key in failed[1]):
+                    newest[key] = max(session for session in sessions if session < day)
+    return fetched, ages
+
+
+def test_thin_instruments_are_due_once_per_four_weekdays_and_never_starve():
+    from collections import Counter
+
+    ids = [f"ID{number}" for number in range(500)]
+    slots = Counter(data_service._thin_slot(key) for key in ids)
+    assert set(slots) == set(range(4)) and min(slots.values()) > 80
+    weekdays = list(pd.bdate_range("2026-11-02", periods=30).date)
+
+    fetched, _ages = _thin_due_days(ids, weekdays)
+    for start in range(len(weekdays) - 3):  # the sizing-price term adds calls (see the night test)
+        window = set(weekdays[start:start + 4])
+        assert all(window.intersection(days) for days in fetched.values())
+
+    # A due call that brings no new bar is sent again on the next run, also on a weekend.
+    for day in [day for day in weekdays if day.weekday() in (0, 3, 4)][:6]:
+        fetched, _ages = _thin_due_days(ids, weekdays, failed=(day, set(ids)), every_night=True)
+        retried = [key for key, days in fetched.items() if day in days]
+        assert retried and all(day + timedelta(days=1) in fetched[key] for key in retried), day
+
+    # A day without a run, an exchange holiday and a failed call: each instrument still gets a call within 5 sessions.
+    fetched, ages = _thin_due_days(ids, weekdays, no_run={weekdays[7]}, closed={weekdays[11]},
+                                   failed=(weekdays[20], set(ids[:100])))
+    for days in fetched.values():
+        calls = [weekdays[0] - timedelta(days=3), *days, weekdays[-1] + timedelta(days=1)]
+        assert max(int(np.busday_count(a, b)) for a, b in zip(calls, calls[1:])) <= 5
+    assert max(ages) <= 6
+
+
+def _sizing_days() -> int:
+    """The sizing-price limit of the paper bot execution (calendar days from the decision date)."""
+
+    from etf_cockpit.portfolio.paper_bots_execution import load_execution_config
+
+    return int(load_execution_config()[1]["sizing_price_max_age_days"])
+
+
+def test_thin_tier_trips_no_price_age_rule_on_any_night():
+    """Nights 2026-11-02..2027-01-31, weekends and the year-end holidays included, every due call successful.
+    Night D (daily_paper): the paper stages first (score session S = the newest stored benchmark session before D;
+    decision date = D, the UTC date of the cutoff; sizing price = the newest bar before D), then the refresh with
+    end D, which stores the bars before D (yfinance drops bars on or after ``end``)."""
+
+    from etf_cockpit.data.validation import validate_prices
+    from etf_cockpit.signals.simple_scores import _data_quality_raw_and_reason
+
+    sizing_days = _sizing_days()
+    ids = [f"T{number}" for number in range(40)]
+    nights = [date(2026, 11, 2) + timedelta(days=number) for number in range(91)]
+    xetra_closed = {date(2026, 12, 24), date(2026, 12, 25), date(2026, 12, 31), date(2027, 1, 1)}
+    thin_closed = {date(2026, 12, 8), date(2026, 12, 25), date(2027, 1, 1)}  # the thin venue
+    weekdays = list(pd.bdate_range(nights[0] - timedelta(days=500), nights[-1]).date)
+    benchmark_sessions = [day for day in weekdays if day not in xetra_closed]
+    thin_sessions = [day for day in weekdays if day not in thin_closed]
+    seeded = nights[0] - timedelta(days=1)  # the Sunday refresh before the first night
+    benchmark = max(day for day in benchmark_sessions if day < seeded)
+    newest = {key: max(day for day in thin_sessions if day < seeded) for key in ids}
+
+    def penalty(latest: date, decision: date) -> bool:
+        return "preferred freshness window" in _data_quality_raw_and_reason(
+            latest_date=latest.isoformat(), rows=300.0, missing_adjusted=0.0, non_adjusted_count=0.0, warnings=[],
+            decision_date=decision)[1]
+
+    scored, decisions = None, 0
+    for night in nights:
+        if benchmark != scored:  # a new session S: score, decide and size (else no_new_session)
+            scored, decisions = benchmark, decisions + 1
+            bars = pd.DataFrame([{"etf_id": key, "date": day} for key in ids
+                                 for day in thin_sessions[-400:] if day <= newest[key]])
+            bars = bars.groupby("etf_id").tail(300).assign(open=10.0, high=10.5, low=9.5, close=10.0,
+                                                           adjusted_close=10.0, volume=100.0, currency="EUR")
+            for block in (10, 5):  # the refresh default, the score backfill
+                issues = validate_prices(bars, as_of_date=scored, block_stale_business_days=block, with_metadata=False).issues
+                assert not [issue for issue in issues if "stale" in issue.code or issue.severity == "block"], (night, issues)
+            assert not [key for key in ids if penalty(newest[key], scored)], night
+            late = {key: (night - newest[key]).days for key in ids if (night - newest[key]).days > sizing_days}
+            assert not late, (night, scored, late)  # paper_bots_execution: (decision date - price date).days
+        # The night's refresh (end = night): the benchmark daily, a thin instrument when due.
+        benchmark = max(day for day in benchmark_sessions if day < night)
+        for key in ids:
+            if data_service._thin_due(key, newest[key], night, sizing_days):
+                newest[key] = max(day for day in thin_sessions if day < night)
+    assert decisions >= 55
+
+
+def test_thin_ids_read_in_batches_equal_one_read(monkeypatch, tmp_path):
+    days = [day.date() for day in pd.bdate_range("2026-07-01", "2026-11-06")]
+    stored = pd.concat([_tier_frame(f"I{number}", days, 10.0, 50.0 * number) for number in range(7)], ignore_index=True)
+    path = tmp_path / "prices.parquet"
+    stored.to_parquet(path, index=False)
+    monkeypatch.setattr(data_service, "CLEAN_DIR", tmp_path / "clean")
+    ids = sorted(set(stored["etf_id"]))
+
+    whole = data_service._thin_ids(path, ids, {}, date(2026, 11, 9), 2_000.0)
+    monkeypatch.setattr(data_service, "THIN_BATCH_IDS", 3)
+    calls: list[int] = []
+    load = data_service.load_prices
+    monkeypatch.setattr(data_service, "load_prices", lambda *a, **k: calls.append(len(k["etf_ids"])) or load(*a, **k))
+
+    assert data_service._thin_ids(path, ids, {}, date(2026, 11, 9), 2_000.0) == whole == {"I1", "I2", "I3"}  # I0 has no volume
+    assert calls == [3, 3, 1]
+
+
+class _TruthProvider:
+    """Yahoo for simulated days: the rows of [start, end) of each requested instrument it does not skip."""
+
+    def __init__(self, truth: pd.DataFrame):
+        self.truth = truth
+        self.always_fetch: set[str] = set()
+        self.skip_history: set[str] = set()
+        self.calls: list[tuple] = []
+
+    def _symbol_map(self, symbols):
+        return {key: key for key in (symbols or sorted(set(self.truth["etf_id"])))}
+
+    def fetch_prices(self, symbols, start_date, end_date):
+        self.calls.append((tuple(symbols), start_date, end_date, frozenset(self.skip_history)))
+        ids = set(self._symbol_map(symbols)) - self.skip_history
+        rows = self.truth[self.truth["etf_id"].isin(ids) & self.truth["date"].ge(start_date) & self.truth["date"].lt(end_date)]
+        return _result(rows.reset_index(drop=True))
+
+
+def _retrieved(day: date) -> datetime:
+    return datetime(day.year, day.month, day.day, 21, 30, tzinfo=_UTC)
+
+
+def _simulate(monkeypatch, root: Path, config, days: list[date]):
+    """One incremental refresh per day of ``days`` on LIQ (liquid) and THIN (EUR 1,000 a day); the stored frame and the
+    message after each."""
+
+    from etf_cockpit.data import import_pipeline
+
+    history = list(pd.bdate_range("2026-07-01", days[-1]).date)
+    truth = pd.concat([_tier_frame("LIQ", history, 100.0, 1e6), _tier_frame("THIN", history, 10.0, 100.0)],
+                      ignore_index=True)
+    stored = import_pipeline.stamp_price_availability(None, truth[truth["date"] < days[0]], retrieved_at=_retrieved(days[0] - timedelta(days=3)))
+    provider = _TruthProvider(truth)
+    monkeypatch.setattr(data_service, "commit_price_import", import_pipeline.commit_price_import)  # unwrap an earlier run
+    clean_path = _prepare(monkeypatch, root, provider, stored)
+    clock: dict[str, date] = {}
+
+    class Today(date):
+        @classmethod
+        def today(cls):
+            return cls(clock["day"].year, clock["day"].month, clock["day"].day)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return _retrieved(clock["day"])
+
+    monkeypatch.setattr(data_service, "date", Today)
+    monkeypatch.setattr(import_pipeline, "datetime", Clock)
+    states, messages = [load_prices(clean_path)], []
+    for day in days:
+        clock["day"] = day
+        service = DataService(config=config)
+        messages.append(service.refresh_yfinance_data(years=5, include_reference_data=False, incremental=True))
+        assert service.last_operation_succeeded
+        states.append(_stored(clean_path))
+    return provider, states, messages
+
+
+def test_thin_tier_skips_thin_instruments_until_due_and_then_stores_the_daily_rows(monkeypatch, tmp_path):
+    days = list(pd.bdate_range("2026-11-09", periods=6).date)
+    _daily_provider, daily, _ = _simulate(monkeypatch, tmp_path / "daily", _tier_config(False), days)
+    provider, tier, messages = _simulate(monkeypatch, tmp_path / "tier", _tier_config(True), days)
+
+    stamps = ["ingested_at", "known_at"]
+    late_checked, skipped = 0, 0
+    for number, day in enumerate(days, start=1):
+        thin_now, thin_before = (_ordered(state[state["etf_id"].eq("THIN")]) for state in (tier[number], tier[number - 1]))
+        due = data_service._thin_due("THIN", max(thin_before["date"]), day, _sizing_days())
+        skipped += not due
+        assert provider.calls[number - 1] == ((), provider.calls[number - 1][1], day, frozenset() if due else {"THIN"})
+        assert "0 not returned" in messages[number - 1]
+        assert ("1 not due today" in messages[number - 1]) is not due
+        liquid = [_ordered(state[state["etf_id"].eq("LIQ")]).drop(columns=stamps) for state in (tier[number], daily[number])]
+        pd.testing.assert_frame_equal(*liquid)
+        if not due:
+            pd.testing.assert_frame_equal(thin_now, thin_before)  # no history call: the stored rows stay untouched
+            continue
+        # Due: the same rows and availability as daily fetching; a late bar is known when it is retrieved (C1).
+        pd.testing.assert_frame_equal(_ordered(tier[number]).drop(columns=stamps), _ordered(daily[number]).drop(columns=stamps))
+        late = thin_now.loc[~thin_now["date"].isin(set(thin_before["date"]))]
+        daily_thin = daily[number].loc[daily[number]["etf_id"].eq("THIN")].set_index("date")
+        for row in late.itertuples():
+            assert row.known_at == pd.Timestamp(_retrieved(day))
+            next_day = (pd.Timestamp(row.date) + pd.offsets.BDay(1)).date()
+            assert daily_thin.loc[row.date, "known_at"] == pd.Timestamp(_retrieved(next_day))
+            late_checked += 1
+    assert late_checked >= 1 and skipped >= 3  # 6 weekdays of a 4-session cycle: 1 or 2 due days
+
+
+def test_thin_tier_off_sends_the_same_calls_and_stores_the_same_rows(monkeypatch, tmp_path):
+    days = list(pd.bdate_range("2026-11-09", periods=6).date)
+    base_provider, base, _ = _simulate(monkeypatch, tmp_path / "base", None, days)
+    off_provider, off, _ = _simulate(monkeypatch, tmp_path / "off", _tier_config(False), days)
+
+    assert off_provider.calls == base_provider.calls
+    assert all(call[3] == frozenset() for call in off_provider.calls)
+    for expected, actual in zip(base, off):
+        pd.testing.assert_frame_equal(_ordered(actual), _ordered(expected))
+
+
+def test_provider_sends_no_history_call_for_a_thin_instrument_not_due_and_reports_no_failure(monkeypatch):
+    import sys
+
+    from etf_cockpit.core.config import ProviderSection
+    from etf_cockpit.data.yfinance_provider import YFinanceProvider
+
+    downloads: list[str] = []
+    quoted: list[str] = []
+
+    def download(symbol, **_kwargs):
+        downloads.append(symbol)
+        return pd.DataFrame({"Open": 100.0, "High": 101.0, "Low": 99.0, "Close": 100.0, "Adj Close": 100.0,
+                             "Volume": 100.0, "Dividends": 0.0, "Stock Splits": 0.0}, index=pd.to_datetime([date(2026, 11, 6)]))
+
+    class YfData:
+        def __init__(self, session=None):
+            pass
+
+        def get_raw_json(self, url, params=None, timeout=30):
+            symbols = params["symbols"].split(",")
+            quoted.extend(symbols)
+            return {"quoteResponse": {"result": [{"symbol": symbol, "regularMarketPrice": 100.0} for symbol in symbols],
+                                      "error": None}}
+
+    monkeypatch.setitem(sys.modules, "yfinance", SimpleNamespace(download=download, data=SimpleNamespace(YfData=YfData)))
+    provider = YFinanceProvider(ProviderSection(symbols_map={"A": "A.DE", "T": "T.DE"}),
+                                instrument_metadata={"A": {"currency": "EUR"}, "T": {"currency": "EUR"}},
+                                retry_cooldown_seconds=0)
+    provider.skip_history = {"T"}
+
+    result = provider.fetch_prices([], date(2026, 10, 26), date(2026, 11, 9))
+
+    assert downloads == ["A.DE"]
+    assert sorted(quoted) == ["A.DE", "T.DE"]  # the quote sweep still covers it
+    assert result.ok and set(result.data["etf_id"]) == {"A"}
+
+
+def _per_instrument_full_reason(stored: pd.DataFrame, fetched: pd.DataFrame) -> str | None:
+    """The per-instrument checks of the incremental merge up to 2026-12-11 (the oracle of the vectorised checks)."""
+
+    dates = data_service._normalised_price_dates
+    if "currency" in stored.columns and "currency" in fetched.columns:
+        if stored["currency"].dropna().astype(str).str.strip().nunique() > 1:
+            return "currency mismatch"
+        if "date" in stored.columns and "date" in fetched.columns:
+            old, new = stored[["date", "currency"]].copy(), fetched[["date", "currency"]].copy()
+            old["date"], new["date"] = dates(old), dates(new)
+            shared = new.dropna(subset=["date"]).merge(old.dropna(subset=["date"]), on="date", how="inner",
+                                                       suffixes=("_fetched", "_stored"))
+            shared = shared.dropna(subset=["currency_fetched", "currency_stored"])
+            if shared["currency_fetched"].astype(str).str.strip().ne(shared["currency_stored"].astype(str).str.strip()).any():
+                return "currency mismatch"
+    if "date" not in stored.columns or "date" not in fetched.columns:
+        return "no overlap"
+    if not set(dates(stored).dropna()) & set(dates(fetched).dropna()):
+        return "no overlap"
+    if "adjusted_close" not in stored.columns or "adjusted_close" not in fetched.columns:
+        return "adjusted mismatch"
+    old, new = stored[["date", "adjusted_close"]].copy(), fetched[["date", "adjusted_close"]].copy()
+    old["date"], new["date"] = dates(old), dates(new)
+    shared = new.merge(old, on="date", how="inner", suffixes=("_fetched", "_stored"))
+    if shared.empty:
+        return "adjusted mismatch"
+    ratio = pd.to_numeric(shared["adjusted_close_fetched"], errors="coerce") / pd.to_numeric(shared["adjusted_close_stored"], errors="coerce")
+    return None if bool(((ratio - 1).abs() <= data_service.ADJ_CLOSE_RTOL).fillna(False).all()) else "adjusted mismatch"
+
+
+def test_vectorised_full_reasons_equal_the_per_instrument_checks():
+    d = [date(2026, 11, 24) + timedelta(days=offset) for offset in range(4)]
+
+    def rows(etf_id, dates, adjusted, currency):
+        return pd.DataFrame({"etf_id": etf_id, "date": dates, "adjusted_close": adjusted, "currency": currency})
+
+    window = pd.concat([rows(i, d, [10.0, 11.0, 12.0, 13.0], "EUR") for i in
+                        ("SAME", "ADJ", "ADJ_NAN", "ADJ_ZERO", "TOL", "SPACE", "NO_LABEL", "TWO_LABELS", "NEW", "GAP",
+                         "DUP", "IDX", "NAN_WINDOW")]
+                       + [rows("GBP", d, 10.0, "GBP"), rows("GBX", d, 10.0, "GBp")], ignore_index=True)
+    window.loc[window["etf_id"].eq("NAN_WINDOW") & window["date"].eq(d[1]), "adjusted_close"] = np.nan
+    stored = pd.concat([
+        rows("SAME", d[:3], [10.0, 11.0, 12.0], "EUR"),
+        rows("ADJ", d[:3], [10.0, 11.0, 12.12], "EUR"),
+        rows("ADJ_NAN", d[:3], [10.0, np.nan, 12.0], "EUR"),
+        rows("ADJ_ZERO", d[:3], [10.0, 0.0, 12.0], "EUR"),
+        rows("TOL", d[:3], [10.0 * (1 + 1e-7), 11.0, 12.0], "EUR"),
+        rows("SPACE", d[:3], [10.0, 11.0, 12.0], " EUR "),
+        rows("NO_LABEL", d[:3], [10.0, 11.0, 12.0], None),
+        rows("TWO_LABELS", [date(2026, 11, 20), date(2026, 11, 21)], [9.0, 9.5], ["USD", "EUR"]),
+        rows("GAP", [date(2026, 11, 3)], [9.0], "EUR"),
+        rows("DUP", [d[0], d[0]], [10.0, 10.5], "EUR"),
+        rows("IDX", d[:3], [10.0, 11.0, 12.0], "EUR"),
+        rows("NAN_WINDOW", d[:3], [10.0, 11.0, 12.0], "EUR"),
+        rows("GBP", d[:3], 10.0, "GBp"),
+        rows("GBX", d[:3], 10.0, "GBX"),
+    ], ignore_index=True)
+    mixed = {"IDX"}
+
+    def oracle(stored_frame, window_frame):
+        reasons = {}
+        for instrument_id in sorted(set(window_frame["etf_id"].astype(str))):
+            new = window_frame.loc[window_frame["etf_id"].astype(str) == instrument_id]
+            old = stored_frame.loc[stored_frame["etf_id"].astype(str) == instrument_id] if "etf_id" in stored_frame else stored_frame
+            reasons[instrument_id] = ("currency mismatch" if instrument_id in mixed and "currency" in new.columns
+                                      else _per_instrument_full_reason(old, new))
+        return reasons
+
+    variants = [stored, stored.drop(columns="currency"), stored.drop(columns="adjusted_close"), pd.DataFrame()]
+    for stored_frame in variants:
+        for frame in (window, stored_frame):
+            if "date" in frame.columns:
+                frame["date"] = data_service._normalised_price_dates(frame)
+        assert data_service._incremental_full_reasons(stored_frame, window, mixed) == oracle(stored_frame, window)
+    assert oracle(stored, window) == {
+        "SAME": None, "ADJ": "adjusted mismatch", "ADJ_NAN": "adjusted mismatch", "ADJ_ZERO": "adjusted mismatch",
+        "TOL": None, "SPACE": None, "NO_LABEL": None, "TWO_LABELS": "currency mismatch", "NEW": "no overlap",
+        "GAP": "no overlap", "DUP": "adjusted mismatch", "IDX": "currency mismatch", "NAN_WINDOW": "adjusted mismatch",
+        "GBP": "currency mismatch", "GBX": "currency mismatch",
+    }

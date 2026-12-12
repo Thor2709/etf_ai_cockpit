@@ -339,6 +339,8 @@ def test_yfinance_metadata_fetcher_offline_preserves_aum(monkeypatch):
         calls.append(symbol)
         return ticker
     monkeypatch.setattr(provider, "_ticker", offline_ticker)
+    # No batched quote answer (offline): the per-ETF quoteSummary path below, as before the quote batch.
+    monkeypatch.setattr("etf_cockpit.data.yfinance_provider._quote_records", lambda *_args: {})
     result = provider.fetch_etf_metadata([])
     assert result.ok and result.provider_name == "yfinance"
     assert calls == ["VWCE.DE"]

@@ -40,7 +40,7 @@ def _local_market_sources(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(
         valuation_views,
         "load_prices",
-        lambda _path: pd.DataFrame(
+        lambda _path, **_filters: pd.DataFrame(
             [
                 {"instrument_id": "ACME", "date": date(2026, 1, 2), "close": 20.0, "currency": "EUR", "source": "local-quote"},
                 {"instrument_id": "ACME", "date": date(2026, 1, 5), "close": 99.0, "currency": "EUR", "source": "same-day-close"},
@@ -120,7 +120,7 @@ def test_valuation_market_inputs_require_diluted_shares_and_quote_currency(monke
     monkeypatch.setattr(
         valuation_views,
         "load_prices",
-        lambda _path: pd.DataFrame([{"instrument_id": "ACME", "date": date(2026, 1, 2), "close": 20.0}]),
+        lambda _path, **_filters: pd.DataFrame([{"instrument_id": "ACME", "date": date(2026, 1, 2), "close": 20.0}]),
     )
     missing_currency = ui_facade.load_valuation_market_inputs(
         "ACME", statements=_statement_facts(), decision_time="2026-01-05T23:59:59Z"

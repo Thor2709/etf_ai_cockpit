@@ -1031,6 +1031,7 @@ def step_ingest(layout: Layout, config_name: str, workers: int) -> int:
 
 def step_commit_prices(layout: Layout) -> dict:
     """Commit prices only for bound members, keyed by the approved instrument ID, via the repo price path."""
+    from etf_cockpit.data.duckdb_store import load_prices, price_store_exists
     from etf_cockpit.data.import_pipeline import commit_price_import
     from etf_cockpit.data.price_quarantine import quarantine_invalid_ohlc
     from etf_cockpit.data.providers import ProviderResult
@@ -1050,16 +1051,18 @@ def step_commit_prices(layout: Layout) -> dict:
     new = pd.concat(frames, ignore_index=True)
     result, quarantined = quarantine_invalid_ohlc(ProviderResult("yfinance", "prices", "ok", "univ1_sp500 bound members", new))
     clean = layout.root / "data" / "clean" / "prices.parquet"
+    store = layout.root / "data" / "validated" / "prices" / "prices_daily.parquet"
+    members = set(result.data["etf_id"])
     with Lock(layout.root):
-        stored = pd.read_parquet(clean) if clean.is_file() else pd.DataFrame()
-        replaced = sorted(set(result.data["etf_id"]) & set(stored.get("etf_id", [])))
-        kept = stored[~stored["etf_id"].isin(set(result.data["etf_id"]))] if not stored.empty else stored
-        merged = pd.concat([kept.assign(date=pd.to_datetime(kept["date"])) if not kept.empty else kept,
-                            result.data.assign(date=pd.to_datetime(result.data["date"]))], ignore_index=True)
+        stored = load_prices(store, columns=["etf_id"], etf_ids=members) if price_store_exists(store) else pd.DataFrame()
+        replaced = sorted(members & set(stored.get("etf_id", [])))
+        # A delta: each bound member's stored history is replaced by its rows; every other stored row stays.
         commit = commit_price_import(
-            ProviderResult("yfinance", "prices", "ok", "univ1_sp500 bound-member prices merged into the store", merged),
-            clean_path=clean, compatibility_path=layout.root / "data" / "validated" / "prices" / "prices_daily.parquet",
-            raw_dir=layout.root / "data" / "raw" / "prices", snapshots_dir=layout.root / "data" / "snapshots" / "prices")
+            ProviderResult("yfinance", "prices", "ok", "univ1_sp500 bound-member prices merged into the store",
+                           result.data.assign(date=pd.to_datetime(result.data["date"]))),
+            clean_path=clean, compatibility_path=store,
+            raw_dir=layout.root / "data" / "raw" / "prices", snapshots_dir=layout.root / "data" / "snapshots" / "prices",
+            replace_ids=members)
     return {"committed": sorted(set(result.data["etf_id"])), "replaced_existing_history": replaced, "skipped": skipped,
             "rows_in_store": commit.rows, "quarantined_rows": 0 if quarantined is None else len(quarantined)}
 

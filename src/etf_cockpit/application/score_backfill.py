@@ -34,7 +34,7 @@ from etf_cockpit.application.feature_service import FeatureService
 from etf_cockpit.analysis.stock_universe import with_as_traded_factors
 from etf_cockpit.data.replay_membership import (
     DELISTING_UNVERIFIED_STATUS, ETF_UNIVERSE_CAVEAT, ListingHistory, MAX_STALE_BUSINESS_DAYS, MEMBERSHIP_POLICY,
-    OBSERVED_TRADING_STATUS, STRICT_MODE, SURVIVORSHIP_MODES, delisting_unverified_instruments,
+    OBSERVED_TRADING_COLUMNS, OBSERVED_TRADING_STATUS, STRICT_MODE, SURVIVORSHIP_MODES, delisting_unverified_instruments,
     unverified_instruments,
 )
 from etf_cockpit.application.reference_context import (
@@ -44,6 +44,7 @@ from etf_cockpit.application.reference_context import (
 from etf_cockpit.core.config import AppConfig, load_config
 from etf_cockpit.core.values import finite_float_or_none
 from etf_cockpit.core.versioning import build_version_registry
+from etf_cockpit.data import duckdb_store
 from etf_cockpit.data.duckdb_store import load_prices
 from etf_cockpit.data.fx_data import fx_cross_rate_memo, fx_rates_for_prices, fx_run_memo
 from etf_cockpit.data.reference_data import load_reference_dataset
@@ -274,11 +275,28 @@ def backfill_score_history(
     config = config or load_config()
     membership = ListingHistory.from_root(root, reconstructed=True)  # replay track: licensed history at its effective dates (OD-1 = b)
     config = _historical_config(config, membership)
-    frame = load_prices(config=config) if prices is None else prices.copy()
-    if frame.empty or not {"etf_id", "date", "adjusted_close"}.issubset(frame.columns):
+    # Only the enabled ids, whole history: the next lines keep exactly these ids, and the split factors and the inputs hash read each one's full series.
+    # (`or None`: load_prices cannot filter on an empty id list.) From the store two reads of one generation: here the
+    # columns that the membership, the sessions and the FX choice read; every column only for the ids a session can keep
+    # (below: score_as_of reads no other row). The whole read of 4,260 ids peaked above 5 GB (2026-12-11).
+    # The first read also takes every integer and bool column: Arrow gives them int64 and bool only when the rows read
+    # hold no null (else float64 and object), so their dtype is the whole read's only when read over the same rows.
+    store = duckdb_store.PRICE_PARQUET
+    schema = duckdb_store.stored_price_schema(store) if prices is None and duckdb_store.price_store_exists(store) else None
+    names = None if schema is None else schema.names
+    flipping = [] if schema is None else [item.name for item in schema if pa.types.is_integer(item.type) or pa.types.is_boolean(item.type)]
+    digest = None if names is None else duckdb_store.price_store_digest(store)
+    if names is None:
+        frame = load_prices(config=config, etf_ids=config.universe.enabled_ids or None) if prices is None else prices.copy()
+    else:
+        frame = load_prices(config=config, etf_ids=config.universe.enabled_ids or None,
+                            columns=[name for name in dict.fromkeys((*OBSERVED_TRADING_COLUMNS, "currency", *flipping)) if name in names])
+    if frame.empty or not {"etf_id", "date", "adjusted_close"}.issubset(names or frame.columns):
         return BackfillResult("unavailable", None, reason="No stored price history to score.")
     frame["date"] = _as_dates(frame["date"])
-    frame = frame[frame["etf_id"].astype(str).isin(set(config.universe.enabled_ids))].copy()
+    enabled = frame["etf_id"].astype(str).isin(set(config.universe.enabled_ids))
+    if not enabled.all():  # the store read asked for these ids only: no second copy of the whole history
+        frame = frame[enabled].copy()
     membership = membership.with_observed_trading(frame, config)
     if survivorship_mode != STRICT_MODE:
         first_dates = frame.groupby(frame["etf_id"].astype(str))["date"].min()
@@ -380,6 +398,26 @@ def backfill_score_history(
             eligibility=existing_eligibility,
             survivorship_unverified=unverified_instruments(existing_eligibility),
         )
+    if names is not None:  # every column for the ids a session to score can keep, with the row labels of the first read
+        enabled_ids = config.universe.enabled_ids
+        dropped = [set(membership.snapshot(session, enabled_ids).reasons) for _index, session in todo]
+        keep = {key for gone in dropped for key in enabled_ids if key not in gone} or set(enabled_ids)  # none: the whole read
+    if names is not None and keep:
+        first = frame.loc[frame["etf_id"].astype(str).isin(keep).to_numpy(), ["etf_id", "date"]]
+        dtypes = frame.dtypes  # the whole read's dtypes: the first read covers its rows
+        del frame
+        frame = load_prices(config=config, etf_ids=sorted(keep))
+        frame["date"] = _as_dates(frame["date"])
+        for name in flipping:  # int64 -> float64 and bool -> object give the whole read's values (Arrow's own conversion)
+            if frame[name].dtype != dtypes[name]:
+                frame[name] = frame[name].astype(dtypes[name])
+        if (duckdb_store.price_store_digest(store) != digest or len(frame) != len(first)
+                or any(frame[name].dtype != dtype for name, dtype in dtypes.items())
+                or not (frame["etf_id"].to_numpy() == first["etf_id"].to_numpy()).all()
+                or not (frame["date"].to_numpy() == first["date"].to_numpy()).all()):
+            raise RuntimeError("The price store changed between the score run's two reads; run it again.")
+        frame.index = first.index
+        del first
     try:
         # As-traded factors once per run (S6); score_as_of reuses them (with_as_traded_factors is idempotent).
         try:
@@ -389,6 +427,7 @@ def backfill_score_history(
                 raise
             unavailable.update({session.isoformat(): f"{type(exc).__name__}: {str(exc)[:200]}" for _index, session in todo})
             as_traded, todo = frame, []
+        del frame  # the run reads as_traded only; one whole history is held, not two
         run_prices = _RunPrices.parse(as_traded, membership) if todo else None
         # FX quote days validated once per run (S6, OD-14): the memo is keyed by a day's quote rows, so a session reuses
         # only a result for rows its own book holds. The run FX memo (B2, B5) reads the FX frame once for all sessions;
@@ -640,7 +679,7 @@ def score_as_of(
     })})
     kept_ids = ~run_prices.ids.isin(excluded) & run_prices.ids.isin(config.universe.enabled_ids)
     rows = (run_prices.days <= np.datetime64(as_of, "D")) & kept_ids[run_prices.codes]
-    known = with_as_traded_factors(prices).loc[rows].copy()
+    known = with_as_traded_factors(prices).take(np.flatnonzero(rows))  # .loc[rows].copy() without its second copy
     known["date"] = run_prices.dates.to_numpy()[rows]
     if completed_at is not None:
         stamps = pd.to_datetime(known["known_at"], utc=True, errors="coerce", format="mixed") if "known_at" in known.columns else pd.Series(pd.NaT, index=known.index)
@@ -661,13 +700,14 @@ def score_as_of(
     # baseline forecasts and peer cohorts. Preserve the full input for the log.
     log_known = known
     report = validate_prices(known, as_of_date=as_of, min_history_days=MIN_HISTORY_ROWS, block_stale_business_days=MAX_STALE_BUSINESS_DAYS, config=config)
-    basis = eur_basis_prices(
-        known, fx_rates,
+    # Only the FX gaps are read: the columns they depend on, and no full converted copy held for the rest of the run.
+    fx_unavailable = eur_basis_prices(
+        known[[name for name in ("etf_id", "date", "adjusted_close", "currency") if name in known.columns]], fx_rates,
         configured_currency={item.id: item.currency for item in config.universe.etfs},
         known_by=decision_time,
-    )
+    ).unavailable
     admission_features = pd.DataFrame()
-    admission_features.attrs["fx_unavailable"] = basis.unavailable
+    admission_features.attrs["fx_unavailable"] = fx_unavailable
     admission = _eligibility_log(
         log_config, as_of, known, report, admission_features, [], excluded, fx_rates, set(), require_score=False,
     )
@@ -675,7 +715,7 @@ def score_as_of(
     config = config.model_copy(update={"universe": config.universe.model_copy(update={
         "etfs": [item for item in config.universe.etfs if item.id in admitted_ids]
     })})
-    known = known.loc[known["etf_id"].astype(str).isin(admitted_ids)].copy()
+    known = known.take(np.flatnonzero(known["etf_id"].astype(str).isin(admitted_ids)))
     if not config.universe.enabled_ids:
         return None, _membership_log(admission, snapshot)
     inputs_hash = hashlib.sha256((_inputs_hash(config, known, fx_rates, as_of) + snapshot.fingerprint).encode()).hexdigest()
@@ -742,7 +782,7 @@ def score_as_of(
         backtest_trust={},
     )
     no_lineage = {score.display_id for score in scores if score.canonical_score is None}
-    features.attrs["fx_unavailable"] = {**basis.unavailable, **features.attrs.get("fx_unavailable", {})}
+    features.attrs["fx_unavailable"] = {**fx_unavailable, **features.attrs.get("fx_unavailable", {})}
     eligibility = _eligibility_log(log_config, as_of, log_known, report, features, scores, excluded, fx_rates, no_lineage)
     eligibility = _membership_log(eligibility, snapshot)
     eligible_ids = set(eligibility.loc[eligibility["eligible"], "instrument_id"])
@@ -871,7 +911,9 @@ def _liquidity_gate(config: AppConfig, known: pd.DataFrame, fx_rates: pd.DataFra
 
     enabled = set(config.universe.enabled_ids)
     gated = {item.id for item in config.universe.etfs if item.instrument_type in LIQUIDITY_GATED_TYPES and item.id in enabled}
-    window = known.loc[known["etf_id"].astype(str).isin(gated)]
+    # The columns the gate and its EUR conversion read: no copy of every price column of the gated rows.
+    columns = [name for name in ("etf_id", "date", "adjusted_close", "close", "volume", "currency") if name in known.columns]
+    window = known.loc[known["etf_id"].astype(str).isin(gated), columns]
     if window.empty:
         return {}
     window = window.sort_values(["etf_id", "date"], kind="stable").groupby("etf_id", sort=False).tail(LIQUIDITY_WINDOW_SESSIONS)
@@ -1021,7 +1063,11 @@ def _inputs_hash(config: AppConfig, known: pd.DataFrame, fx: pd.DataFrame | None
 
 
 def _as_dates(values: pd.Series) -> pd.Series:
-    return pd.to_datetime(values, errors="coerce").dt.date
+    """``pd.to_datetime(values, errors="coerce").dt.date``, with one ``date`` object per session (not one per row)."""
+
+    stamps = pd.to_datetime(values, errors="coerce")
+    codes, sessions = pd.factorize(stamps.dt.normalize(), use_na_sentinel=False)
+    return pd.Series(pd.Series(sessions).dt.date.to_numpy(dtype=object)[codes], index=stamps.index, name=stamps.name, dtype=object)
 
 
 def _concat(parts: Sequence[pd.DataFrame]) -> pd.DataFrame:

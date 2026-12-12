@@ -20,6 +20,10 @@ sources:
   # A run in which more than this share of one source's fetches ends in an error (rate limit, network) exits 1, so the
   # weekly job retries it. A normal SEC run has about 4% (CIKs without companyfacts).
   max_fetch_error_share: 0.10
+  # Weekly Yahoo statement request only when a new period can exist (newest period end + 3 months + 7 days, half-year
+  # reporters + 6 months) or in the stock's rotation week (once in 13 weeks). false (default until 4 weeks of
+  # comparison): every stock every week; the run then reports what the rule would have skipped and delayed.
+  yfinance_statements_only_when_due: false
 
 yfinance_labels:
   # field -> ordered statement row labels (first present wins)

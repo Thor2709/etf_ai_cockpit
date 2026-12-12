@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import dataclasses
-import gc
 import hashlib
 import re
 import threading
@@ -13,6 +12,7 @@ from io import BytesIO
 from pathlib import Path
 import numpy as np
 import pandas as pd
+import yaml
 
 from etf_cockpit.core.atomic_io import atomic_write_bytes
 from etf_cockpit.core.config import AppConfig
@@ -28,9 +28,14 @@ from etf_cockpit.core.workflow import (
 )
 from etf_cockpit.core.versioning import current_settings_revision
 from etf_cockpit.data.duckdb_store import (
+    PRICE_PARQUET,
     initialise_store,
     load_holdings,
     load_prices,
+    migrate_price_store,
+    price_manifest_path,  # noqa: F401 - the store API for presentation (app.state), which must not import data
+    price_store_digest,
+    price_store_index,
 )
 from etf_cockpit.data.fx_data import (
     commit_fx_import,
@@ -76,11 +81,13 @@ from etf_cockpit.data.price_quarantine import (
     quarantine_invalid_ohlc as _quarantine_invalid_ohlc,
 )
 from etf_cockpit.data.validation import (
+    _business_days_between,
     validate_holdings,
     validate_prices,
 )
-from etf_cockpit.data.provenance import metadata_from_frame, sha256_dataframe
+from etf_cockpit.data.provenance import metadata_from_frame
 from etf_cockpit.data.yfinance_provider import YFinanceProvider, _single_or_mixed
+from etf_cockpit.features.feature_pipeline import eur_basis_prices
 from etf_cockpit.portfolio.risk import target_policy_issues
 from etf_cockpit.application.derived_cache import (
     _cache_matches_universe,
@@ -103,9 +110,17 @@ from etf_cockpit.application.forecast_service import (
 
 
 ADJ_CLOSE_RTOL = 1e-6
+STALE_BLOCK_BUSINESS_DAYS = validate_prices.__kwdefaults__["block_stale_business_days"]  # the refresh gate's threshold
 INCREMENTAL_OVERLAP_DAYS = 14
 FX_OVERLAP_DAYS = 14
 MAX_HISTORY_YEARS = 99  # ``years=None``: the span of yfinance's own ``period="max"``
+# Thin tier (change 7 of 2026-12-08): median traded value of the last 60 stored sessions, at least 20 valued.
+THIN_SESSIONS, THIN_MIN_SESSIONS, THIN_WINDOW_DAYS = 60, 20, 100
+THIN_BATCH_IDS = 2_000  # ids per price read: the peak memory does not grow with the universe
+# One history call per 4 sessions keeps the newest bar at most 3 business days old at the scored session (the
+# stale_data_warning limit).
+THIN_CYCLE_SESSIONS = 4
+_BUSINESS_EPOCH = date(2000, 1, 3)  # a Monday: business-day ordinals count from it
 
 
 def _normalised_price_dates(frame: pd.DataFrame) -> pd.Series:
@@ -118,137 +133,196 @@ def _normalised_price_dates(frame: pd.DataFrame) -> pd.Series:
     return pd.Series(days[codes], index=frame.index, name=parsed.name, dtype=object)
 
 
-def _adjusted_price_basis_matches(stored: pd.DataFrame, fetched: pd.DataFrame) -> bool:
-    if not {"date", "adjusted_close"}.issubset(stored.columns) or not {"date", "adjusted_close"}.issubset(fetched.columns):
-        return False
-    old = stored[["date", "adjusted_close"]].copy()
-    new = fetched[["date", "adjusted_close"]].copy()
-    old["date"] = _normalised_price_dates(old)
-    new["date"] = _normalised_price_dates(new)
-    shared = new.merge(old, on="date", how="inner", suffixes=("_fetched", "_stored"))
-    if shared.empty:
-        return False
-    fetched_adjusted = pd.to_numeric(shared["adjusted_close_fetched"], errors="coerce")
-    stored_adjusted = pd.to_numeric(shared["adjusted_close_stored"], errors="coerce")
-    relative_difference = (fetched_adjusted / stored_adjusted - 1).abs()
-    return bool((relative_difference <= ADJ_CLOSE_RTOL).fillna(False).all())
+def _incremental_full_reasons(stored: pd.DataFrame, window: pd.DataFrame, mixed_ids: set[str]) -> dict[str, str | None]:
+    """Per window instrument (sorted): why it needs a full refetch, or None (its window rows upsert). Both frames have
+    normalised dates; ``stored`` holds the stored rows of the window sessions. In this order: more than one currency
+    label in its stored history (``mixed_ids``, from the index) or in these stored rows, or another label on a shared
+    session -> "currency mismatch"; no shared session -> "no overlap"; an adjusted close on a shared session that is
+    missing or differs by more than ADJ_CLOSE_RTOL -> "adjusted mismatch". One join for all instruments."""
+
+    def labels(series: pd.Series) -> pd.Series:
+        return series.astype(str).str.strip()
+
+    with_currency = "currency" in stored.columns and "currency" in window.columns
+    columns = ["etf_id", "date"] + [c for c in ("currency", "adjusted_close") if c in stored.columns and c in window.columns]
+    currency, overlap, adjusted_bad = set(), set(), set()
+    if with_currency:
+        stored_labels = labels(stored["currency"].dropna())
+        counts = stored_labels.groupby(stored.loc[stored_labels.index, "etf_id"].astype(str)).nunique()
+        currency.update(counts.index[counts > 1])
+    if "date" in stored.columns and "date" in window.columns:
+        shared = window[columns].assign(etf_id=window["etf_id"].astype(str)).merge(
+            stored[columns].assign(etf_id=stored["etf_id"].astype(str)), on=["etf_id", "date"], how="inner",
+            suffixes=("_fetched", "_stored"))
+        dated = shared["date"].notna()
+        overlap.update(shared.loc[dated, "etf_id"])
+        if with_currency:
+            both = dated & shared["currency_fetched"].notna() & shared["currency_stored"].notna()
+            differs = both & labels(shared["currency_fetched"]).ne(labels(shared["currency_stored"]))
+            currency.update(shared.loc[differs, "etf_id"])
+        if "adjusted_close" in columns:
+            ratio = (pd.to_numeric(shared["adjusted_close_fetched"], errors="coerce")
+                     / pd.to_numeric(shared["adjusted_close_stored"], errors="coerce"))
+            adjusted_bad.update(shared.loc[~((ratio - 1).abs() <= ADJ_CLOSE_RTOL), "etf_id"])
+    reasons: dict[str, str | None] = {}
+    for instrument_id in sorted(set(window["etf_id"].astype(str))):
+        if instrument_id in currency or (instrument_id in mixed_ids and "currency" in window.columns):
+            reasons[instrument_id] = "currency mismatch"
+        elif instrument_id not in overlap:
+            reasons[instrument_id] = "no overlap"
+        elif "adjusted_close" not in columns or instrument_id in adjusted_bad:
+            reasons[instrument_id] = "adjusted mismatch"
+        else:
+            reasons[instrument_id] = None
+    return reasons
 
 
-def _currency_basis_mismatch(stored: pd.DataFrame, fetched: pd.DataFrame) -> bool:
-    if "currency" not in stored.columns or "currency" not in fetched.columns:
-        return False
-    stored_currencies = stored["currency"].dropna().astype(str).str.strip()
-    if stored_currencies.nunique() > 1:
-        return True
-    if "date" not in stored.columns or "date" not in fetched.columns:
-        return False
-    old = stored[["date", "currency"]].copy()
-    new = fetched[["date", "currency"]].copy()
-    old["date"] = _normalised_price_dates(old)
-    new["date"] = _normalised_price_dates(new)
-    old = old.dropna(subset=["date"])
-    new = new.dropna(subset=["date"])
-    shared = new.merge(old, on="date", how="inner", suffixes=("_fetched", "_stored"))
-    shared = shared.dropna(subset=["currency_fetched", "currency_stored"])
-    fetched_labels = shared["currency_fetched"].astype(str).str.strip()
-    stored_labels = shared["currency_stored"].astype(str).str.strip()
-    return bool(fetched_labels.ne(stored_labels).any())
-
-
-def _incremental_full_reason(stored: pd.DataFrame, fetched: pd.DataFrame) -> str | None:
-    if _currency_basis_mismatch(stored, fetched):
-        return "currency mismatch"
-    if "date" not in stored.columns or "date" not in fetched.columns:
-        return "no overlap"
-    stored_dates = set(_normalised_price_dates(stored).dropna())
-    fetched_dates = set(_normalised_price_dates(fetched).dropna())
-    if not stored_dates.intersection(fetched_dates):
-        return "no overlap"
-    if "adjusted_close" not in stored.columns or "adjusted_close" not in fetched.columns:
-        return "adjusted mismatch"
-    if not _adjusted_price_basis_matches(stored, fetched):
-        return "adjusted mismatch"
-    return None
-
-
-def _read_clean_price_store() -> pd.DataFrame:
-    path = CLEAN_DIR / "prices.parquet"
-    try:
-        return pd.read_parquet(path) if path.is_file() else pd.DataFrame()
-    except Exception:
-        # An unreadable store cannot safely anchor a short-window merge.
-        return pd.DataFrame()
-
-
-def _read_clean_price_columns(columns: Sequence[str]) -> pd.DataFrame:
-    """Read only the requested columns from the clean price store to avoid multi-GiB full loads."""
-
-    path = CLEAN_DIR / "prices.parquet"
-    if not path.is_file():
-        return pd.DataFrame()
-    try:
-        return pd.read_parquet(path, columns=list(columns))
-    except Exception:
-        return _read_clean_price_store()
-
-
-def _read_clean_price_subset(etf_ids: Sequence[str]) -> pd.DataFrame:
-    """Read rows for a small subset of instruments using parquet predicate pushdown."""
-
-    path = CLEAN_DIR / "prices.parquet"
-    ids = list(etf_ids)
-    if not ids or not path.is_file():
-        return pd.DataFrame()
-    try:
-        return pd.read_parquet(path, filters=[("etf_id", "in", ids)])
-    except Exception:
-        stored = _read_clean_price_store()
-        if "etf_id" not in stored.columns:
-            return stored.iloc[0:0]
-        return stored.loc[stored["etf_id"].astype(str).isin(set(ids))]
-
-
-def _history_start(end_date: date, years: int | None) -> date:
+def _history_start(end_date: date, years: int | None, index: pd.DataFrame) -> date:
     """Fetch start: ``years`` back (``None`` = max), never after the oldest stored bar, so no refresh cuts history."""
 
     start = years_before(end_date, MAX_HISTORY_YEARS if years is None else years)
-    path = CLEAN_DIR / "prices.parquet"
-    try:
-        oldest = pd.to_datetime(pd.read_parquet(path, columns=["date"])["date"], errors="coerce").min() if path.is_file() else pd.NaT
-    except Exception:
-        oldest = pd.NaT  # an unreadable store has no history to keep
+    oldest = index["first"].min() if not index.empty else pd.NaT
     return start if pd.isna(oldest) else min(start, oldest.date())
 
 
-def _short_refetch_ids(stored: pd.DataFrame, fetched: pd.DataFrame) -> set[str]:
-    """Ids whose fetched series starts after their oldest stored session: such a refetch would erase history (D1)."""
+def _index_sessions(index: pd.DataFrame, column: str) -> pd.Series:
+    """Per stored instrument of the store index: its oldest ``first`` or its newest ``last_as_of`` session, as dates."""
 
-    if not {"etf_id", "date"}.issubset(stored.columns) or not {"etf_id", "date"}.issubset(fetched.columns):
+    if index.empty:
+        return pd.Series(dtype=object)
+    grouped = index.groupby("etf_id")[column]
+    sessions = (grouped.min() if column == "first" else grouped.max()).dropna()
+    return pd.Series(pd.to_datetime(sessions).dt.date.to_numpy(), index=sessions.index, dtype=object)
+
+
+def _mixed_currency_ids(index: pd.DataFrame) -> set[str]:
+    """Stored instruments whose history carries more than one currency label."""
+
+    labels = index.dropna(subset=["currency"])
+    counts = labels.assign(label=labels["currency"].astype(str).str.strip()).groupby("etf_id")["label"].nunique()
+    return set(counts.index[counts > 1])
+
+
+def _thin_slot(instrument_id: str) -> int:
+    """The slot of a thin instrument's history call in the cycle of business days: a stable hash of its id."""
+
+    return int.from_bytes(hashlib.sha256(instrument_id.encode("utf-8")).digest()[:8], "big") % THIN_CYCLE_SESSIONS
+
+
+def _thin_due(instrument_id: str, newest: date, end_date: date, sizing_days: int) -> bool:
+    """A thin instrument gets its history call when its slot session (business-day ordinal modulo 4) is the newest
+    session the call can return (the business day before ``end_date``; yfinance drops bars on or after ``end``) or the
+    one before it, and is not stored yet; or when its newest stored bar is 4 or more sessions behind the newest
+    session; or when the next night's paper decision (date ``end_date`` + 1 day) would find that bar more than
+    ``sizing_days`` calendar days old (the sizing-price rule of the paper bot execution). So a failed call is sent
+    again on the next run, and a missed run or an exchange holiday heals. A weekend run fetches the Friday slot, as
+    the benchmark gets its Friday bar then."""
+
+    last = np.busday_offset(end_date, -1, roll="forward")
+    lag = int(np.busday_count(newest, last))
+    behind = (int(np.busday_count(_BUSINESS_EPOCH, last)) - _thin_slot(instrument_id)) % THIN_CYCLE_SESSIONS
+    on_slot = behind <= 1 and np.datetime64(newest) < np.busday_offset(last, -behind)
+    return on_slot or lag >= THIN_CYCLE_SESSIONS or (end_date + timedelta(days=1) - newest).days > sizing_days
+
+
+def _thin_ids(store: Path, ids: Sequence[str], configured_currency: dict[str, str | None], end_date: date,
+              threshold: float) -> set[str]:
+    """Ids whose median daily traded value (close x volume in EUR at the same-session rate: the canonical FX path of
+    the liquidity gate) over their last 60 stored sessions is below ``threshold``. Unknown is never thin: fewer than
+    20 valued sessions, no session with volume, or no EUR rate."""
+
+    if not ids:
         return set()
-    oldest = [
-        _normalised_price_dates(frame).groupby(frame["etf_id"].astype(str)).min().dropna() for frame in (stored, fetched)
-    ]
-    common = oldest[0].index.intersection(oldest[1].index)
-    return {str(instrument_id) for instrument_id in common if oldest[1][instrument_id] > oldest[0][instrument_id]}
+    fx, known_by, thin = _read_clean_fx_store(), datetime.now(timezone.utc), set()
+    for first in range(0, len(ids), THIN_BATCH_IDS):
+        window = load_prices(store, columns=["etf_id", "date", "close", "adjusted_close", "volume", "currency"],
+                             etf_ids=ids[first:first + THIN_BATCH_IDS], start=end_date - timedelta(days=THIN_WINDOW_DAYS),
+                             end=end_date)
+        if window.empty:
+            continue
+        window = window.sort_values(["etf_id", "date"], kind="stable").groupby("etf_id", sort=False).tail(THIN_SESSIONS)
+        eur = eur_basis_prices(window, fx, configured_currency=configured_currency, known_by=known_by).frame
+        value = (pd.to_numeric(eur["close"], errors="coerce") * pd.to_numeric(eur["volume"], errors="coerce")).dropna()
+        stats = value.groupby(eur.loc[value.index, "etf_id"].astype(str)).agg(["count", "max", "median"])
+        thin |= set(stats.index[stats["count"].ge(THIN_MIN_SESSIONS) & stats["max"].gt(0) & stats["median"].lt(threshold)])
+    return thin
 
 
-def _keep_stored_coverage(result: ProviderResult) -> tuple[ProviderResult, list[str]]:
-    """A non-incremental refresh keeps the stored series of each id whose fetch is shorter (same rule as the full refetch)."""
+def _thin_tier(store: Path, index: pd.DataFrame, config: AppConfig, end_date: date) -> tuple[set[str], set[str]]:
+    """The thin instruments of the store ``index``, and those of them not due on ``end_date`` (``_thin_due``).
 
-    path = CLEAN_DIR / "prices.parquet"
-    if result.data is None or not path.is_file():
+    Never thin: the curated universe (``configs/universe.yaml``), the readiness calendar instrument, what a paper bot
+    holds or targets and what a paper account holds, a history with two currency labels (a full refetch), and every
+    instrument ``_thin_ids`` cannot value."""
+
+    from etf_cockpit.portfolio import paper_bots_execution, paper_trading
+    from etf_cockpit.portfolio.paper_bots_readiness import CALENDAR_INSTRUMENT_ID
+
+    universe = ROOT / "configs" / "universe.yaml"
+    rows = ((yaml.safe_load(universe.read_text(encoding="utf-8")) or {}).get("etfs") or []) if universe.is_file() else []
+    excluded = {str(row.get("id")) for row in rows if isinstance(row, dict)} | {CALENDAR_INSTRUMENT_ID}
+    excluded |= _mixed_currency_ids(index) | set(paper_bots_execution.pending_fill_instruments(ROOT, datetime.now(timezone.utc)))
+    for ledger in (ROOT / "data" / "operations" / "paper" / "accounts").glob("*/ledger.jsonl"):
+        positions = paper_trading.PaperLedger(ROOT, account_id=ledger.parent.name).snapshot().positions
+        excluded.update(item.instrument_id for item in positions if item.quantity > 0)
+    configured = {item.id: item.currency for item in config.universe.etfs}
+    thin = _thin_ids(store, sorted(set(index["etf_id"]) - excluded), configured, end_date, float(config.data.thin_threshold_eur))
+    newest = _index_sessions(index, "last_as_of")
+    execution_config = paper_bots_execution._config_file(ROOT, "paper_bots_execution_v1.yaml", paper_bots_execution.EXECUTION_CONFIG_PATH)
+    sizing_days = int(paper_bots_execution.load_execution_config(execution_config)[1]["sizing_price_max_age_days"])
+    return thin, {key for key in thin if not _thin_due(key, newest[key], end_date, sizing_days)}
+
+
+def _stored_rows(store: Path, etf_ids: Sequence[str], start: date) -> pd.DataFrame:
+    """The stored rows of ``etf_ids`` from ``start`` on (a filtered read), with normalised dates."""
+
+    stored = load_prices(store, etf_ids=etf_ids, start=start)
+    return stored.assign(date=_normalised_price_dates(stored)) if "date" in stored.columns else stored
+
+
+def _price_keys(frame: pd.DataFrame) -> pd.MultiIndex:
+    return pd.MultiIndex.from_arrays([frame["etf_id"].astype(str), pd.to_datetime(frame["date"]).dt.normalize()])
+
+
+def _checked_rows(store: Path, delta: pd.DataFrame, replace_ids: set[str], stored_ids: set[str]) -> pd.DataFrame:
+    """The rows the refresh gate validates: the delta plus, for each instrument it upserts into a stored series, the
+    stored rows it keeps from the delta's first session on (the new store there). Older stored rows were validated
+    when they were committed."""
+
+    if delta.empty or "etf_id" not in delta.columns:
+        return delta
+    upserted = delta.loc[~delta["etf_id"].astype(str).isin(replace_ids)]
+    ids = sorted(set(upserted["etf_id"].astype(str)) & stored_ids)
+    sessions = _normalised_price_dates(upserted.loc[upserted["etf_id"].astype(str).isin(ids)]).dropna()
+    if sessions.empty:
+        return delta
+    stored = _stored_rows(store, ids, min(sessions))
+    if stored.empty:
+        return delta
+    return pd.concat([stored.loc[~_price_keys(stored).isin(_price_keys(delta))], delta], ignore_index=True)
+
+
+def _short_refetch_ids(stored_first: pd.Series, fetched: pd.DataFrame) -> set[str]:
+    """Ids whose fetched series starts after their oldest stored session (``stored_first``, per id): such a refetch
+    would erase history (D1)."""
+
+    if stored_first.empty or not {"etf_id", "date"}.issubset(fetched.columns):
+        return set()
+    oldest = _normalised_price_dates(fetched).groupby(fetched["etf_id"].astype(str)).min().dropna()
+    common = stored_first.index.intersection(oldest.index)
+    return {str(instrument_id) for instrument_id in common if oldest[instrument_id] > stored_first[instrument_id]}
+
+
+def _keep_stored_coverage(result: ProviderResult, stored_first: pd.Series) -> tuple[ProviderResult, list[str]]:
+    """A non-incremental refresh keeps the stored series of each id whose fetch is shorter (same rule as the full
+    refetch): its fetched rows leave the commit, so its stored rows stay."""
+
+    if result.data is None:
         return result, []
-    try:
-        short = sorted(_short_refetch_ids(pd.read_parquet(path, columns=["etf_id", "date"]), result.data))
-        stored = pd.read_parquet(path, filters=[("etf_id", "in", short)]) if short else None
-    except Exception:
-        return result, []  # an unreadable store has no history to keep
-    if stored is None:
+    short = sorted(_short_refetch_ids(stored_first, result.data))
+    if not short:
         return result, []
-    kept = stored.assign(date=_normalised_price_dates(stored))
-    data = pd.concat([result.data.loc[~result.data["etf_id"].astype(str).isin(short)], kept], ignore_index=True)
-    metadata = dataclasses.replace(result.metadata, checksum=sha256_dataframe(data)) if result.metadata else None
-    return dataclasses.replace(result, data=data, metadata=metadata), short
+    return dataclasses.replace(result, data=result.data.loc[~result.data["etf_id"].astype(str).isin(short)]), short
 
 
 def _latest_sessions(frame: pd.DataFrame, as_of: date) -> pd.Series:
@@ -257,27 +331,42 @@ def _latest_sessions(frame: pd.DataFrame, as_of: date) -> pd.Series:
     return sessions.groupby(frame.loc[sessions.index, "etf_id"].astype(str)).max()
 
 
-def _ids_without_new_bar(data: pd.DataFrame, stored: pd.DataFrame, *, as_of: date) -> set[str]:
-    """Stored instruments whose latest session in `data` up to `as_of` is not newer than the stored one."""
-    if not {"etf_id", "date"}.issubset(stored.columns) or not {"etf_id", "date"}.issubset(data.columns):
-        return set()
-    stored_latest = _latest_sessions(stored, as_of)
-    data_latest = _latest_sessions(data, as_of)
-    common = data_latest.index.intersection(stored_latest.index)
-    return {str(instrument_id) for instrument_id in common if data_latest[instrument_id] <= stored_latest[instrument_id]}
+def _ids_without_new_bar(
+    data: pd.DataFrame, stored_latest: pd.Series, replace_ids: set[str], *, as_of: date,
+) -> set[str]:
+    """Stored instruments whose latest session up to ``as_of`` after the commit is not newer than the stored one
+    (``stored_latest``, per id). The delta ``data`` upserts its rows, or replaces the series of ``replace_ids``."""
+
+    fresh = _latest_sessions(data, as_of) if {"etf_id", "date"}.issubset(data.columns) else pd.Series(dtype=object)
+    return {
+        str(instrument_id) for instrument_id, stored in stored_latest.items()
+        if ((instrument_id in fresh.index and fresh[instrument_id] <= stored) if instrument_id in replace_ids
+            else not (instrument_id in fresh.index and fresh[instrument_id] > stored))
+    }
 
 
 def _price_store_digest() -> str:
-    path = CLEAN_DIR / "prices.parquet"
-    return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else ""
+    return price_store_digest(PRICE_PARQUET) or ""
+
+
+def _price_starts(index: pd.DataFrame, delta: pd.DataFrame, replace_ids: set[str]) -> pd.DataFrame:
+    """The oldest session per currency label of the committed store (``date``, ``currency``): the stored instruments
+    the commit keeps, plus the delta."""
+
+    kept = index.loc[~index["etf_id"].isin(replace_ids), ["first", "currency"]].rename(columns={"first": "date"})
+    fresh = delta[["date", "currency"]] if {"date", "currency"}.issubset(delta.columns) else None
+    return pd.concat([kept, fresh], ignore_index=True) if fresh is not None and not fresh.empty else kept
 
 
 def _stage_prices(path: Path, data: pd.DataFrame, *, fetched_at: str, missing_ids: Sequence[str], start_date: date,
-                  incremental: bool) -> None:
+                  incremental: bool, replace_ids: set[str], store_digest: str) -> None:
+    """The blocked batch: the delta the refresh would commit, with the instruments it replaces, bound to the store
+    digest of the index it was validated with."""
+
     frame = data.copy()
     frame.attrs["staging"] = {
-        "fetched_at": fetched_at, "missing_ids": list(missing_ids), "store_sha256": _price_store_digest(),
-        "start_date": start_date.isoformat(), "incremental": incremental,
+        "fetched_at": fetched_at, "missing_ids": list(missing_ids), "store_sha256": store_digest,
+        "start_date": start_date.isoformat(), "incremental": incremental, "replace_ids": sorted(replace_ids),
     }
     atomic_write_bytes(path, _parquet_bytes(frame), _parquet_validator(len(frame)))
     for other in path.parent.glob("prices_*.parquet"):
@@ -299,26 +388,23 @@ def _read_staged_prices(path: Path, *, start_date: date, incremental: bool) -> p
     return staged if info.get("incremental") in (incremental, False) else None
 
 
-def _staged_price_result(staged: pd.DataFrame, expected_ids: tuple[str, ...] | None) -> tuple[ProviderResult, str] | None:
+def _staged_price_result(
+    staged: pd.DataFrame, expected_ids: tuple[str, ...] | None, stored_ids: set[str],
+) -> tuple[ProviderResult, str, set[str]] | None:
     info = staged.attrs["staging"]
-    parts, missing = [staged], tuple(info["missing_ids"])
+    missing, replace_ids = tuple(info["missing_ids"]), set(info.get("replace_ids", ()))
+    data = staged
     if expected_ids is not None:
         # An instrument no longer configured keeps its stored rows, as a fetch that skips it would.
         configured = set(expected_ids)
-        stored = _read_clean_price_store()
-        kept = stored[~stored["etf_id"].astype(str).isin(configured)] if "etf_id" in stored.columns else stored
-        # The batch is consumed: drop the unconfigured rows in place, so no second full copy is held.
-        staged.drop(index=staged.index[~staged["etf_id"].astype(str).isin(configured).to_numpy()], inplace=True)
-        parts = [staged, kept]
-        del stored, kept
-    data = pd.concat(parts, ignore_index=True)  # one copy; the date column is normalised once below
-    del parts
+        data = staged.loc[staged["etf_id"].astype(str).isin(configured)].reset_index(drop=True)
+        replace_ids &= configured
     data["date"] = _normalised_price_dates(data)
     data.attrs.clear()
     if data["date"].dropna().empty:
         return None
     if expected_ids is not None:
-        missing = tuple(sorted(set(expected_ids) - set(data["etf_id"].astype(str))))
+        missing = tuple(sorted(set(expected_ids) - set(data["etf_id"].astype(str)) - stored_ids))
     message = f"Staged Yahoo Finance prices fetched at {info['fetched_at']}."
     metadata = metadata_from_frame(
         data,
@@ -330,8 +416,10 @@ def _staged_price_result(staged: pd.DataFrame, expected_ids: tuple[str, ...] | N
         notes=message,
     )
     if missing:
-        return PartialProviderResult("yfinance", "prices", "ok", message, data, metadata, missing_ids=missing), info["fetched_at"]
-    return ProviderResult("yfinance", "prices", "ok", message, data, metadata), info["fetched_at"]
+        result = PartialProviderResult("yfinance", "prices", "ok", message, data, metadata, missing_ids=missing)
+    else:
+        result = ProviderResult("yfinance", "prices", "ok", message, data, metadata)
+    return result, info["fetched_at"], replace_ids
 
 
 def _fx_pair_series(frame: pd.DataFrame) -> pd.Series:
@@ -488,41 +576,33 @@ def _refresh_yfinance_fx(
     return messages
 
 
-def _rows_by_instrument(frame: pd.DataFrame) -> Callable[[str], pd.DataFrame]:
-    """Index ``frame`` by ``etf_id`` once; the lookup returns the rows a per-instrument ``etf_id`` mask selects, in order."""
-
-    if "etf_id" not in frame.columns:
-        return lambda _instrument_id: frame.iloc[0:0]
-    positions = frame.groupby(frame["etf_id"].astype(str).to_numpy(), sort=False).indices
-    empty = frame.iloc[0:0]
-    return lambda instrument_id: frame.iloc[positions[instrument_id]] if instrument_id in positions else empty
-
-
 def _merge_incremental_price_result(
     provider: YFinanceProvider,
     window_result: ProviderResult,
     *,
-    stored: pd.DataFrame,
+    store: Path,
+    index: pd.DataFrame,
     expected_ids: tuple[str, ...] | None,
-    window_start: date,
     start_date: date,
     end_date: date,
-) -> tuple[ProviderResult, tuple[str, ...], pd.DataFrame | None]:
+) -> tuple[ProviderResult, tuple[str, ...], pd.DataFrame | None, set[str]]:
+    """The delta of an incremental refresh and the instruments it replaces: the window rows of each instrument whose
+    stored rows on the same sessions agree (upserted), the full refetch of every other one (replaced). The stored rows
+    come from the store ``index`` and one filtered read of the window; a stored row the delta does not hold stays."""
+
+    stored_ids = set(index["etf_id"])
     if window_result.data is None or "etf_id" not in window_result.data.columns:
-        carried = _carry_forward_failed_instruments(window_result, expected_ids=expected_ids, stored=stored)
+        carried = _carry_forward_failed_instruments(window_result, expected_ids=expected_ids, stored_ids=stored_ids)
         partial_missing = tuple(getattr(carried, "missing_ids", ()))
         if partial_missing and carried.data is not None:
             carried = dataclasses.replace(carried, status="ok")
-        return carried, partial_missing, None
+        return carried, partial_missing, None, set()
 
     window_data = window_result.data.copy()
     window_data["date"] = _normalised_price_dates(window_data)
     window_ids = set(window_data["etf_id"].astype(str))
     not_returned_ids = tuple(sorted(set(expected_ids or ()) - window_ids))
 
-    # Build carry-forward message/missing_ids without allocating a full carried DataFrame copy.
-    stored_id_series = stored["etf_id"].astype(str) if "etf_id" in stored.columns else pd.Series([], index=stored.index, dtype=object)
-    stored_ids = set(stored_id_series.unique())
     kept_non_window_ids = sorted(stored_ids - window_ids)
     if window_result.ok:
         base_message = str(window_result.message)
@@ -537,18 +617,15 @@ def _merge_incremental_price_result(
             + str(window_result.message).replace("Partial refresh rejected; no incomplete Yahoo Finance price set was committed. ", "")
         )
 
-    stored_dates = _normalised_price_dates(stored) if "date" in stored.columns else pd.Series(pd.NaT, index=stored.index, dtype=object)
-    stored_positions = stored.groupby(stored_id_series.to_numpy(), sort=False).indices if "etf_id" in stored.columns else {}
-    window_rows = _rows_by_instrument(window_data)
+    # The checks compare the window with the stored rows on its sessions; a stored history with more than one
+    # currency label (the index) also forces the full refetch.
+    compared, sessions = sorted(window_ids & stored_ids), window_data["date"].dropna()
+    stored = _stored_rows(store, compared, min(sessions)) if compared and not sessions.empty else pd.DataFrame()
 
     incremental_ids: list[str] = []
     full_ids: list[str] = []
     full_reason_counts = {"no overlap": 0, "adjusted mismatch": 0, "currency mismatch": 0}
-    for instrument_id in sorted(window_ids):
-        pos = stored_positions.get(instrument_id)
-        old_rows = stored.iloc[pos] if pos is not None else stored.iloc[0:0]
-        new_rows = window_rows(instrument_id)
-        full_reason = _incremental_full_reason(old_rows, new_rows)
+    for instrument_id, full_reason in _incremental_full_reasons(stored, window_data, _mixed_currency_ids(index)).items():
         if full_reason is None:
             incremental_ids.append(instrument_id)
         else:
@@ -579,7 +656,7 @@ def _merge_incremental_price_result(
                     failed_full_ids = set(full_ids)
                 full_data = full_data[~full_data["etf_id"].astype(str).isin(failed_full_ids)]
 
-    short_ids = _short_refetch_ids(stored, full_data)
+    short_ids = _short_refetch_ids(_index_sessions(index, "first"), full_data)
     if short_ids:
         failed_full_ids.update(short_ids)
         if not full_data.empty and "etf_id" in full_data.columns:
@@ -592,51 +669,17 @@ def _merge_incremental_price_result(
         succeeded_full_ids = set()
         failed_full_ids.update(full_ids)
 
-    # Single boolean mask over `stored` avoids per-instrument copies and multi-GiB peak duplication.
-    keep_mask = np.ones(len(stored), dtype=bool)
-    for instrument_id in succeeded_full_ids:
-        pos = stored_positions.get(instrument_id)
-        if pos is not None:
-            keep_mask[pos] = False
-    stored_dates_arr = stored_dates.to_numpy()
-    for instrument_id in incremental_ids:
-        pos = stored_positions.get(instrument_id)
-        if pos is None:
-            continue
-        new_dates = set(_normalised_price_dates(window_rows(instrument_id)).dropna())
-        if not new_dates:
-            continue
-        for idx in pos:
-            d = stored_dates_arr[idx]
-            if d is not None and not pd.isna(d) and d >= window_start and d in new_dates:
-                keep_mask[idx] = False
-
-    del stored_positions, stored_id_series, stored_dates_arr
-
     parts: list[pd.DataFrame] = []
-    if len(stored) > 0 and keep_mask.any():
-        kept_stored = stored.iloc[np.flatnonzero(keep_mask)]
-        if "date" in kept_stored.columns:
-            kept_stored = kept_stored.assign(date=stored_dates.iloc[np.flatnonzero(keep_mask)])
-        parts.append(kept_stored)
-    del stored_dates, keep_mask
     if incremental_ids:
-        inc_set = set(incremental_ids)
-        inc_window = window_data.loc[window_data["etf_id"].astype(str).isin(inc_set)]
+        inc_window = window_data.loc[window_data["etf_id"].astype(str).isin(set(incremental_ids))]
         if not inc_window.empty:
             parts.append(inc_window)
     if not full_data.empty:
         parts.append(full_data)
-
-    del window_data, full_data
+    del window_data, full_data, stored
     merged = pd.concat(parts, ignore_index=True) if parts else window_result.data.iloc[0:0].copy()
-    del parts
-    gc.collect()
     if "date" in merged.columns:
-        # Stored bars older than the fetch span are kept: the merge never cuts history (D1).
         merged["date"] = _normalised_price_dates(merged)
-    if {"etf_id", "date"}.issubset(merged.columns):
-        merged = merged.sort_values(["etf_id", "date"], kind="mergesort", na_position="last").reset_index(drop=True)
 
     summary = (
         f"Incremental refresh: {len(incremental_ids)} incremental instruments, "
@@ -648,7 +691,7 @@ def _merge_incremental_price_result(
     if failed_full_ids:
         summary += " Full refetch unavailable for: " + ", ".join(sorted(failed_full_ids)) + "."
     missing_after_full = tuple(sorted(set(partial_missing) | (failed_full_ids - stored_ids)))
-    metadata = window_result.metadata  # the one caller hashes the frame it commits, just before the commit
+    metadata = window_result.metadata
     message = f"{base_message} {summary}"
     if missing_after_full:
         result = PartialProviderResult(
@@ -662,7 +705,7 @@ def _merge_incremental_price_result(
         )
     else:
         result = dataclasses.replace(window_result, status="ok", message=message, data=merged, metadata=metadata)
-    return result, missing_after_full, full_quarantined
+    return result, missing_after_full, full_quarantined, succeeded_full_ids
 
 
 class DataService:
@@ -683,21 +726,16 @@ class DataService:
             publish_guard=publish_guard,
         )
         initialise_store(self.config, force_sample=force_sample, publish_guard=publish_guard)
-        prices = load_prices(config=self.config, columns=["etf_id"])  # T-J11b (X-18): only emptiness is read
+        # T-J11b (X-18): only emptiness is read; the last month answers it unless it holds no visible row.
+        prices = load_prices(config=self.config, columns=["etf_id"], start=date.today() - timedelta(days=31))
+        if prices.empty:
+            prices = load_prices(config=self.config, columns=["etf_id"])
         self.last_operation_succeeded = not prices.empty
         self.last_operation_status = "available" if self.last_operation_succeeded else "unavailable"
         self.last_operation_reason = str(prices.attrs.get("reason", "")) if prices.empty else ""
 
     def load_prices(self, etf_ids: list[str] | None = None, start: date | None = None, end: date | None = None) -> pd.DataFrame:
-        prices = load_prices(config=self.config)
-        if etf_ids:
-            prices = prices[prices["etf_id"].isin(etf_ids)]
-        prices["date"] = pd.to_datetime(prices["date"]).dt.date
-        if start:
-            prices = prices[prices["date"] >= start]
-        if end:
-            prices = prices[prices["date"] <= end]
-        return prices
+        return load_prices(config=self.config, etf_ids=etf_ids or None, start=start, end=end)
 
     def validate_prices(
         self,
@@ -783,12 +821,23 @@ class DataService:
         include_fundamentals: bool = True,
         include_fx: bool = False,
     ) -> str:
-        """``years=None`` fetches the maximum history, and every FX pair from the same start."""
+        """``years=None`` fetches the maximum history, and every FX pair from the same start.
+
+        No whole store is held: the stored rows are read as the store index (streamed) and as filtered reads of the
+        fetched window. The commit gets only the fetched rows (a delta): window rows upsert, a full refetch replaces
+        its instrument, every other stored row stays as it is."""
 
         self.last_operation_succeeded = False
         end_date = date.today()
-        start_date = _history_start(end_date, years)
+        store = PRICE_PARQUET
+        migrate_price_store(CLEAN_DIR / "prices.parquet", store)  # once: the refresh reads the month store only
+        digest = price_store_digest(store)
+        index = price_store_index(store, as_of=end_date)
+        start_date = _history_start(end_date, years, index)
         provider = YFinanceProvider.from_config(self.config)
+        if hasattr(provider, "always_fetch") and not index.empty:
+            # An instrument that traded in the last 10 days gets its history call even if Yahoo's quote does not know it.
+            provider.always_fetch = set(index.loc[index["last"] >= pd.Timestamp(end_date - timedelta(days=10)), "etf_id"])
         messages: list[str] = []
         incremental_window_start: date | None = None
         symbol_map = getattr(provider, "_symbol_map", None)
@@ -796,66 +845,71 @@ class DataService:
         staging_path = ROOT / "data" / "staging" / f"prices_{end_date.isoformat()}.parquet"
         staged = _read_staged_prices(staging_path, start_date=start_date, incremental=incremental)
         if staged is None:
-            if incremental:
-                stored_dates_only = _read_clean_price_columns(("date",))
-                if not stored_dates_only.empty and "date" in stored_dates_only.columns:
-                    valid_dates = _normalised_price_dates(stored_dates_only).dropna()
-                    if not valid_dates.empty:
-                        latest_stored_date = max(valid_dates)
-                        incremental_window_start = max(
-                            start_date,
-                            latest_stored_date - timedelta(days=INCREMENTAL_OVERLAP_DAYS),
-                        )
-                stored_dates_only = None
+            if incremental and not index.empty and not pd.isna(latest := index["last"].max()):
+                incremental_window_start = max(start_date, latest.date() - timedelta(days=INCREMENTAL_OVERLAP_DAYS))
+            settings = getattr(self.config, "data", None)
+            if incremental_window_start is not None and getattr(settings, "thin_tier_refresh", False) and hasattr(provider, "skip_history"):
+                try:
+                    thin, provider.skip_history = _thin_tier(store, index, self.config, end_date)
+                except Exception as exc:  # no tier this run: every instrument gets its history call
+                    messages.append(f"Thin tier skipped: {type(exc).__name__}.")
+                else:
+                    if expected_ids is not None:  # not due today is not "not returned"
+                        expected_ids = tuple(key for key in expected_ids if key not in provider.skip_history)
+                    messages.append(f"Thin tier: {len(thin)} thin instruments, {len(provider.skip_history)} not due today "
+                                    "(no history call, stored rows kept).")
             result = provider.fetch_prices([], incremental_window_start or start_date, end_date)
             fetched_at = datetime.now(timezone.utc).isoformat()
         # Merge-with-stored and commit are one critical section: two concurrent partial refreshes
         # must not both start from the same stored snapshot and overwrite each other's rows.
         with _PRICE_REFRESH_LOCK:
+            if (latest_digest := price_store_digest(store)) != digest:  # another commit since the index was read
+                digest = latest_digest  # read before the index: a later commit can only make the binding older
+                index = price_store_index(store, as_of=end_date)
+            stored_ids = set(index["etf_id"])
+            replace_ids: set[str] = set()
             if staged is not None:
                 # The batch extends only the store it was built on: check and merge it under the lock.
-                unchanged = staged.attrs["staging"]["store_sha256"] == _price_store_digest()
-                staged_result = _staged_price_result(staged, expected_ids) if unchanged else None
+                unchanged = staged.attrs["staging"]["store_sha256"] == (digest or "")
+                staged_result = _staged_price_result(staged, expected_ids, stored_ids) if unchanged else None
                 if staged_result is None:
                     staged = None
                     result = provider.fetch_prices([], start_date, end_date)
                     fetched_at = datetime.now(timezone.utc).isoformat()
                 else:
-                    result, fetched_at = staged_result
+                    result, fetched_at, replace_ids = staged_result
             from_staging = staged is not None
             staged = staged_result = None  # the batch now lives in `result`: hold no second copy of it
-            if incremental_window_start is not None:
-                stored = _read_clean_price_store()
-                if stored.empty:
-                    result = provider.fetch_prices([], start_date, end_date)
-                    incremental_window_start = None
+            if incremental_window_start is not None and index.empty:
+                result = provider.fetch_prices([], start_date, end_date)
+                incremental_window_start = None
             fresh_result = result
             result, adjusted_quarantined = _quarantine_invalid_adjusted_close(result)
             if adjusted_quarantined is None and incremental_window_start is None:
-                fresh_result = None  # read only to restore rejected ids (none here): hold no second copy of the batch
+                fresh_result = None  # read only to report rejected ids (none here): hold no second copy of the batch
             full_quarantined = None
-            # Set where the frame changes without a new checksum: then it is hashed once, just before the commit.
-            stale_checksum = incremental_window_start is not None  # the merge keeps the window checksum
             if incremental_window_start is not None:
-                result, partial_missing, full_quarantined = _merge_incremental_price_result(
+                result, partial_missing, full_quarantined, replace_ids = _merge_incremental_price_result(
                     provider,
                     result,
-                    stored=stored,
+                    store=store,
+                    index=index,
                     expected_ids=expected_ids,
-                    window_start=incremental_window_start,
                     start_date=start_date,
                     end_date=end_date,
                 )
-                stored = None
-                gc.collect()
-            if incremental_window_start is None:
-                result = _carry_forward_failed_instruments(result, expected_ids=expected_ids)
+            elif from_staging:
+                partial_missing = tuple(getattr(result, "missing_ids", ()))
+            else:
+                result = _carry_forward_failed_instruments(result, expected_ids=expected_ids, stored_ids=stored_ids)
                 partial_missing = tuple(getattr(result, "missing_ids", ()))
                 if partial_missing and result.data is not None:
                     result = dataclasses.replace(result, status="ok")  # fresh + stored rows are real data; success stays False
-                result, short_kept = _keep_stored_coverage(result)
+                result, short_kept = _keep_stored_coverage(result, _index_sessions(index, "first"))
                 if short_kept:
                     messages.append("Full refetch unavailable for: " + ", ".join(short_kept) + ".")
+                if result.data is not None and "etf_id" in result.data.columns:
+                    replace_ids = set(result.data["etf_id"].astype(str))  # a full fetch replaces each fetched series
             rejected_ids: set[str] = set()
             for rejected_frame in (adjusted_quarantined, full_quarantined):
                 if rejected_frame is not None:
@@ -867,20 +921,12 @@ class DataService:
                     result, data=result.data.loc[~result.data["etf_id"].astype(str).isin(rejected_ids)]
                 )
             result, quarantined = _quarantine_invalid_ohlc(result, rehash=False)
-            stale_checksum = stale_checksum or quarantined is not None
             if rejected_ids:
-                # Restore from the locked store, including history outside the incremental span.
-                stored = _read_clean_price_store()
-                stored_ids = set(stored["etf_id"].astype(str)) if "etf_id" in stored.columns else set()
-                data = result.data
-                restore_ids = rejected_ids if result.ok else stored_ids
-                kept = stored.loc[stored["etf_id"].astype(str).isin(restore_ids)] if stored_ids else stored
-                data = pd.concat([data, kept], ignore_index=True)
-                result = dataclasses.replace(result, status="ok", data=data)
-                stale_checksum = True
+                # Their stored rows stay, including history outside the incremental span: they are not in the delta.
+                result = dataclasses.replace(result, status="ok")
                 wanted = set(expected_ids) if expected_ids is not None else set(_FAILED_SYMBOL.findall(str(fresh_result.message)))
                 partial_missing = tuple(sorted(
-                    set(partial_missing) | ((wanted | rejected_ids) - stored_ids - set(data["etf_id"].astype(str)))
+                    set(partial_missing) | ((wanted | rejected_ids) - stored_ids - set(result.data["etf_id"].astype(str)))
                 ))
                 adjusted_quarantined = fresh_result.data.loc[
                     fresh_result.data["etf_id"].astype(str).isin(rejected_ids)
@@ -891,25 +937,32 @@ class DataService:
                 messages.append("Adjusted close invalid from Yahoo, stored history kept: " + ", ".join(sorted(rejected_ids)) + ".")
             if not result.ok or result.data is None:
                 return redact_text(str(result.message))
-            report = validate_prices(result.data, as_of_date=end_date, with_metadata=False)  # only its issues are read
+            # Owner decision: only the fetched instruments are validated (the delta and the stored rows it joins);
+            # every other stored row was validated when it was committed.
+            checked = _checked_rows(store, result.data, replace_ids, stored_ids)
+            report = (
+                validate_prices(checked, as_of_date=end_date, with_metadata=False)  # only its issues are read
+                if not checked.empty or index.empty else DataQualityReport(as_of_date=end_date, issues=[])
+            )
             # Vendor OHLC glitches are quarantined row by row above, and a short history is a per-instrument
             # signal gate the snapshot re-applies; neither should block committing every other instrument.
             # The same holds for an instrument that got no new bar this run: its stored history is kept
             # unchanged and the downstream staleness gates exclude it. Stale new bars still block.
             commit_tolerated = {"insufficient_history"}
-            stored_meta = _read_clean_price_columns(("etf_id", "date"))
-            no_new_bar_ids = _ids_without_new_bar(result.data, stored_meta, as_of=end_date)
-            stale_kept = sorted({
-                str(issue.etf_id) for issue in report.issues
-                if issue.severity == "block" and issue.code == "stale_data" and str(issue.etf_id) in no_new_bar_ids
-            })
+            stored_latest = _index_sessions(index, "last_as_of")
+            no_new_bar_ids = _ids_without_new_bar(result.data, stored_latest, replace_ids, as_of=end_date)
+            stale_ids = {
+                str(issue.etf_id) for issue in report.issues if issue.severity == "block" and issue.code == "stale_data"
+            }
+            # A stored instrument outside the validated rows keeps its rows: only its age is new (from the index).
+            checked_ids = set(checked["etf_id"].astype(str)) if "etf_id" in checked.columns else set()
+            stale_kept = sorted((stale_ids | {
+                instrument_id for instrument_id, latest in stored_latest.items() if instrument_id not in checked_ids
+                and _business_days_between(latest, end_date) > STALE_BLOCK_BUSINESS_DAYS
+            }) & no_new_bar_ids)
             # A new instrument (no stored rows) with only stale bars is left out: stale bars never enter the store.
-            stored_ids = set(stored_meta["etf_id"].astype(str)) if "etf_id" in stored_meta.columns else set()
-            stored_meta = None
-            new_stale = sorted({
-                str(issue.etf_id) for issue in report.issues
-                if issue.severity == "block" and issue.code == "stale_data" and str(issue.etf_id) not in stored_ids
-            })
+            new_stale = sorted(stale_ids - stored_ids)
+            checked = None
             block_issues = [
                 f"{issue.etf_id}: {issue.message}" for issue in report.issues
                 if issue.severity == "block" and issue.code not in commit_tolerated
@@ -919,29 +972,22 @@ class DataService:
             if new_stale:
                 data = result.data.take(np.flatnonzero(~result.data["etf_id"].astype(str).isin(new_stale).to_numpy()))
                 data.index = pd.RangeIndex(len(data))  # as reset_index(drop=True), without a second copy
-                result = dataclasses.replace(result, data=data)  # free the old frame
-                stale_checksum = True
+                result = dataclasses.replace(result, data=data)
                 partial_missing = tuple(sorted(set(partial_missing) | set(new_stale)))
                 messages.append("New instrument with only stale bars, not committed: " + ", ".join(new_stale) + ".")
-                if result.data.empty:
+                if result.data.empty and incremental_window_start is None:  # incremental: an empty delta changes nothing
                     block_issues.append("ALL: No price rows remain to commit.")
             if stale_kept:
-                # A tolerated instrument commits exactly its stored rows: read only those instruments, not all 21M rows.
-                tolerated = result.data["etf_id"].astype(str).isin(stale_kept)
-                kept = _read_clean_price_subset(stale_kept)
-                kept = kept.assign(date=_normalised_price_dates(kept))
-                data = result.data.loc[~tolerated]
-                result = dataclasses.replace(result, data=None)  # free the full frame before the concat copy
-                data = pd.concat([data, kept], ignore_index=True)
-                result = dataclasses.replace(result, data=data)
-                stale_checksum = True
-            gc.collect()
+                # A tolerated instrument commits exactly its stored rows: its fetched rows leave the delta.
+                result = dataclasses.replace(result, data=result.data.loc[~result.data["etf_id"].astype(str).isin(stale_kept)])
+                replace_ids -= set(stale_kept)
             if block_issues and not from_staging and not result.data.empty:
                 # A blocked batch is kept: the next refresh for the same end date validates it again without fetching.
                 try:
                     _stage_prices(
                         staging_path, result.data, fetched_at=fetched_at, missing_ids=partial_missing,
-                        start_date=start_date, incremental=incremental_window_start is not None,
+                        start_date=start_date, incremental=incremental_window_start is not None, replace_ids=replace_ids,
+                        store_digest=digest or "",
                     )
                 except (OSError, ValueError) as exc:
                     messages.append(f"staging failed: {type(exc).__name__}: {exc}")
@@ -957,12 +1003,8 @@ class DataService:
                     messages.insert(0, "PARTIAL refresh, not ok: no price data for " + ", ".join(sorted(partial_missing)) + ".")
                 messages.insert(0, "Yahoo Finance prices fetched but not committed because validation blocked them: " + "; ".join(block_issues))
                 return "\n".join(messages)
-            if stale_checksum and result.metadata:
-                result = dataclasses.replace(
-                    result, metadata=dataclasses.replace(result.metadata, checksum=sha256_dataframe(result.data))
-                )
             with publication_scope(publish_guard):
-                commit_result = commit_price_import(result)
+                commit_result = commit_price_import(result, replace_ids=sorted(replace_ids))
             try:
                 staging_path.unlink(missing_ok=True)
             except OSError as exc:  # the commit stands; a held batch no longer matches the new store
@@ -985,7 +1027,7 @@ class DataService:
                     self.config,
                     start_date=start_date,
                     full_history=years is None,
-                    prices=result.data,
+                    prices=_price_starts(index, result.data, replace_ids),
                     end_date=end_date,
                     publish_guard=publish_guard,
                 )
@@ -1016,14 +1058,22 @@ class DataService:
     ) -> list[str]:
         """Fetch and commit the ETF reference datasets; return the status messages."""
 
-        from etf_cockpit.data.etf_e1_fetch import fetch_etf_e1_reference_data
+        from etf_cockpit.core.paths import CONFIG_DIR
+        from etf_cockpit.data.etf_e1_fetch import curated_etf_ids, fetch_etf_e1_reference_data
+        from etf_cockpit.data.reference_data import load_reference_dataset
 
         if provider is None:
             provider = YFinanceProvider.from_config(self.config)
         messages: list[str] = []
         context = self._reference_context()
+        try:  # the stored rows decide which sources are due (lever W2); without them every source is fetched
+            stored = load_reference_dataset("etf_metadata")
+        except Exception as exc:
+            stored = None
+            messages.append(f"etf_metadata: stored rows not readable ({type(exc).__name__}); every source fetched.")
         reference_results, source_messages = fetch_etf_e1_reference_data(
-            self.config, provider, checkpoint=lambda: _cancellation_checkpoint(publish_guard)
+            self.config, provider, checkpoint=lambda: _cancellation_checkpoint(publish_guard),
+            stored=stored, curated=curated_etf_ids(CONFIG_DIR / "universe.yaml"),
         )
         messages.extend(redact_text(message) for message in source_messages)
         for dataset_type, reference_result in reference_results:
@@ -1100,10 +1150,8 @@ class DataService:
     ) -> str:
         self.last_operation_succeeded = False
         settings_revision = current_settings_revision()
-        prices = load_prices(config=self.config)
-        if not prices.empty:
-            # Bind to the enabled universe, exactly like the snapshot and score consumers do.
-            prices = prices[prices["etf_id"].astype(str).isin(set(self.config.universe.enabled_ids))]
+        # Bind to the enabled universe, exactly like the snapshot and score consumers do.
+        prices = load_prices(config=self.config, etf_ids=set(self.config.universe.enabled_ids))
         if prices.empty:
             return "No clean yfinance prices are available. Refresh yfinance data first."
         prices = prices.copy()
@@ -1506,7 +1554,7 @@ class DataService:
         except FileNotFoundError as exc:
             return str(exc)
 
-        restored = pd.read_parquet(rollback.compatibility_path)
+        restored = load_prices(rollback.compatibility_path, config=self.config)
         report = validate_prices(restored)
         if report.status == "Blocked":
             issues = "; ".join(issue.message for issue in report.issues if issue.severity == "block")
@@ -1544,25 +1592,22 @@ def _carry_forward_failed_instruments(
     *,
     clean_path: Path | None = None,
     expected_ids: tuple[str, ...] | None = None,
-    stored: pd.DataFrame | None = None,
+    stored_ids: set[str] | None = None,
 ) -> ProviderResult:
     """One instrument the provider could not return must not block every other refresh.
 
-    The price store is replaced on commit, so the instruments missing from a partial fetch keep
-    their stored history unchanged (they turn stale and the staleness gate reports them) instead
-    of being dropped. Nothing is filled or estimated. A configured instrument with neither fresh
-    nor stored prices makes the result a `PartialProviderResult` (status unavailable), never ok."""
+    The commit changes only the instruments in its rows, so the instruments missing from a partial fetch keep
+    their stored history unchanged (they turn stale and the staleness gate reports them). Nothing is filled or
+    estimated. ``stored_ids``: the stored instruments, else those of the store at ``clean_path`` (default the price
+    store). A configured instrument with neither fresh nor stored prices makes the result a
+    `PartialProviderResult` (status unavailable), never ok."""
 
     if result.ok or result.data is None or result.data.empty:
         return result
-    path = clean_path or CLEAN_DIR / "prices.parquet"
     fetched = set(result.data["etf_id"].astype(str))
-    if stored is None:
-        stored = pd.read_parquet(path) if path.is_file() else pd.DataFrame(columns=["etf_id"])
-    stored_ids = set(stored["etf_id"].astype(str))
-    kept = stored[~stored["etf_id"].astype(str).isin(fetched)]
-    data = pd.concat([result.data, kept], ignore_index=True) if not kept.empty else result.data
-    kept_ids = sorted(set(kept["etf_id"].astype(str)))
+    if stored_ids is None:
+        stored_ids = set(price_store_index(clean_path or PRICE_PARQUET)["etf_id"])
+    kept_ids = sorted(stored_ids - fetched)
     wanted = set(expected_ids) if expected_ids is not None else set(_FAILED_SYMBOL.findall(str(result.message)))
     missing = tuple(sorted(wanted - fetched - stored_ids))
     message = (
@@ -1571,18 +1616,17 @@ def _carry_forward_failed_instruments(
         + ". Provider detail: "
         + str(result.message).replace("Partial refresh rejected; no incomplete Yahoo Finance price set was committed. ", "")
     )
-    metadata = dataclasses.replace(result.metadata, checksum=sha256_dataframe(data)) if result.metadata else None
     if missing:
         return PartialProviderResult(
             result.provider_name,
             result.dataset_type,
             "unavailable",
             message + " No data at all for: " + ", ".join(missing) + ".",
-            data,
-            metadata,
+            result.data,
+            result.metadata,
             missing_ids=missing,
         )
-    return ProviderResult(result.provider_name, result.dataset_type, "ok", message, data, metadata)
+    return ProviderResult(result.provider_name, result.dataset_type, "ok", message, result.data, result.metadata)
 
 
 def _refresh_stock_fundamentals(config: AppConfig, publish_guard: PublicationScopeFactory | None) -> str:

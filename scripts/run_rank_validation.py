@@ -137,9 +137,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("--years values must be positive", file=sys.stderr)
         return 2
     if args.out is not None:
+        from etf_cockpit.data.duckdb_store import price_manifest_path
+
         stored_prices = args.prices if args.prices is not None else args.root.resolve() / _PRICE_RELATIVE
-        refusal = output_refusal(
-            args.out, [stored_prices, args.membership, args.costs, args.cash, args.fundamentals]
+        refusal = output_refusal(  # the store is its month directory: its manifest is an input table too
+            args.out, [stored_prices, price_manifest_path(stored_prices), args.membership, args.costs, args.cash, args.fundamentals]
         )
         if refusal is not None:
             print(refusal, file=sys.stderr)

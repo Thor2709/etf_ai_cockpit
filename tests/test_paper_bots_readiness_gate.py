@@ -94,7 +94,7 @@ def test_replay_cli_selects_exact_benchmark_dates_and_refuses_mismatch(monkeypat
     monkeypatch.setattr(score_history_backfill, "load_backfill_eligibility", lambda _root: pd.DataFrame())
     monkeypatch.setattr(score_backfill, "run_label", lambda _frame: "fixture")
     monkeypatch.setattr(replay_membership, "unverified_instruments", lambda _frame: [])
-    monkeypatch.setattr(execution.PriceBook, "from_root", classmethod(lambda cls, _root: book))
+    monkeypatch.setattr(execution.PriceBook, "from_root", classmethod(lambda cls, _root, **_: book))
 
     def stop_after_selection(*args, **kwargs):
         captured.append(kwargs["history"])

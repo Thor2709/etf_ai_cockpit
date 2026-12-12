@@ -497,7 +497,7 @@ def test_build_snapshot_wires_available_reference_evidence_through_restart_and_s
         def update_prices(self, **kwargs):
             return None
 
-        def load_prices(self):
+        def load_prices(self, etf_ids=None):
             return pd.DataFrame()
 
         def validate_prices(self, prices, *, holdings=None):
@@ -603,7 +603,7 @@ def test_build_snapshot_no_trade_rejects_excluded_holdings_in_source_frame(monke
         def update_prices(self, **kwargs):
             return None
 
-        def load_prices(self):
+        def load_prices(self, etf_ids=None):
             return pd.DataFrame()
 
         def validate_prices(self, prices, *, holdings=None):

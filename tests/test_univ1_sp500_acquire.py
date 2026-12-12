@@ -194,6 +194,53 @@ def test_resume_accepts_only_checksum_matching_files(tmp_path):
     assert acq.recorded(target, meta) is None
 
 
+def test_commit_prices_replaces_only_the_bound_members_in_the_month_store(monkeypatch, tmp_path):
+    import pandas as pd
+    import pyarrow.parquet as pq
+
+    from etf_cockpit.data import duckdb_store, import_pipeline
+    from etf_cockpit.data.providers import ProviderResult
+
+    def bars(etf_id, days):
+        return pd.DataFrame({"date": pd.to_datetime(days), "etf_id": etf_id, "open": 10.0, "high": 12.0, "low": 9.0,
+                             "close": 11.0, "adjusted_close": 10.5, "volume": 100, "currency": "USD", "source": "yfinance"})
+
+    layout = acq.Layout(tmp_path)
+    store = tmp_path / "data" / "validated" / "prices" / "prices_daily.parquet"
+    import_pipeline.commit_price_import(
+        ProviderResult("yfinance", "prices", "ok", "stored",
+                       pd.concat([bars("OTHER", ["2023-06-01", "2023-06-02"]), bars("SP-AAA", ["2024-03-01", "2024-03-04"])])),
+        clean_path=tmp_path / "data" / "clean" / "prices.parquet", compatibility_path=store,
+        raw_dir=tmp_path / "data" / "raw" / "prices", snapshots_dir=tmp_path / "data" / "snapshots" / "prices",
+    )
+    other = duckdb_store.load_prices(store, etf_ids=["OTHER"])
+    months = json.loads(duckdb_store.read_price_manifest(store))["months"]
+    untouched = (duckdb_store.price_manifest_path(store).parent / months["2023-06"]["file"]).resolve()
+    (layout.raw / "run_config.yaml").write_text(yaml.safe_dump({"instrument_bindings": [{"ticker": "AAA", "instrument_id": "SP-AAA"}]}))
+    (layout.raw / "prices_status.json").write_text(json.dumps({"results": [{"ticker": "AAA", "status": "attributed"}]}))
+    bars("AAA", ["2024-03-04", "2024-03-05"]).drop(columns="etf_id").to_parquet(layout.prices / f"{acq.sec_ticker('AAA')}.parquet")
+    reads = []
+    real_read_table = pq.read_table
+
+    def spy(source, *args, **kwargs):
+        if kwargs.get("columns") is None and kwargs.get("filters") is None:  # every row and column
+            reads.append(Path(str(getattr(source, "name", source))).resolve())  # pandas passes an open file
+        return real_read_table(source, *args, **kwargs)
+
+    monkeypatch.setattr(pq, "read_table", spy)
+
+    out = acq.step_commit_prices(layout)
+
+    monkeypatch.setattr(pq, "read_table", real_read_table)
+    assert out["committed"] == ["SP-AAA"] and out["replaced_existing_history"] == ["SP-AAA"] and out["rows_in_store"] == 4
+    after = duckdb_store.load_prices(store)
+    aaa = after.loc[after["etf_id"].eq("SP-AAA"), "date"].astype(str).tolist()
+    assert aaa == ["2024-03-04", "2024-03-05"]  # the bound member's stored history is replaced, not merged
+    pd.testing.assert_frame_equal(after.loc[after["etf_id"].eq("OTHER"), other.columns].reset_index(drop=True), other)
+    assert untouched not in reads  # no whole-store read: a month without a bound member is never read whole
+    assert (tmp_path / "data" / "clean" / "prices.parquet").resolve() not in reads
+
+
 def test_limiter_spaces_calls_across_threads():
     limiter = acq.Limiter(20.0)
     from concurrent.futures import ThreadPoolExecutor

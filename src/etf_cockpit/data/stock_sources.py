@@ -151,18 +151,29 @@ def _statement_rows(
     return rows
 
 
+_NO_FINANCIAL_CURRENCY = "financialCurrency is unavailable; statement values cannot be assigned a reporting currency"
+
+
 def fetch_yfinance(
     symbol: str,
     config: Mapping[str, Any],
     *,
     now: datetime,
     ticker_factory: Callable[[str], Any] | None = None,
+    quotes: Mapping[str, Mapping[str, Any] | None] | None = None,
+    with_statements: bool = True,
 ) -> FetchResult:
-    """Annual and quarterly statements plus profile and analyst snapshot for one Yahoo symbol."""
+    """Annual and quarterly statements plus profile and analyst snapshot for one Yahoo symbol.
+
+    ``quotes``: the run's batched v7 quote answer (``fetch_yahoo_quotes``); a symbol in it makes no quote request of its
+    own. ``with_statements=False``: no statement request; the result has no rows and the status of the profile part of
+    the full fetch (so ``unavailable`` without financialCurrency).
+    """
 
     labels = {**IDENTITY_YF_LABELS, **(config.get("yfinance_labels", {}) or {})}
     if ticker_factory is None:
-        ticker_factory = functools.partial(YahooTicker, labels={label for names in labels.values() for label in names})
+        quote = quotes[symbol] if quotes is not None and symbol in quotes else ...
+        ticker_factory = functools.partial(YahooTicker, labels={label for names in labels.values() for label in names}, quote=quote)
     known_at = now.astimezone(timezone.utc).isoformat()
     ref = f"yfinance:{symbol}"
     result = FetchResult("yfinance")
@@ -200,6 +211,15 @@ def fetch_yfinance(
         result.snapshot = snapshot
         return result
 
+    if not with_statements:  # no new period can exist yet (stock_fundamentals.statements_due): profile and analyst only
+        if financial_currency:
+            snapshot.update(_analyst_fields(ticker))
+        else:  # the stored statements would come again: as below, they cannot be assigned a currency
+            result.status, result.reason = "unavailable", _NO_FINANCIAL_CURRENCY
+            snapshot.update(status=result.status, reason=result.reason)
+        result.snapshot = snapshot
+        return result
+
     statement_errors: dict[str, str] = {}
 
     def frame(name: str) -> pd.DataFrame:
@@ -229,7 +249,7 @@ def fetch_yfinance(
     if result.rows and not financial_currency:
         result.rows = []
         result.status = "unavailable"
-        result.reason = "financialCurrency is unavailable; statement values cannot be assigned a reporting currency"
+        result.reason = _NO_FINANCIAL_CURRENCY
         snapshot.update(status=result.status, reason=result.reason)
         result.snapshot = snapshot
         return result
@@ -249,6 +269,21 @@ def fetch_yfinance(
         snapshot["reason"] = result.reason
     result.snapshot = snapshot
     return result
+
+
+def fetch_yahoo_quotes(symbols: Sequence[str]) -> dict[str, Mapping[str, Any] | None]:
+    """The v7 quote records of ``symbols`` in batches of 500 on the paced session (``yfinance_provider._quote_records``),
+    with the locale of the per-stock request. A symbol of a failed batch, and a symbol without a record under its own
+    symbol (Yahoo answers some under another symbol, which the per-stock request keeps), is left out: ``fetch_yfinance``
+    then sends its own quote request, so the batch never blanks its stocks."""
+
+    from yfinance.config import YfConfig
+
+    from etf_cockpit.data.yfinance_provider import _new_session, _quote_records
+
+    locale = {"lang": YfConfig.locale.lang, "region": YfConfig.locale.region}
+    records = _quote_records(_new_session(), list(dict.fromkeys(symbols)), locale)
+    return {symbol: record for symbol, record in records.items() if record is not None}
 
 
 def _yahoo_json(url: str, params: Mapping[str, Any]) -> Any:
@@ -281,9 +316,12 @@ class YahooTicker:
     yfinance's default ``hide_exceptions``.
     """
 
-    def __init__(self, symbol: str, *, labels: set[str]) -> None:
+    def __init__(self, symbol: str, *, labels: set[str], quote: Mapping[str, Any] | None | Any = ...) -> None:
+        """``quote``: this symbol's record of a batched v7 quote, or None when the batch answered without one (as a
+        quote request without a record or with an HTTP error); the default ``...`` sends the quote request here."""
         self.symbol = symbol
         self._labels = labels
+        self._quote = quote
         self._summary: Any = None
         self._series: Any = None
 
@@ -304,7 +342,10 @@ class YahooTicker:
         modules = "financialData,quoteType,defaultKeyStatistics,assetProfile,summaryDetail,earningsTrend"
         self._summary = self._get(f"{_BASE_URL_}/v10/finance/quoteSummary/{self.symbol}", {
             "modules": modules, "corsDomain": "finance.yahoo.com", "formatted": "false", "symbol": self.symbol, **locale})
-        quote = self._get(f"{_QUERY1_URL_}/v7/finance/quote?", {"symbols": self.symbol, "formatted": "false", **locale})
+        if self._quote is ...:
+            quote = self._get(f"{_QUERY1_URL_}/v7/finance/quote?", {"symbols": self.symbol, "formatted": "false", **locale})
+        else:  # the same answer shape as the request above, so the merge below is unchanged
+            quote = None if self._quote is None else {"quoteResponse": {"result": [dict(self._quote)], "error": None}}
         result = dict(self._summary or {})
         if quote is not None:
             result.update(quote)
@@ -346,9 +387,11 @@ class YahooTicker:
             raise AttributeError(name)
         from yfinance.exceptions import YFRateLimitError
 
+        from etf_cockpit.data.yfinance_provider import YahooRateLimited
+
         try:
             return self._statement(*_YAHOO_STATEMENTS[name])
-        except YFRateLimitError:  # a failed fetch, not an empty table: the refresh counts it and retries
+        except (YFRateLimitError, YahooRateLimited):  # a failed fetch, not an empty table: the refresh counts it and retries
             raise
         except Exception:  # yfinance: a failed statement table is an empty table
             return pd.DataFrame()
