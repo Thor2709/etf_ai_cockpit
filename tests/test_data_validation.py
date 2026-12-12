@@ -77,3 +77,29 @@ def test_validation_never_writes_into_the_callers_frame() -> None:
     report = validate_prices(prices, min_history_days=1)
     assert "invalid_price_values" in {issue.code for issue in report.issues}
     pd.testing.assert_frame_equal(prices, before)
+
+
+def test_unhashable_currency_cells_and_a_duplicated_currency_column_keep_the_old_outcome() -> None:
+    import pytest
+
+    prices = _one_instrument()
+    prices["currency"] = pd.Series([[1] if row % 5 == 0 else "USD" for row in range(len(prices))], dtype=object)
+    report = validate_prices(prices, min_history_days=1, with_metadata=False)
+    assert {issue.code: issue.message for issue in report.issues}["mixed_currency"].endswith(": USD, [1].")
+
+    doubled = pd.concat([_one_instrument(), _one_instrument()[["currency"]]], axis=1)
+    with pytest.raises(TypeError):  # the per-row units of two columns are arrays: no set of them
+        validate_prices(doubled, min_history_days=1, with_metadata=False)
+
+
+def test_a_duplicated_calendar_identity_column_keeps_the_old_outcome() -> None:
+    import numpy as np
+
+    days = pd.bdate_range("2024-01-02", "2024-12-31")
+    close = np.linspace(100, 110, len(days))
+    prices = pd.DataFrame({
+        "date": [day.date() for day in days], "etf_id": "AAA", "open": close, "high": close * 1.01, "low": close * 0.99,
+        "close": close, "adjusted_close": close, "volume": 100.0, "currency": "USD", "calendar_identity": "x",
+    })
+    doubled = pd.concat([prices, prices[["calendar_identity"]]], axis=1)
+    assert validate_prices(doubled, min_history_days=1, with_metadata=False).issues == []

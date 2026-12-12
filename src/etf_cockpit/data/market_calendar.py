@@ -39,8 +39,16 @@ def _exchange_calendar(name: str, start_year: int, end_year: int) -> Any:
     """
     outcome = _exchange_calendar_or_error(name, start_year, end_year)
     if isinstance(outcome, (KeyError, ValueError, TypeError)):
-        raise copy(outcome)  # a raised error keeps its traceback, and through it every caller's locals: never the kept one
+        raise _detached(outcome)  # a raised error keeps its traceback, and through it every caller's locals: never the kept one
     return outcome
+
+
+def _detached(exc: Exception) -> Exception:
+    """A copy without traceback and context; the error itself, without its traceback, if its class cannot be rebuilt."""
+    try:
+        return copy(exc)
+    except Exception:  # e.g. exchange_calendars errors with their own constructor
+        return exc.with_traceback(None)
 
 
 @lru_cache(maxsize=4096)
@@ -48,7 +56,7 @@ def _exchange_calendar_or_error(name: str, start_year: int, end_year: int) -> An
     try:
         return xcals.get_calendar(name, start=f"{start_year}-01-01", end=f"{end_year}-12-31")
     except (KeyError, ValueError, TypeError) as exc:  # the errors _raw_calendar falls back on
-        return copy(exc)  # without its traceback and context
+        return _detached(exc)
 
 
 UTC = timezone.utc

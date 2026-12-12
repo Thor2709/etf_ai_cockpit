@@ -278,17 +278,23 @@ def validate_prices(
     # Row-wise checks run once on all rows; each instrument reads its own positions.
     bad_ohlc_rows = invalid_ohlc_mask(known).to_numpy(dtype=bool, na_value=False)
     adjusted_missing_rows = (known["adjusted_close"].isna() | (known["adjusted_close"] <= 0)).to_numpy(dtype=bool, na_value=False)
-    currency_codes, currency_values = pd.factorize(known["currency"])
-    if all(isinstance(value, str) for value in currency_values):  # one normalised str per distinct unit; NA (-1) is ""
+    currency_cells = known["currency"]
+    try:  # one normalised str per distinct unit; NA (-1) is ""
+        currency_codes, currency_values = pd.factorize(currency_cells) if isinstance(currency_cells, pd.Series) else (None, [None])
+    except Exception:  # an unhashable cell: the per-row expression below gives the old result or the old error
+        currency_codes, currency_values = None, [None]
+    if all(isinstance(value, str) for value in currency_values):
         currency_unit_rows = np.array([*map(_normalise_currency_unit, currency_values), ""], dtype=object)[currency_codes]
-    else:  # factorize merges equal non-str values (1, 1.0, True) whose texts differ
+    else:  # also: factorize merges equal non-str values (1, 1.0, True) whose texts differ
         currency_unit_rows = known["currency"].map(_normalise_currency_unit).to_numpy(object)
-    del currency_codes
+    del currency_cells, currency_codes
     negative_volume_rows = (known["volume"] < 0).to_numpy(dtype=bool, na_value=False)
     zero_volume_rows = (known["volume"].fillna(0) == 0).to_numpy(dtype=bool, na_value=False)
-    group_columns = pd.DataFrame(  # views of the columns: known[[...]] would copy them
-        {column: known[column] for column in ("date", "etf_id", "adjusted_close", "calendar_identity") if column in known},
-        copy=False,
+    selected = [column for column in ("date", "etf_id", "adjusted_close", "calendar_identity") if column in known]
+    group_columns = (
+        pd.DataFrame({column: known[column] for column in selected}, copy=False)  # views: known[[...]] would copy them
+        if known.columns.is_unique
+        else known[selected]
     )
     for etf_id in known_ids:
         rows = positions.get(etf_id)

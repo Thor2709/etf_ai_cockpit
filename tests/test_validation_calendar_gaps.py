@@ -270,3 +270,27 @@ def test_kept_calendar_failure_does_not_keep_the_validation_alive(monkeypatch) -
     finally:
         market_calendar._exchange_calendar_or_error.cache_clear()
     assert alive == []  # a kept frame holds the whole price frame and every row mask
+
+
+def test_kept_calendar_failure_that_cannot_be_copied_keeps_its_type_and_is_built_once(monkeypatch) -> None:
+    import pytest
+    from exchange_calendars.errors import RequestedSessionOutOfBounds
+
+    from etf_cockpit.data import market_calendar
+
+    library = xcals.get_calendar("XNYS")
+    built = []
+
+    def failing(name, **kwargs):  # this error's constructor takes (calendar, too_early): copy() cannot rebuild it
+        built.append(name)
+        raise RequestedSessionOutOfBounds(library, too_early=True)
+
+    market_calendar._exchange_calendar_or_error.cache_clear()
+    monkeypatch.setattr(market_calendar.xcals, "get_calendar", failing)
+    try:
+        for _ in range(2):
+            with pytest.raises(RequestedSessionOutOfBounds):
+                market_calendar._exchange_calendar("XNYS", 2020, 2021)
+    finally:
+        market_calendar._exchange_calendar_or_error.cache_clear()
+    assert built == ["XNYS"]
