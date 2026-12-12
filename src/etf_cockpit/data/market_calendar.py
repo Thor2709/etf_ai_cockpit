@@ -8,6 +8,7 @@ manual corrections, and always remains advisory (``execution_allowed=False``).
 
 from __future__ import annotations
 
+from copy import copy
 from dataclasses import asdict, dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from enum import StrEnum
@@ -38,7 +39,7 @@ def _exchange_calendar(name: str, start_year: int, end_year: int) -> Any:
     """
     outcome = _exchange_calendar_or_error(name, start_year, end_year)
     if isinstance(outcome, (KeyError, ValueError, TypeError)):
-        raise outcome.with_traceback(None)
+        raise copy(outcome)  # a raised error keeps its traceback, and through it every caller's locals: never the kept one
     return outcome
 
 
@@ -47,7 +48,7 @@ def _exchange_calendar_or_error(name: str, start_year: int, end_year: int) -> An
     try:
         return xcals.get_calendar(name, start=f"{start_year}-01-01", end=f"{end_year}-12-31")
     except (KeyError, ValueError, TypeError) as exc:  # the errors _raw_calendar falls back on
-        return exc
+        return copy(exc)  # without its traceback and context
 
 
 UTC = timezone.utc

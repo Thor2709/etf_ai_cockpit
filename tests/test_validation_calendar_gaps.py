@@ -248,3 +248,25 @@ def test_one_calendar_per_exchange_for_instruments_with_different_spans(monkeypa
 
     assert [issue for issue in report.issues if issue.code == "missing_trading_days"] == []
     assert sorted(built) == ["XLON", "XNYS"]
+
+
+def test_kept_calendar_failure_does_not_keep_the_validation_alive(monkeypatch) -> None:
+    import gc
+    import types
+
+    from etf_cockpit.data import market_calendar
+
+    def failing(name, **kwargs):
+        raise ValueError(f"no holidays for {name}")
+
+    prices = _prices().drop(columns="calendar_identity")
+    market_calendar._exchange_calendar_or_error.cache_clear()
+    monkeypatch.setattr(market_calendar.xcals, "get_calendar", failing)
+    try:
+        for _ in range(2):  # the first call builds and keeps the failure, the second raises it again
+            validate_prices(prices, min_history_days=1, calendar_resolver=lambda _: "XNYS")
+        gc.collect()
+        alive = [item for item in gc.get_objects() if isinstance(item, types.FrameType) and item.f_code is validate_prices.__code__]
+    finally:
+        market_calendar._exchange_calendar_or_error.cache_clear()
+    assert alive == []  # a kept frame holds the whole price frame and every row mask

@@ -44,3 +44,36 @@ def test_missing_dates_block_explicitly_and_never_raise_nat_comparison_errors() 
     all_missing["date"] = pd.NaT
     only = validate_prices(all_missing, as_of_date=as_of)
     assert [issue.code for issue in only.issues] == ["invalid_dates"]
+
+
+def _one_instrument(rows: int = 60) -> pd.DataFrame:
+    prices = generate_sample_prices(load_config(), periods=rows, end_date=pd.Timestamp("2026-06-26").date())
+    return prices.loc[prices["etf_id"] == prices["etf_id"].iloc[0]].reset_index(drop=True)
+
+
+def test_currency_units_are_normalised_per_cell_type_and_case() -> None:
+    import numpy as np
+
+    prices = _one_instrument()
+    prices["currency"] = prices["currency"].astype(object)
+    prices.loc[0:9, "currency"] = np.str_(" gbp ")
+    prices.loc[10:19, "currency"] = "GBp"
+    prices.loc[20:24, "currency"] = pd.NA
+    report = validate_prices(prices, min_history_days=1)
+    messages = {issue.code: issue.message for issue in report.issues}
+    assert "missing_currency" in messages
+    assert messages["mixed_currency"].endswith(f": {', '.join(sorted({'GBP', 'GBp', prices.loc[30, 'currency'].upper()}))}.")
+
+    prices["currency"] = pd.Series([1, 1.0] * (len(prices) // 2), dtype=object)  # equal values whose texts differ stay two units
+    report = validate_prices(prices, min_history_days=1)
+    assert {issue.code: issue.message for issue in report.issues}["mixed_currency"].endswith(": 1, 1.0.")
+
+
+def test_validation_never_writes_into_the_callers_frame() -> None:
+    prices = _one_instrument()
+    prices["close"] = prices["close"].astype(object)
+    prices.loc[3, "close"] = "not a price"
+    before = prices.copy()
+    report = validate_prices(prices, min_history_days=1)
+    assert "invalid_price_values" in {issue.code for issue in report.issues}
+    pd.testing.assert_frame_equal(prices, before)
