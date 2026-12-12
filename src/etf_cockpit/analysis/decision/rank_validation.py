@@ -1279,24 +1279,33 @@ def value_challengers(frame: pd.DataFrame) -> pd.DataFrame:
 
 
 def _turnover_net_mean(
-    names: pd.DataFrame, full_cost_mean: float | None, previous: dict[str, float] | None,
+    names: pd.DataFrame, full_cost_mean: float | None, previous: dict[str, float] | None, panel: pd.DataFrame,
 ) -> tuple[float | None, dict[str, float] | None]:
     """Equal-weight net return that pays half the round trip per side on each weight change against the previous
     decision's names (drift between decisions is not traded). Without a previous decision (the first one, or after
     a decision without a complete mean) the full round trip of every name is paid, as under ``per_decision``; so are
-    rows without gross return and cost columns (made outside the replay). Like a row, the mean never passes -100 %."""
+    rows without gross return and cost columns (made outside the replay). A sold name pays its round trip of this
+    decision (``panel``: all scored rows), else of the previous one. Like a row, the mean never passes -100 %."""
 
     if not {"gross_return", "round_trip_cost_bps"}.issubset(names.columns):
         return full_cost_mean, None
-    costs = dict(zip(names["instrument_id"].astype(str), pd.to_numeric(names["round_trip_cost_bps"]) / 10_000.0))
+    costs = _round_trips(names)
     if full_cost_mean is None or not (names["gross_return"].map(_finite).all() and all(map(_finite, costs.values()))):
         return None, None
     if previous is None:
         return full_cost_mean, costs
+    now = {name: cost for name, cost in _round_trips(panel).items() if _finite(cost)}
     weight, prior = 1.0 / len(costs), 1.0 / len(previous)
-    traded = sum(abs(weight * (name in costs) - prior * (name in previous)) * {**previous, **costs}[name] / 2
+    traded = sum(abs(weight * (name in costs) - prior * (name in previous)) * {**previous, **now, **costs}[name] / 2
                  for name in {*costs, *previous})
     return max(-1.0, float(pd.to_numeric(names["gross_return"]).mean()) - traded), costs
+
+
+def _round_trips(names: pd.DataFrame) -> dict[str, float]:
+    """Round trip per name as a fraction; a value that is not a number is missing (NaN)."""
+
+    return dict(zip(names["instrument_id"].astype(str),
+                    pd.to_numeric(names["round_trip_cost_bps"], errors="coerce") / 10_000.0))
 
 
 def _rank_metrics(rows: pd.DataFrame, ranker: str, policy: RankValidationPolicy) -> dict[str, object]:
@@ -1335,8 +1344,8 @@ def _rank_metrics(rows: pd.DataFrame, ranker: str, policy: RankValidationPolicy)
             position = decisions.index(decision_time)
             if held_at != position - 1:
                 held = {"top": None, "bottom": None}
-            top_mean, held["top"] = _turnover_net_mean(top, top_mean, held["top"])
-            bottom_mean, held["bottom"] = _turnover_net_mean(bottom, bottom_mean, held["bottom"])
+            top_mean, held["top"] = _turnover_net_mean(top, top_mean, held["top"], scored)
+            bottom_mean, held["bottom"] = _turnover_net_mean(bottom, bottom_mean, held["bottom"], scored)
             held_at = position
         valid = scored.loc[scored["net_return"].map(_finite)]  # complete cases: rank IC and buckets only
         ic = _spearman(valid["score"], valid["net_return"]) if len(valid) >= policy.minimum_universe_support else math.nan

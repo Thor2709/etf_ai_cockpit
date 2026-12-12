@@ -101,3 +101,17 @@ def test_a_policy_without_cost_basis_uses_turnover(tmp_path) -> None:
     path.write_text(text.replace("  cost_basis: turnover\n", ""), encoding="utf-8")
     assert path.read_text(encoding="utf-8") != text
     assert load_rank_validation_policy(path).cost_basis == "turnover"
+
+
+def test_a_sold_name_pays_its_cost_of_the_current_decision() -> None:
+    rows = _rows({"2024-01-31": ["A", "B"], "2024-02-29": ["A", "C"]})
+    rows.loc[rows["decision_date"].eq("2024-02-29") & rows["instrument_id"].eq("B"), "round_trip_cost_bps"] = 80.0
+    # buy half of C at half of 40 bps, sell half of B at half of its current 80 bps
+    assert _tops(rows) == pytest.approx([0.006, 0.01 - 0.5 * 0.002 - 0.5 * 0.004], abs=1e-15)
+
+
+def test_a_cost_that_is_not_a_number_leaves_the_mean_unavailable() -> None:
+    rows = _rows({"2024-01-31": ["A", "B"], "2024-02-29": ["A", "C"]})
+    rows["round_trip_cost_bps"] = rows["round_trip_cost_bps"].astype(object)
+    rows.loc[rows["decision_date"].eq("2024-02-29") & rows["instrument_id"].eq("C"), "round_trip_cost_bps"] = "unavailable"
+    assert _tops(rows) == [pytest.approx(0.006, abs=1e-15), None]
