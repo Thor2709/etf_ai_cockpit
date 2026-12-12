@@ -246,7 +246,7 @@ def _rank_validation_policy_for_content(content: bytes) -> RankValidationPolicy:
         drift_minimum_observations=_positive_int(monitoring.get("minimum_observations")),
         drift_alert_threshold=_positive_number(monitoring.get("alert_threshold")),
         rankers=rankers,
-        cost_basis=_cost_basis(validation.get("cost_basis", "per_decision")),
+        cost_basis=_cost_basis(validation.get("cost_basis", "turnover")),
     )
 
 
@@ -1281,21 +1281,21 @@ def value_challengers(frame: pd.DataFrame) -> pd.DataFrame:
 def _turnover_net_mean(
     names: pd.DataFrame, full_cost_mean: float | None, previous: dict[str, float] | None,
 ) -> tuple[float | None, dict[str, float] | None]:
-    """Equal-weight net return that pays half the round trip per side on the weight traded against the previous
+    """Equal-weight net return that pays half the round trip per side on each weight change against the previous
     decision's names (drift between decisions is not traded). Without a previous decision (the first one, or after
-    a date without a complete mean) the full round trip of every name is paid, as under ``per_decision``; so are
-    rows without a gross return column (made outside the replay)."""
+    a decision without a complete mean) the full round trip of every name is paid, as under ``per_decision``; so are
+    rows without gross return and cost columns (made outside the replay). Like a row, the mean never passes -100 %."""
 
-    if "gross_return" not in names:
+    if not {"gross_return", "round_trip_cost_bps"}.issubset(names.columns):
         return full_cost_mean, None
-    if full_cost_mean is None or not names["gross_return"].map(_finite).all():
-        return None, None
     costs = dict(zip(names["instrument_id"].astype(str), pd.to_numeric(names["round_trip_cost_bps"]) / 10_000.0))
+    if full_cost_mean is None or not (names["gross_return"].map(_finite).all() and all(map(_finite, costs.values()))):
+        return None, None
     if previous is None:
         return full_cost_mean, costs
     weight, prior = 1.0 / len(costs), 1.0 / len(previous)
-    traded = sum(weight * cost / 2 for name, cost in costs.items() if name not in previous)
-    traded += sum(prior * cost / 2 for name, cost in previous.items() if name not in costs)
+    traded = sum(abs(weight * (name in costs) - prior * (name in previous)) * {**previous, **costs}[name] / 2
+                 for name in {*costs, *previous})
     return max(-1.0, float(pd.to_numeric(names["gross_return"]).mean()) - traded), costs
 
 
@@ -1313,15 +1313,15 @@ def _rank_metrics(rows: pd.DataFrame, ranker: str, policy: RankValidationPolicy)
     comparators_verified: list[bool] = []
     duplicate_dates = 0
     held: dict[str, dict[str, float] | None] = {"top": None, "bottom": None}  # names -> round trip of the last decision
+    decisions = sorted(rows["decision_time"].unique())  # every decision of the panel: a gap of this ranker resets ``held``
+    held_at = -2
     for decision_time, group in sample.groupby("decision_time", sort=True):
         # membership is frozen on the score, which is known at the decision time; the outcome is joined after that
         scored = group.loc[group["score"].map(_finite)].copy()
         if scored["instrument_id"].duplicated().any():  # one row per instrument and date: a repeat makes the date unavailable
             duplicate_dates += 1
-            held = {"top": None, "bottom": None}
             continue
         if len(scored) < policy.minimum_universe_support:
-            held = {"top": None, "bottom": None}
             continue
         scored["score"] = pd.to_numeric(scored["score"], errors="coerce")
         scored["net_return"] = pd.to_numeric(scored["net_return"], errors="coerce")
@@ -1332,8 +1332,12 @@ def _rank_metrics(rows: pd.DataFrame, ranker: str, policy: RankValidationPolicy)
         top_mean = float(top["net_return"].mean()) if top["net_return"].map(_finite).all() else None
         bottom_mean = float(bottom["net_return"].mean()) if bottom["net_return"].map(_finite).all() else None
         if policy.cost_basis == "turnover":
+            position = decisions.index(decision_time)
+            if held_at != position - 1:
+                held = {"top": None, "bottom": None}
             top_mean, held["top"] = _turnover_net_mean(top, top_mean, held["top"])
             bottom_mean, held["bottom"] = _turnover_net_mean(bottom, bottom_mean, held["bottom"])
+            held_at = position
         valid = scored.loc[scored["net_return"].map(_finite)]  # complete cases: rank IC and buckets only
         ic = _spearman(valid["score"], valid["net_return"]) if len(valid) >= policy.minimum_universe_support else math.nan
         entry: dict[str, object] = {

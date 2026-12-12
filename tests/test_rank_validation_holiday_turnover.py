@@ -69,3 +69,35 @@ def test_top_n_net_return_charges_costs_on_traded_weight_only() -> None:
     per_decision = replace(policy, cost_basis="per_decision")
     tops = [item["top_net_return"] for item in rank_validation_metrics(rows, "QV", policy=per_decision)["per_decision"]]
     assert tops == [0.01 - 0.004] * 3
+
+
+def _tops(rows: pd.DataFrame, **changes) -> list[float | None]:
+    policy = replace(load_rank_validation_policy(), **{"minimum_universe_support": 2, "top_n": 2, "bottom_n": 2, **changes})
+    return [item["top_net_return"] for item in rank_validation_metrics(rows, "QV", policy=policy)["per_decision"]]
+
+
+def test_a_decision_missing_for_the_ranker_resets_the_holdings() -> None:
+    rows = _rows({"2024-01-31": ["A", "B"], "2024-02-29": ["A", "B"], "2024-03-28": ["A", "B"]})
+    rows.loc[rows["decision_date"].eq("2024-02-29"), "ranker"] = "QVM"  # QV has no rows on the middle decision
+    assert _tops(rows) == pytest.approx([0.006, 0.006], abs=1e-15)
+
+
+def test_a_retained_name_pays_for_its_weight_change() -> None:
+    rows = _rows({"2024-01-31": ["A", "B"], "2024-02-29": ["A", "B", "C"]})
+    rows.loc[rows["decision_date"].eq("2024-01-31") & rows["instrument_id"].isin(["C", "D"]), "score"] = float("nan")
+    # 1/2 -> 1/3 on A and B, 0 -> 1/3 on C: 2/3 of the book traded at half the 40 bps round trip
+    assert _tops(rows, top_n=3) == pytest.approx([0.006, 0.01 - 2 / 3 * 0.002], abs=1e-15)
+
+
+def test_a_traded_name_without_a_cost_leaves_the_mean_unavailable() -> None:
+    rows = _rows({"2024-01-31": ["A", "B"], "2024-02-29": ["A", "C"]})
+    rows.loc[rows["decision_date"].eq("2024-02-29") & rows["instrument_id"].eq("C"), "round_trip_cost_bps"] = float("nan")
+    assert _tops(rows) == [pytest.approx(0.006, abs=1e-15), None]
+
+
+def test_a_policy_without_cost_basis_uses_turnover(tmp_path) -> None:
+    text = rv._DEFAULT_POLICY_PATH.read_text(encoding="utf-8")
+    path = tmp_path / "policy.yaml"
+    path.write_text(text.replace("  cost_basis: turnover\n", ""), encoding="utf-8")
+    assert path.read_text(encoding="utf-8") != text
+    assert load_rank_validation_policy(path).cost_basis == "turnover"
