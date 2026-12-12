@@ -1,5 +1,5 @@
 schema_version: 1
-version: decision-cutover-v1.0.0
+version: decision-cutover-v1.1.0
 
 # Conservative typed defaults; see rank_validation.py for the cited rule.
 replay:
@@ -16,6 +16,9 @@ validation:
   minimum_stable_subperiods: 3
   minimum_group_support: 3
   significance_t: 3.0
+  # top/bottom-N costs: half the round trip per side on traded weight (turnover) or the full round trip every
+  # decision (per_decision, the v1.0 rule)
+  cost_basis: turnover
 
 monitoring:
   minimum_observations: 4
