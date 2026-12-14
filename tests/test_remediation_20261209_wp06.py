@@ -482,10 +482,12 @@ def test_d02_2_a_reconstructed_stamp_does_not_move_the_entry_to_the_decision_day
         assert rv._forward_returns(variant, [_CUT], [target], entries=[entry])[0] == (pytest.approx(121.0 / 110.0 - 1.0, abs=1e-12), "available")
 
 
-def test_d02_3_no_row_on_the_entry_session_has_no_outcome_and_no_older_close_stands_in() -> None:
+def test_d02_3_no_row_on_the_entry_session_uses_the_next_own_close_and_no_older_close_stands_in() -> None:
+    # policy v1.1 (holiday windows): the next own close inside the window, never the older close of D (100.0)
     frame = _closes([100.0, 100.0, 110.0, 115.0, 121.0]).drop(index=2)
     for variant in _both_paths(frame.reset_index(drop=True)):
-        assert rv._forward_returns(variant, [_CUT], [_DAYS[4]], entries=[_DAYS[2]]) == [(None, "entry_session_price_unavailable")]
+        assert rv._forward_returns(variant, [_CUT], [_DAYS[4]], entries=[_DAYS[2]]) == [
+            (pytest.approx(121.0 / 115.0 - 1.0, abs=1e-12), "available_session_shifted")]
 
 
 def test_d02_4_the_later_known_revision_of_the_entry_close_is_used() -> None:
