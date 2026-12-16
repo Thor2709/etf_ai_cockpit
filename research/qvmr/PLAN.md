@@ -16,7 +16,7 @@ This file is the working plan. Each step updates the status table and the log at
 | S5 | S&P 500 membership coverage | pending | `membership_coverage_by_year.csv` |
 | S6 | Price quality and corporate actions | pending | `price_quality_by_year.csv` |
 | S7 | Point-in-time fundamentals | pending | `fundamentals_pit_by_year.csv` |
-| S8 | FX and benchmark inventory | pending | `benchmarks_fx_inventory.csv` |
+| S8 | FX and benchmark inventory | done | `benchmarks_fx_inventory.csv` |
 | S9 | yfinance and EODHD splice check | pending | `yf_eodhd_overlap.csv` |
 | S10 | App code audit (PRT-64, DEC-16, BKT-01, DAT-39 to 42) | done | `app_audit.md` (4 pass, gaps F-1 to F-3) |
 | S11 | Grades, go/no-go, report | pending | `DATA_INTEGRITY_REPORT.md` |
@@ -219,3 +219,6 @@ S8 0.25, S9 0.4, S10 1.0, S11 0.6.
   into two series: 138.
 - Paused 2026-12-16 on the owner's request (usage limit). Running in background: members, bench, splice, grade and
   all tests, log `out/cache/run_s5_s11.log`. Next: read that log, then write `DATA_INTEGRITY_REPORT.md` (S11).
+- S8: SPY, VTI and VEA are the only ETF proxies with prices; FX from 1971/1975, EURIBOR from 2000, no €STR.
+- Run of 2026-12-16: members and splice stopped by the disk guard (C: < 6 GB for 1 h). Handoff:
+  `.git/etf-control/HANDOFF-QVMR-20261216.md` in the main checkout.
