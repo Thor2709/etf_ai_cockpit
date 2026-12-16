@@ -46,6 +46,8 @@ from etf_cockpit.validation.inference import mean_inference
 
 
 _DEFAULT_POLICY_PATH = CONFIG_DIR / "decision_cutover_v1.yaml"
+_COST_BASES = ("turnover", "per_decision")
+_MAX_SESSION_SHIFT_DAYS = 4  # a holiday (with its weekend) without an own close: the nearest own close inside the window
 _DEFAULT_DOMAIN_PATH = CONFIG_DIR / "decision_domains_v1.yaml"
 _DEFAULT_OPPORTUNITY_PATH = CONFIG_DIR / "decision_opportunity_v1.yaml"
 _FEATURE_COLUMNS = {
@@ -107,6 +109,9 @@ class RankValidationPolicy:
     drift_minimum_observations: int
     drift_alert_threshold: float
     rankers: Mapping[str, RankerSpec]
+    # "turnover": the top/bottom-N net return pays half the round trip per side on the weight traded against the
+    # previous decision's names; "per_decision": every decision pays the full round trip on every name
+    cost_basis: str
 
 
 @dataclass(frozen=True)
@@ -241,7 +246,14 @@ def _rank_validation_policy_for_content(content: bytes) -> RankValidationPolicy:
         drift_minimum_observations=_positive_int(monitoring.get("minimum_observations")),
         drift_alert_threshold=_positive_number(monitoring.get("alert_threshold")),
         rankers=rankers,
+        cost_basis=_cost_basis(validation.get("cost_basis", "turnover")),
     )
+
+
+def _cost_basis(value: object) -> str:
+    if value not in _COST_BASES:
+        raise ValueError(f"validation.cost_basis must be one of {_COST_BASES}")
+    return str(value)
 
 
 @dataclass(frozen=True)
@@ -595,7 +607,7 @@ def replay_rank_panel(
         instrument = str(item["instrument_id"])
         entry, target = windows[str(item["decision_time"])]
         gross, outcome_status = forward[(instrument, str(item["decision_time"]), entry, target)]
-        if outcome_status == "available" and cost is None:
+        if outcome_status in ("available", "available_session_shifted") and cost is None:
             outcome_status = "round_trip_cost_unavailable"
         net = max(-1.0, gross - float(cost) / 10_000.0) if gross is not None and cost is not None else None
         benchmark, cash = comparators[item["decision_date"]]
@@ -1266,6 +1278,36 @@ def value_challengers(frame: pd.DataFrame) -> pd.DataFrame:
     }, index=frame.index)
 
 
+def _turnover_net_mean(
+    names: pd.DataFrame, full_cost_mean: float | None, previous: dict[str, float] | None, panel: pd.DataFrame,
+) -> tuple[float | None, dict[str, float] | None]:
+    """Equal-weight net return that pays half the round trip per side on each weight change against the previous
+    decision's names (drift between decisions is not traded). Without a previous decision (the first one, or after
+    a decision without a complete mean) the full round trip of every name is paid, as under ``per_decision``; so are
+    rows without gross return and cost columns (made outside the replay). A sold name pays its round trip of this
+    decision (``panel``: all scored rows), else of the previous one. Like a row, the mean never passes -100 %."""
+
+    if not {"gross_return", "round_trip_cost_bps"}.issubset(names.columns):
+        return full_cost_mean, None
+    costs = _round_trips(names)
+    if full_cost_mean is None or not (names["gross_return"].map(_finite).all() and all(map(_finite, costs.values()))):
+        return None, None
+    if previous is None:
+        return full_cost_mean, costs
+    now = {name: cost for name, cost in _round_trips(panel).items() if _finite(cost)}
+    weight, prior = 1.0 / len(costs), 1.0 / len(previous)
+    traded = sum(abs(weight * (name in costs) - prior * (name in previous)) * {**previous, **now, **costs}[name] / 2
+                 for name in {*costs, *previous})
+    return max(-1.0, float(pd.to_numeric(names["gross_return"]).mean()) - traded), costs
+
+
+def _round_trips(names: pd.DataFrame) -> dict[str, float]:
+    """Round trip per name as a fraction; a value that is not a number is missing (NaN)."""
+
+    return dict(zip(names["instrument_id"].astype(str),
+                    pd.to_numeric(names["round_trip_cost_bps"], errors="coerce") / 10_000.0))
+
+
 def _rank_metrics(rows: pd.DataFrame, ranker: str, policy: RankValidationPolicy) -> dict[str, object]:
     if rows.empty or not {"decision_time", "ranker", "score", "net_return"}.issubset(rows.columns):
         return {"status": "unavailable", "reason": "rank/return panel is incomplete"}
@@ -1279,6 +1321,9 @@ def _rank_metrics(rows: pd.DataFrame, ranker: str, policy: RankValidationPolicy)
     quintile_paths: list[list[float]] = []
     comparators_verified: list[bool] = []
     duplicate_dates = 0
+    held: dict[str, dict[str, float] | None] = {"top": None, "bottom": None}  # names -> round trip of the last decision
+    decisions = sorted(rows["decision_time"].unique())  # every decision of the panel: a gap of this ranker resets ``held``
+    held_at = -2
     for decision_time, group in sample.groupby("decision_time", sort=True):
         # membership is frozen on the score, which is known at the decision time; the outcome is joined after that
         scored = group.loc[group["score"].map(_finite)].copy()
@@ -1295,6 +1340,13 @@ def _rank_metrics(rows: pd.DataFrame, ranker: str, policy: RankValidationPolicy)
         # no substitute stock and no assumed loss: a selected row without an outcome leaves the date without a mean
         top_mean = float(top["net_return"].mean()) if top["net_return"].map(_finite).all() else None
         bottom_mean = float(bottom["net_return"].mean()) if bottom["net_return"].map(_finite).all() else None
+        if policy.cost_basis == "turnover":
+            position = decisions.index(decision_time)
+            if held_at != position - 1:
+                held = {"top": None, "bottom": None}
+            top_mean, held["top"] = _turnover_net_mean(top, top_mean, held["top"], scored)
+            bottom_mean, held["bottom"] = _turnover_net_mean(bottom, bottom_mean, held["bottom"], scored)
+            held_at = position
         valid = scored.loc[scored["net_return"].map(_finite)]  # complete cases: rank IC and buckets only
         ic = _spearman(valid["score"], valid["net_return"]) if len(valid) >= policy.minimum_universe_support else math.nan
         entry: dict[str, object] = {
@@ -1615,13 +1667,15 @@ def _forward_return_with_revisions(
     """
     frame = frame.assign(_close=pd.to_numeric(frame["adjusted_close"], errors="coerce"))
     entry_columns = tuple(column for column in ("_close", "currency") if column in frame)
+    shifted = False
     if entry_session is not None:
-        entry_rows = frame.loc[frame["_date"].eq(entry_session)]
-        if outcome_known_by is not None:
-            entry_rows = entry_rows.loc[entry_rows["_known"].le(outcome_known_by)]
-        if entry_rows.empty:
+        known = frame if outcome_known_by is None else frame.loc[frame["_known"].le(outcome_known_by)]
+        later = sorted(day for day in known["_date"].unique() if day >= entry_session
+                       and (target_session is None or day < target_session))
+        if not later or (later[0] - entry_session).days > _MAX_SESSION_SHIFT_DAYS:
             return None, "entry_session_price_unavailable"
-        entry_date, unavailable = entry_session, "entry_session_price_unavailable"
+        entry_date, unavailable, shifted = later[0], "entry_session_price_unavailable", later[0] != entry_session
+        entry_rows = known.loc[known["_date"].eq(entry_date)]
     else:
         entry_rows = frame.loc[
             frame["_date"].map(lambda value: value <= cutoff.date())
@@ -1638,7 +1692,7 @@ def _forward_return_with_revisions(
         return None, unavailable
     entry = _price_in_return_currency(
         float(entry_value), entry_candidates.iloc[0].get("currency"), entry_date,
-        cutoff if entry_session is None else _outcome_fx_cutoff(entry_session, outcome_known_by), price_multiplier,
+        cutoff if entry_session is None else _outcome_fx_cutoff(entry_date, outcome_known_by), price_multiplier,
     )
     if entry is None:
         return None, "entry_fx_unavailable"
@@ -1662,11 +1716,17 @@ def _forward_return_with_revisions(
     if not delisted.empty:
         terminal = delisted.loc[delisted["_date"].eq(delisted["_date"].min())].iloc[-1]
         return _terminal_return(terminal.get("delisting_return"), terminal["_close"], entry)
-    target = future.loc[future["_date"].eq(target_session)]
+    exit_day = target_session
+    if entry_session is not None and not future["_date"].eq(target_session).any():
+        before = [day for day in future["_date"] if entry_date < day < target_session]
+        if before and (target_session - max(before)).days <= _MAX_SESSION_SHIFT_DAYS:
+            exit_day, shifted = max(before), True  # no own close on the exit session: the last own close inside the window
+    target = future.loc[future["_date"].eq(exit_day)]
     if len(target) != 1 or not _finite(target.iloc[0]["_close"]) or float(target.iloc[0]["_close"]) <= 0:
         return None, "target_price_unavailable"
-    return _target_return(float(target.iloc[0]["_close"]), target.iloc[0].get("currency"), target_session, entry,
-                          outcome_known_by, price_multiplier)
+    value, status = _target_return(float(target.iloc[0]["_close"]), target.iloc[0].get("currency"), exit_day, entry,
+                                   outcome_known_by, price_multiplier)
+    return value, "available_session_shifted" if shifted and status == "available" else status
 
 
 def _outcome_fx_cutoff(day: date, cutoff: pd.Timestamp | None) -> pd.Timestamp:
@@ -1752,16 +1812,21 @@ def _forward_returns(
         if entries is None:
             entry_row, unavailable, fx_cutoff = entry_rows[position], "entry_price_unavailable_at_decision_time", cutoffs[position]
             first_row = start = future_starts[position]
+            shifted = False
         else:
             if entries[position] is None:
                 results.append((None, "forward_price_window_not_matured"))
                 continue
             entry_day = np.datetime64(entries[position], "D").astype(np.int64)
-            first_row, start = (int(np.searchsorted(days, entry_day, side)) for side in ("left", "right"))
-            entry_row, unavailable, fx_cutoff = first_row, "entry_session_price_unavailable", _outcome_fx_cutoff(entries[position], None)
-            if start - first_row != 1:  # no row, or a revision (the revision path handles those)
+            first_row = int(np.searchsorted(days, entry_day, "left"))  # the entry session, else the next own close
+            unavailable = "entry_session_price_unavailable"
+            if first_row == len(days) or days[first_row] - entry_day > _MAX_SESSION_SHIFT_DAYS or (
+                    target is not None and days[first_row] >= np.datetime64(target, "D").astype(np.int64)):
                 results.append((None, unavailable))
                 continue
+            start, entry_row = first_row + 1, first_row  # dates are unique on this path
+            shifted = bool(days[first_row] != entry_day)
+            fx_cutoff = _outcome_fx_cutoff(pd.Timestamp(int(days[first_row]), unit="D").date(), None)
         if entry_row < 0 or not np.isfinite(close[entry_row]) or close[entry_row] <= 0:
             results.append((None, unavailable))
             continue
@@ -1780,6 +1845,8 @@ def _forward_returns(
         target_day = np.datetime64(target, "D").astype(np.int64)
         low = max(int(np.searchsorted(days, target_day, "left")), start)
         end = max(int(np.searchsorted(days, target_day, "right")), start)
+        if entries is not None and end == low and low > start and target_day - days[low - 1] <= _MAX_SESSION_SHIFT_DAYS:
+            low, shifted = low - 1, True  # no own close on the exit session: the last own close inside the window
         first = int(np.searchsorted(flagged, first_row))
         if first < len(flagged) and flagged[first] < end:  # delisted inside the window
             terminal_day = days[flagged[first]]
@@ -1788,9 +1855,11 @@ def _forward_returns(
         elif end - low != 1 or not (np.isfinite(close[low]) and close[low] > 0):
             results.append((None, "target_price_unavailable"))
         else:
-            results.append(_target_return(
-                float(close[low]), None if currencies is None else currencies[low], target, entry, None, price_multiplier,
-            ))
+            value, status = _target_return(
+                float(close[low]), None if currencies is None else currencies[low],
+                pd.Timestamp(int(days[low]), unit="D").date(), entry, None, price_multiplier,
+            )
+            results.append((value, "available_session_shifted" if shifted and status == "available" else status))
     return results
 
 

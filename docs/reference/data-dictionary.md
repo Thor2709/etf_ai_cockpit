@@ -360,7 +360,7 @@ Generated with `python scripts/generate_data_dictionary.py`. Regenerate after a 
 | configs/data_providers.yaml | providers | — |
 | configs/data_readiness_v1.yaml | decision_cadence_sessions, etf_count_asset_types, etf_policy_asset_types, execution_allowed, fresh_statuses, gate_results_column, max_gap_ids_listed, max_gate_wiring_failures, max_stale_business_days, min_family_complete_share, min_index_member_coverage, min_price_coverage_share, min_scoreable_etfs, min_scoreable_stocks, policy_version, schema_version, stock_count_asset_types, stock_like_asset_types | policy_version=data-readiness-v1; schema_version=1 |
 | configs/data_source_policy.yaml | mandatory_tiers, policy_version, quota_failure, schema_version, sources | policy_version="2026-07-17"; schema_version="data-source-policy.v1" |
-| configs/decision_cutover_v1.yaml | monitoring, rankers, replay, schema_version, validation, version | schema_version=1; version=decision-cutover-v1.0.0 |
+| configs/decision_cutover_v1.yaml | monitoring, rankers, replay, schema_version, validation, version | schema_version=1; version=decision-cutover-v1.1.0 |
 | configs/decision_domains_v1.yaml | critical_evidence, etf_decision_graph, hash_scheme, metrics, rank_cutover, schema_version, stock_decision, version | schema_version=1; version=decision-domains-v1.0.0 |
 | configs/decision_opportunity_v1.yaml | absolute_merit, labels, minimum_exposure_peer_sector_share, minimum_peer_support, minimum_universe_support, schema_version, timing, version | schema_version=1; version=opportunity-v1.1.0 |
 | configs/document_model_weights.yaml | schema_version, weights | schema_version="document-model-weights.v1" |
