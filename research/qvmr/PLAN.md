@@ -10,9 +10,9 @@ This file is the working plan. Each step updates the status table and the log at
 |---|---|---|---|
 | S0 | Setup: worktree, Rust crate, reader parity | done | `s0_parity.csv` (12 members, 0 mismatches) |
 | S1 | Read inputs and app code in one pass | done | notes in §10; `s2_layout.csv` |
-| S2 | Archive inventory (index only) | running | `inventory_by_year.csv` |
-| S3 | Listings and delistings | pending | `listings_by_year.csv` |
-| S4 | Security identity and ticker reuse | pending | `identity_conflicts.csv`, `quarantine.csv` |
+| S2 | Archive inventory (index only) | done | `inventory_by_year.csv` |
+| S3 | Listings and delistings | done | `listings_by_year.csv` |
+| S4 | Security identity and ticker reuse | done (price breaks in S6) | `identity_conflicts.csv`, `quarantine.csv` |
 | S5 | S&P 500 membership coverage | pending | `membership_coverage_by_year.csv` |
 | S6 | Price quality and corporate actions | pending | `price_quality_by_year.csv` |
 | S7 | Point-in-time fundamentals | pending | `fundamentals_pit_by_year.csv` |
@@ -208,3 +208,14 @@ S8 0.25, S9 0.4, S10 1.0, S11 0.6.
     selected instrument has a price: a complete-case matrix (the spec forbids it for changing universes).
   - DAT-39 `ListingHistory.snapshot` (`replay_membership.py` L216-255): half-open `valid_from <= day < valid_to`,
     `known_at <= cutoff`; a later closure blocks an older open interval. Matches the spec rule.
+- S2: price-file records in the index carry only the year; spans and row counts come from the per-symbol manifests
+  (183,537 kept, 29 older revisions skipped, 0 row mismatches, 335,911,881 daily rows, 115,775 symbols).
+- Reader: Drive failed one read ("Incorrect function") after 35,000 members and the run was lost. The reader now
+  retries 4 times with a fresh handle, lists unreadable members in `out/unreadable_members.csv`, and reads on 4
+  handles at once (102,592 attributes files in 460 s, 0 unreadable).
+- S3/S4 (`listings_summary.csv`, `identity_summary.csv`): US listed stocks: 22,679 symbols, 19,078 with prices; 3,595
+  symbols in the delisted list have no prices. 886 priced "stocks" have warrant/unit/preferred/note names. Shared CIK
+  with the same start date (one history stored twice, e.g. CENN.US and NAKD.US): 878 groups; ticker changes split
+  into two series: 138.
+- Paused 2026-12-16 on the owner's request (usage limit). Running in background: members, bench, splice, grade and
+  all tests, log `out/cache/run_s5_s11.log`. Next: read that log, then write `DATA_INTEGRITY_REPORT.md` (S11).
