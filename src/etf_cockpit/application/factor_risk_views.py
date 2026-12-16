@@ -100,7 +100,9 @@ def load_bound_factor_risk_panel(snapshot: object, instrument_id: str) -> dict[s
             if dict(eur_basis.binding) != dict(fx_binding):
                 raise ValueError("FX series differs from the one the features were built from")
             replay_prices = eur_basis.frame
-        replay_features = compute_features(replay_prices)
+        # T-A01: price rows before the first feature date are warm-up history of the rolling features
+        first_feature = pandas.to_datetime(scoped_features["date"], errors="coerce", utc=True, format="mixed").min().date()
+        replay_features = compute_features(replay_prices, start=first_feature)
         descriptor_columns = ["etf_id", "date", "momentum_120d", "momentum_60d", "return_60d_log", "vol_60d_ann", "vol_120d_ann", "ewma_vol_ann"]
         if not set(descriptor_columns).issubset(scoped_features):
             raise ValueError("canonical factor descriptors are incomplete")

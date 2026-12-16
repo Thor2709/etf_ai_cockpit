@@ -1,0 +1,54 @@
+"""Readiness-gate fixes of 2026-12-16 (research: GATE-90-RESEARCH-20261216)."""
+
+from __future__ import annotations
+
+from datetime import date
+
+import numpy as np
+import pandas as pd
+import pytest
+
+import etf_cockpit.application.feature_service as feature_service
+from etf_cockpit.core.config import load_config
+
+AS_OF = date(2026, 12, 11)
+WINDOW = {"start_date": "2025-12-11", "end_date": "2026-12-11", "decision_time": "2026-12-11T23:59:59+00:00"}
+
+
+# --- fix 1 (T-A01): rolling features get warm-up history before the declared window -----------------------------------
+
+
+def _thin_etf() -> pd.DataFrame:
+    """600 sessions; a peak of 200 before the window start, then 150 inside it (fewer than 200 rows in the window)."""
+
+    dates = pd.bdate_range(end="2026-12-11", periods=600)
+    closes = np.where(dates < pd.Timestamp("2025-12-11"), np.linspace(100.0, 200.0, len(dates)), 150.0)
+    inside = dates >= pd.Timestamp("2025-12-11")
+    closes[inside] = np.linspace(140.0, 160.0, int(inside.sum()))
+    keep = ~inside | (np.arange(len(dates)) % 2 == 0)  # thin trading: every other session inside the window
+    return pd.DataFrame({
+        "date": dates[keep], "etf_id": "VWCE", "adjusted_close": closes[keep], "close": closes[keep],
+        "volume": 1000.0, "currency": "EUR", "source": "yfinance",
+    })
+
+
+def test_fix1_thin_etf_gets_200_session_trend_from_warm_up_rows(monkeypatch) -> None:
+    prices = _thin_etf()
+    monkeypatch.setattr(feature_service, "_calculation_window", lambda *_: dict(WINDOW))
+    service = feature_service.FeatureService(load_config(), fx_rates=pd.DataFrame())
+    features = service.compute_features(AS_OF, prices, publish=False)
+
+    assert pd.to_datetime(features["date"]).min() >= pd.Timestamp(WINDOW["start_date"])  # warm-up rows are not output
+    latest = features.loc[pd.to_datetime(features["date"]).idxmax()]
+    closes = prices["adjusted_close"].to_numpy()
+    assert latest["sma_200"] == pytest.approx(closes[-200:].mean())
+    assert latest["trend_200"] == 1.0 and np.isfinite(latest["momentum_180d"])
+    # path-dependent features keep the declared window: the running peak is 160 (inside), not 200 (warm-up)
+    assert latest["drawdown_current"] == pytest.approx(0.0)
+    inside = prices[pd.to_datetime(prices["date"]) >= pd.Timestamp(WINDOW["start_date"])]
+    first = features.loc[pd.to_datetime(features["date"]).idxmin()]
+    assert first["drawdown_current"] == pytest.approx(0.0) and np.isnan(first["ewma_vol_ann"])
+    assert len(features) == len(inside)
+    # the feature cache is bound to the warm-up rows, so the signal service's check matches it
+    warm = feature_service._feature_window(WINDOW)
+    assert features.attrs["price_binding"] == feature_service._price_snapshot_binding(prices, calculation_window=warm)

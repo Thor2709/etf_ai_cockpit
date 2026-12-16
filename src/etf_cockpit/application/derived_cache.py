@@ -8,7 +8,7 @@ from collections.abc import (
     Callable,
     Mapping,
 )
-from datetime import date
+from datetime import date, timedelta
 import math
 import json
 import hashlib
@@ -336,6 +336,18 @@ def _calculation_window(
         "end_date": requested_as_of.isoformat(),
         "decision_time": f"{requested_as_of.isoformat()}T23:59:59+00:00",
     }
+
+
+# T-A01: warm-up history before the declared window, so that a 200-session SMA and the 180-session momentum exist at
+# its start, also for an instrument with holidays or thin trading. Path-dependent features keep the declared window.
+FEATURE_WARMUP_DAYS = 400
+
+
+def _feature_window(window: Mapping[str, str]) -> dict[str, str]:
+    """The calculation window whose start is FEATURE_WARMUP_DAYS earlier: the price rows that the features read."""
+
+    start = date.fromisoformat(str(window["start_date"])) - timedelta(days=FEATURE_WARMUP_DAYS)
+    return {**window, "start_date": start.isoformat()}
 
 
 def _feature_cache_binding(
