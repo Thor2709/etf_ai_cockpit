@@ -564,6 +564,9 @@ def _line_items_join_existing_rows(parse: Callable[..., list[dict[str, Any]]]) -
     return parse_with_line_items
 
 
+PARENT_FROM_CONSOLIDATED = "ProfitLoss-NetIncomeLossAttributableToNoncontrollingInterest"
+
+
 @_line_items_join_existing_rows
 def parse_edgar_companyfacts(payload: Mapping[str, Any], config: Mapping[str, Any], *, source_ref: str,
                             preselected_vintage: bool = False) -> list[dict[str, Any]]:
@@ -689,6 +692,17 @@ def parse_edgar_companyfacts(payload: Mapping[str, Any], config: Mapping[str, An
             flow_cumulative["capex_extra"] = extra
         else:
             flow_cumulative[name] = collect_flow(name, names)
+    # A filer that tags only consolidated profit and the non-controlling share: parent income is their difference
+    # (us-gaap calculation identity), taken only from one filing in one unit.
+    consolidated = collect_flow("_consolidated_income", ["ProfitLoss"])
+    nci_income = collect_flow("_nci_income", ["NetIncomeLossAttributableToNoncontrollingInterest"])
+    for key, (total, filed, unit) in consolidated.items():
+        share = nci_income.get(key)
+        if key in flow_cumulative["net_income_parent"] or share is None or total is None or share[0] is None:
+            continue
+        if share[1] == filed and share[2] == unit:
+            flow_cumulative["net_income_parent"][key] = (total - share[0], filed, unit)
+            selected_flow_concepts[("net_income_parent", *key)] = PARENT_FROM_CONSOLIDATED
 
     # ----- cumulative chains -> discrete quarters and fiscal years -------------------------
     rows: dict[tuple[str, str], dict[str, Any]] = {}
@@ -903,9 +917,11 @@ def parse_edgar_companyfacts(payload: Mapping[str, Any], config: Mapping[str, An
                 if zero:
                     entry["preferred_equity"], entry["preferred_equity_currency"] = 0.0, equity_unit
                     statuses[(end, ptype)]["preferred_equity"] = "derived"
+        if PARENT_FROM_CONSOLIDATED in (entry.get("_income_concepts") or ()):
+            statuses[(end, ptype)].setdefault("net_income_parent", "derived")
         minority_item = pick(minority, "minority_interest")
         if minority_item is not None and minority_item[0] != 0:
-            if "net_income_parent" in entry and entry.get("_income_concepts") == {"NetIncomeLoss"}:
+            if "net_income_parent" in entry and entry.get("_income_concepts") and entry["_income_concepts"] <= {"NetIncomeLoss", PARENT_FROM_CONSOLIDATED}:
                 # us-gaap NetIncomeLoss is "attributable to the parent" by definition (ProfitLoss is the consolidated
                 # total). The explicit state tells the store the scope is verified; a derived quarter keeps "derived".
                 statuses[(end, ptype)].setdefault("net_income_parent", "observed")

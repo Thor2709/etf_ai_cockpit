@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import date
 
 import numpy as np
@@ -406,3 +407,24 @@ def test_share_fix_provider_count_is_the_last_resort_and_is_checked_against_the_
     assert _evidence(periods, _market(shares_fallback=10.0, shares_fallback_known_at=known, market_cap_provider=800.0)).metrics["market_cap"].value is None
     # no provider market cap to check against: blocked
     assert _evidence(periods, _market(shares_fallback=10.0, shares_fallback_known_at=known)).metrics["market_cap"].value is None
+
+
+# --- tail fix 1: net income to parent = ProfitLoss - NetIncomeLossAttributableToNoncontrollingInterest ---------------------
+
+
+def test_tail1_parent_income_is_consolidated_profit_less_the_non_controlling_share_of_one_filing() -> None:
+    from tests.test_fund_p1_consistency import _fact, _payload, _rows
+
+    fy = _rows(_payload(
+        ProfitLoss=[_fact("2025-01-01", "2025-12-31", 500.0, "2026-02-10")],
+        NetIncomeLossAttributableToNoncontrollingInterest=[_fact("2025-01-01", "2025-12-31", 20.0, "2026-02-10")],
+        MinorityInterest=[_fact(None, "2025-12-31", 100.0, "2026-02-10")],
+    ))[("2025-12-31", "FY")]
+    assert fy["net_income_parent"] == pytest.approx(480.0)
+    assert json.loads(fy["value_status"])["net_income_parent"] == "derived"
+    other = _rows(_payload(
+        ProfitLoss=[_fact("2025-01-01", "2025-12-31", 500.0, "2026-02-10")],
+        NetIncomeLossAttributableToNoncontrollingInterest=[_fact("2025-01-01", "2025-12-31", 20.0, "2026-05-01")],
+        MinorityInterest=[_fact(None, "2025-12-31", 100.0, "2026-02-10")],
+    )).get(("2025-12-31", "FY"), {})
+    assert "net_income_parent" not in other  # the two facts of different filings are not combined
