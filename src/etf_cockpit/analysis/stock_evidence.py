@@ -305,7 +305,9 @@ def _eps_proves_common(period: sm.Period, income: float, currency: str) -> bool:
     if str(period.values.get("__currency_eps_diluted") or period.currency) not in (currency, f"{currency}/shares"):
         return False
     implied = float(period.values["eps_diluted"]) * float(period.values["shares_diluted"])
-    return abs(implied - income) <= _EPS_PROOF_TOLERANCE * abs(income)
+    shares = float(period.values["shares_diluted"])
+    # EPS is reported in cents: half a cent per share is the rounding bound
+    return abs(implied - income) <= max(_EPS_PROOF_TOLERANCE * abs(income), 0.005 * shares)
 
 
 def _ordinary_income(window: sm.Window, known: Sequence[sm.Period] = ()) -> tuple[float | None, str | None]:

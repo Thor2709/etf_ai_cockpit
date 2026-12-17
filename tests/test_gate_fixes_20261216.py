@@ -367,6 +367,20 @@ def test_fixA_a_fourth_quarter_without_eps_is_proven_by_its_fiscal_year() -> Non
     assert se._ordinary_income(window, [short])[0] is None  # the year shows a claim: its fourth quarter is not proven
 
 
+def test_fixA_eps_rounded_to_the_cent_is_within_the_proof() -> None:
+    from datetime import datetime, timezone
+
+    from etf_cockpit.analysis import stock_evidence as se
+    from etf_cockpit.analysis import stock_metrics as sm
+
+    def quarter(eps: float) -> sm.Period:
+        return sm.Period(date(2026, 3, 31), "Q", datetime(2026, 5, 1, tzinfo=timezone.utc), "USD", "sec_edgar",
+                         {"net_income_parent": 2.0, "eps_diluted": eps, "shares_diluted": 10.0})
+
+    assert se._eps_proves_common(quarter(0.204), 2.0, "USD")      # 2 % off, but within half a cent per share
+    assert not se._eps_proves_common(quarter(0.21), 2.0, "USD")   # a full cent per share: a claim
+
+
 # --- share count: the provider count known at the decision is the last resort, checked against the provider cap ---------
 
 
