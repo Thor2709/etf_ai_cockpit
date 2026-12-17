@@ -64,7 +64,7 @@ pub fn bench() {
 }
 
 /// Yahoo suffix -> EODHD exchange code, for the venues the app uses.
-fn eodhd_of_yahoo(y: &str) -> Option<String> {
+pub(crate) fn eodhd_of_yahoo(y: &str) -> Option<String> {
     let map = [("L", "LSE"), ("DE", "XETRA"), ("F", "F"), ("PA", "PA"), ("AS", "AS"), ("BR", "BR"), ("LS", "LS"), ("MI", "MI"),
         ("MC", "MC"), ("SW", "SW"), ("VI", "VI"), ("ST", "ST"), ("OL", "OL"), ("CO", "CO"), ("HE", "HE"), ("IR", "IR"), ("WA", "WAR"), ("AT", "AT")];
     match y.rsplit_once('.') {

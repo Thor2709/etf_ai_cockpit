@@ -5,6 +5,7 @@
 //!     hugin_audit parity                    S0: read 2 members per dataset, compare with the index row counts
 
 mod archive;
+mod etf_audit;
 mod grade;
 mod listings;
 mod master;
@@ -50,6 +51,20 @@ pub fn index_rows(cols: &[&str], f: impl FnMut(&[Option<&parquet::record::Field>
     pq::rows(&reader, cols, f);
 }
 
+fn print_parquet<R: parquet::file::reader::ChunkReader + 'static>(name: &str, reader: &SerializedFileReader<R>) {
+    let meta = reader.metadata();
+    println!("== {name}\nrows {}, row groups {}", meta.file_metadata().num_rows(), meta.num_row_groups());
+    if meta.num_row_groups() > 0 {
+        let codecs: Vec<String> = meta.row_group(0).columns().iter().map(|c| format!("{:?}", c.compression())).collect();
+        println!("codecs {:?}", codecs.iter().collect::<HashSet<_>>());
+    }
+    parquet::schema::printer::print_schema(&mut std::io::stdout(), meta.file_metadata().schema());
+    let n: usize = std::env::var("ROWS").map_or(3, |v| v.parse().unwrap());
+    for row in reader.get_row_iter(None).unwrap().take(n) {
+        println!("{}", row.unwrap());
+    }
+}
+
 fn schema(members: &[String]) {
     let wanted: HashSet<String> = members.iter().cloned().collect();
     let found = archive::lookup(&cache(), &wanted);
@@ -62,18 +77,7 @@ fn schema(members: &[String]) {
             println!("== {name} ({} bytes, not parquet)\n{text}", data.len());
             return;
         }
-        let reader = pq::open_bytes(data);
-        let meta = reader.metadata();
-        println!("== {name}\nrows {}, row groups {}", meta.file_metadata().num_rows(), meta.num_row_groups());
-        if meta.num_row_groups() > 0 {
-            let codecs: Vec<String> = meta.row_group(0).columns().iter().map(|c| format!("{:?}", c.compression())).collect();
-            println!("codecs {:?}", codecs.iter().collect::<HashSet<_>>());
-        }
-        parquet::schema::printer::print_schema(&mut std::io::stdout(), meta.file_metadata().schema());
-        let n: usize = std::env::var("ROWS").map_or(3, |v| v.parse().unwrap());
-        for row in reader.get_row_iter(None).unwrap().take(n) {
-            println!("{}", row.unwrap());
-        }
+        print_parquet(name, &pq::open_bytes(data));
     });
 }
 
@@ -173,6 +177,11 @@ fn main() {
     match args.first().map(String::as_str) {
         Some("dir-cache") => println!("{} directory entries cached", archive::build_cache(&cache())),
         Some("schema") => schema(&args[1..]),
+        Some("file-schema") => {
+            for p in &args[1..] {
+                print_parquet(p, &SerializedFileReader::new(File::open(p).expect("open parquet")).unwrap());
+            }
+        }
         Some("parity") => parity(),
         Some("layout") => layout(),
         Some("master") => master::build(),
@@ -186,6 +195,7 @@ fn main() {
             splice::splice(args.get(1).is_some());
         }
         Some("grade") => grade::run(),
+        Some("etf-audit") => etf_audit::run(),
         Some("find") => {
             use std::io::BufRead;
             let reader = std::io::BufReader::new(zstd::stream::read::Decoder::new(File::open(cache()).unwrap()).unwrap());

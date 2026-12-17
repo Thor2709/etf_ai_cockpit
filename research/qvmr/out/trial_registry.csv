@@ -1,0 +1,57 @@
+trial_id,family,is_baseline,universe,assets,cash_asset,rule,lookback_d,skip_d,top_k,weighting,rebalance,delay_d,notes
+B01,baseline,true,U0_BENCH,VUSA,XEON.DE,buy_and_hold,0,0,1,fixed_100,none,1,S&P 500 EUR benchmark (VUSA.AS)
+B02,baseline,true,U0_BENCH,VWCE_SPLICED,XEON.DE,buy_and_hold,0,0,1,fixed_100,none,1,FTSE All-World EUR benchmark (VWRL.AS spliced 2019-07-29)
+B03,baseline,true,U1_EUR,VUSA|SXRV_NASDAQ100|IMAE.AS|SXRJ_EMU_SMALL|VFEM,XEON.DE,equal_weight,0,0,5,equal,monthly,1,5-ETF EUR regional equal-weight baseline
+B04,baseline,true,U2_MULTI,VUSA|SXRV_NASDAQ100|IMAE.AS|SXRJ_EMU_SMALL|VFEM|ITPS.SW|CSEMAS.SW,XEON.DE,equal_weight,0,0,7,equal,monthly,1,7-ETF multi-asset equal-weight baseline
+T01,trend,false,U0_BENCH,VWCE_SPLICED,XEON.DE,sma_above,210,0,1,binary_cash,monthly,1,VWCE spliced > 10m SMA else XEON.DE
+T02,trend,false,U0_BENCH,VWCE_SPLICED,XEON.DE,sma_above,252,0,1,binary_cash,monthly,1,VWCE spliced > 12m SMA else XEON.DE
+T03,trend,false,U0_BENCH,VWCE_SPLICED,XEON.DE,tsmom_vs_cash,126,0,1,binary_cash,monthly,1,VWCE spliced 6m return > XEON.DE else cash
+T04,trend,false,U0_BENCH,VWCE_SPLICED,XEON.DE,tsmom_vs_cash,252,0,1,binary_cash,monthly,1,VWCE spliced 12m return > XEON.DE else cash
+T05,trend,false,U0_BENCH,VUSA,XEON.DE,sma_above,210,0,1,binary_cash,monthly,1,VUSA > 10m SMA else XEON.DE
+T06,trend,false,U0_BENCH,VUSA,XEON.DE,sma_above,252,0,1,binary_cash,monthly,1,VUSA > 12m SMA else XEON.DE
+T07,trend,false,U0_BENCH,VUSA,XEON.DE,tsmom_vs_cash,126,0,1,binary_cash,monthly,1,VUSA 6m return > XEON.DE else cash
+T08,trend,false,U0_BENCH,VUSA,XEON.DE,tsmom_vs_cash,252,0,1,binary_cash,monthly,1,VUSA 12m return > XEON.DE else cash
+T09,trend,false,U0_BENCH,IWDA.L,XEON.DE,sma_above,210,0,1,binary_cash,monthly,1,IWDA.L (EUR-converted) > 10m SMA else XEON.DE
+T10,trend,false,U0_BENCH,IWDA.L,XEON.DE,tsmom_vs_cash,252,0,1,binary_cash,monthly,1,IWDA.L (EUR-converted) 12m return > XEON.DE else cash
+T11,trend,false,U0_BENCH,VWCE_SPLICED,XEON.DE,tsmom_blend_63_126_252,252,0,1,binary_cash,monthly,1,VWCE spliced mean excess 3/6/12m vs cash > 0
+T12,trend,false,U0_BENCH,VUSA,XEON.DE,tsmom_blend_63_126_252,252,0,1,binary_cash,monthly,1,VUSA mean excess 3/6/12m vs cash > 0
+D01,dual_momentum,false,U1_EUR,VUSA|SXRV_NASDAQ100|IMAE.AS|SXRJ_EMU_SMALL|VFEM,XEON.DE,dual_mom,126,0,1,equal_with_cash,monthly,1,U1_EUR top-1 6m abs>cash else XEON.DE
+D02,dual_momentum,false,U1_EUR,VUSA|SXRV_NASDAQ100|IMAE.AS|SXRJ_EMU_SMALL|VFEM,XEON.DE,dual_mom,126,0,2,equal_with_cash,monthly,1,U1_EUR top-2 6m abs>cash else XEON.DE
+D03,dual_momentum,false,U1_EUR,VUSA|SXRV_NASDAQ100|IMAE.AS|SXRJ_EMU_SMALL|VFEM,XEON.DE,dual_mom,126,0,3,equal_with_cash,monthly,1,U1_EUR top-3 6m abs>cash else XEON.DE
+D04,dual_momentum,false,U1_EUR,VUSA|SXRV_NASDAQ100|IMAE.AS|SXRJ_EMU_SMALL|VFEM,XEON.DE,dual_mom,252,0,1,equal_with_cash,monthly,1,U1_EUR top-1 12m abs>cash else XEON.DE
+D05,dual_momentum,false,U1_EUR,VUSA|SXRV_NASDAQ100|IMAE.AS|SXRJ_EMU_SMALL|VFEM,XEON.DE,dual_mom,252,0,2,equal_with_cash,monthly,1,U1_EUR top-2 12m abs>cash else XEON.DE
+D06,dual_momentum,false,U1_EUR,VUSA|SXRV_NASDAQ100|IMAE.AS|SXRJ_EMU_SMALL|VFEM,XEON.DE,dual_mom,252,0,3,equal_with_cash,monthly,1,U1_EUR top-3 12m abs>cash else XEON.DE
+D07,dual_momentum,false,U1_EUR,VUSA|SXRV_NASDAQ100|IMAE.AS|SXRJ_EMU_SMALL|VFEM,XEON.DE,dual_mom,126,21,2,equal_with_cash,monthly,1,U1_EUR top-2 6-1m abs>cash else XEON.DE
+D08,dual_momentum,false,U1_EUR,VUSA|SXRV_NASDAQ100|IMAE.AS|SXRJ_EMU_SMALL|VFEM,XEON.DE,dual_mom,252,21,2,equal_with_cash,monthly,1,U1_EUR top-2 12-1m abs>cash else XEON.DE
+D09,dual_momentum,false,U2_MULTI,VUSA|SXRV_NASDAQ100|IMAE.AS|SXRJ_EMU_SMALL|VFEM|ITPS.SW|CSEMAS.SW,XEON.DE,dual_mom,126,0,2,equal_with_cash,monthly,1,U2_MULTI top-2 6m abs>cash else XEON.DE
+D10,dual_momentum,false,U2_MULTI,VUSA|SXRV_NASDAQ100|IMAE.AS|SXRJ_EMU_SMALL|VFEM|ITPS.SW|CSEMAS.SW,XEON.DE,dual_mom,126,0,3,equal_with_cash,monthly,1,U2_MULTI top-3 6m abs>cash else XEON.DE
+D11,dual_momentum,false,U2_MULTI,VUSA|SXRV_NASDAQ100|IMAE.AS|SXRJ_EMU_SMALL|VFEM|ITPS.SW|CSEMAS.SW,XEON.DE,dual_mom,252,0,2,equal_with_cash,monthly,1,U2_MULTI top-2 12m abs>cash else XEON.DE
+D12,dual_momentum,false,U2_MULTI,VUSA|SXRV_NASDAQ100|IMAE.AS|SXRJ_EMU_SMALL|VFEM|ITPS.SW|CSEMAS.SW,XEON.DE,dual_mom,252,0,3,equal_with_cash,monthly,1,U2_MULTI top-3 12m abs>cash else XEON.DE
+M01,cs_momentum,false,U1_EUR,VUSA|SXRV_NASDAQ100|IMAE.AS|SXRJ_EMU_SMALL|VFEM,XEON.DE,cs_mom,126,0,1,equal,monthly,1,U1_EUR top-1 6m always invested
+M02,cs_momentum,false,U1_EUR,VUSA|SXRV_NASDAQ100|IMAE.AS|SXRJ_EMU_SMALL|VFEM,XEON.DE,cs_mom,126,0,2,equal,monthly,1,U1_EUR top-2 6m always invested
+M03,cs_momentum,false,U1_EUR,VUSA|SXRV_NASDAQ100|IMAE.AS|SXRJ_EMU_SMALL|VFEM,XEON.DE,cs_mom,126,0,3,equal,monthly,1,U1_EUR top-3 6m always invested
+M04,cs_momentum,false,U1_EUR,VUSA|SXRV_NASDAQ100|IMAE.AS|SXRJ_EMU_SMALL|VFEM,XEON.DE,cs_mom,252,0,1,equal,monthly,1,U1_EUR top-1 12m always invested
+M05,cs_momentum,false,U1_EUR,VUSA|SXRV_NASDAQ100|IMAE.AS|SXRJ_EMU_SMALL|VFEM,XEON.DE,cs_mom,252,0,2,equal,monthly,1,U1_EUR top-2 12m always invested
+M06,cs_momentum,false,U1_EUR,VUSA|SXRV_NASDAQ100|IMAE.AS|SXRJ_EMU_SMALL|VFEM,XEON.DE,cs_mom,252,0,3,equal,monthly,1,U1_EUR top-3 12m always invested
+M07,cs_momentum,false,U2_MULTI,VUSA|SXRV_NASDAQ100|IMAE.AS|SXRJ_EMU_SMALL|VFEM|ITPS.SW|CSEMAS.SW,XEON.DE,cs_mom,252,21,2,equal,monthly,1,U2_MULTI top-2 12-1m always invested
+M08,cs_momentum,false,U2_MULTI,VUSA|SXRV_NASDAQ100|IMAE.AS|SXRJ_EMU_SMALL|VFEM|ITPS.SW|CSEMAS.SW,XEON.DE,cs_mom,252,21,3,equal,monthly,1,U2_MULTI top-3 12-1m always invested
+M09,cs_momentum,false,U3_FACTOR,IWMO.L|IWQU.L|IWVL.L|XDEW.L|IWDA.L|EIMI.L,XEON.DE,cs_mom,126,0,2,equal,monthly,1,U3_FACTOR top-2 6m always invested
+M10,cs_momentum,false,U3_FACTOR,IWMO.L|IWQU.L|IWVL.L|XDEW.L|IWDA.L|EIMI.L,XEON.DE,cs_mom,252,21,2,equal,monthly,1,U3_FACTOR top-2 12-1m always invested
+V01,vol_rp,false,U1_EUR,VUSA|SXRV_NASDAQ100|IMAE.AS|SXRJ_EMU_SMALL|VFEM,XEON.DE,inv_vol,63,0,5,inv_vol,monthly,1,U1_EUR inverse 63d realized vol
+V02,vol_rp,false,U1_EUR,VUSA|SXRV_NASDAQ100|IMAE.AS|SXRJ_EMU_SMALL|VFEM,XEON.DE,inv_vol,126,0,5,inv_vol,monthly,1,U1_EUR inverse 126d realized vol
+V03,vol_rp,false,U2_MULTI,VUSA|SXRV_NASDAQ100|IMAE.AS|SXRJ_EMU_SMALL|VFEM|ITPS.SW|CSEMAS.SW,XEON.DE,inv_vol,63,0,7,inv_vol,monthly,1,U2_MULTI inverse 63d realized vol
+V04,vol_rp,false,U2_MULTI,VUSA|SXRV_NASDAQ100|IMAE.AS|SXRJ_EMU_SMALL|VFEM|ITPS.SW|CSEMAS.SW,XEON.DE,inv_vol,126,0,7,inv_vol,monthly,1,U2_MULTI inverse 126d realized vol
+V05,vol_rp,false,U3_FACTOR,IWMO.L|IWQU.L|IWVL.L|XDEW.L|IWDA.L|EIMI.L,XEON.DE,inv_vol,63,0,6,inv_vol,monthly,1,U3_FACTOR inverse 63d realized vol
+V06,vol_rp,false,U3_FACTOR,IWMO.L|IWQU.L|IWVL.L|XDEW.L|IWDA.L|EIMI.L,XEON.DE,inv_vol,126,0,6,inv_vol,monthly,1,U3_FACTOR inverse 126d realized vol
+V07,vol_rp,false,U0_BENCH,VWCE_SPLICED,XEON.DE,vol_target_10pct,63,0,1,vol_managed_cap1,monthly,1,VWCE spliced target 10% vol capped at 1.0 else XEON.DE
+V08,vol_rp,false,U0_BENCH,VWCE_SPLICED,XEON.DE,vol_target_14pct,63,0,1,vol_managed_cap1,monthly,1,VWCE spliced target 14% vol capped at 1.0 else XEON.DE
+V09,vol_rp,false,U0_BENCH,VUSA,XEON.DE,vol_target_10pct,63,0,1,vol_managed_cap1,monthly,1,VUSA target 10% vol capped at 1.0 else XEON.DE
+V10,vol_rp,false,U0_BENCH,VUSA,XEON.DE,vol_target_14pct,63,0,1,vol_managed_cap1,monthly,1,VUSA target 14% vol capped at 1.0 else XEON.DE
+C01,core_satellite,false,U3_FACTOR,IWMO.L|IWQU.L|IWVL.L|XDEW.L,XEON.DE,equal_weight,0,0,4,equal,monthly,1,4-factor equal weight (Mom/Qual/Val/SP500 EW)
+C02,core_satellite,false,U3_FACTOR,VWCE_SPLICED|IWMO.L|IWQU.L|IWVL.L|XDEW.L,XEON.DE,blend_50_50_C01,0,0,5,fixed_blend,monthly,1,50% VWCE spliced + 50% C01
+C03,core_satellite,false,U1_EUR,VWCE_SPLICED|D05,XEON.DE,blend_70_30,252,0,3,fixed_blend,monthly,1,70% VWCE spliced + 30% D05 (U1_EUR dual-mom top-2 12m)
+C04,core_satellite,false,U1_EUR,VUSA|D05,XEON.DE,blend_70_30,252,0,3,fixed_blend,monthly,1,70% VUSA + 30% D05 (U1_EUR dual-mom top-2 12m)
+C05,core_satellite,false,U1_EUR,VWCE_SPLICED|D05,XEON.DE,blend_50_50,252,0,3,fixed_blend,monthly,1,50% VWCE spliced + 50% D05 (U1_EUR dual-mom top-2 12m)
+C06,core_satellite,false,U2_MULTI,VWCE_SPLICED|V03,XEON.DE,blend_60_40,63,0,8,fixed_blend,monthly,1,60% VWCE spliced + 40% V03 (U2_MULTI inv-vol 63d)
+C07,core_satellite,false,U1_EUR,VUSA|SXRV_NASDAQ100|IMAE.AS|SXRJ_EMU_SMALL|VFEM,XEON.DE,low_vol_bottom_k,126,0,2,equal,monthly,1,U1_EUR lowest-2 126d realized vol EW
+C08,core_satellite,false,U2_MULTI,VUSA|SXRV_NASDAQ100|IMAE.AS|SXRJ_EMU_SMALL|VFEM|ITPS.SW|CSEMAS.SW,XEON.DE,low_vol_bottom_k,126,0,3,equal,monthly,1,U2_MULTI lowest-3 126d realized vol EW
