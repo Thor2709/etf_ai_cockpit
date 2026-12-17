@@ -1045,7 +1045,7 @@
     "max": 0.33687030611091684
    }
   },
-  "non_float_digest": "c475ed55f2b388e83b6e55df98ef8249a5b4b7bc7d97b7bbfc6b9877356d0a11",
+  "non_float_digest": "b6e806bc1d66c53992e45e6f387644024d2bb2cf63cae26f10e5944c526b6620",
   "first_rows": [
    {
     "instrument_id": "AIR",
@@ -1159,7 +1159,7 @@
     "signal_date": "2026-09-21",
     "fundamental_as_of": null,
     "fundamental_available_at": null,
-    "sector": "Broad",
+    "sector": "Utilities",
     "profitability": "<NaN>",
     "leverage": "<NaN>",
     "growth": "<NaN>",
