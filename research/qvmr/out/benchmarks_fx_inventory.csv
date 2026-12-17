@@ -1,0 +1,94 @@
+kind,symbol,present,first,last,rows,dividend_file,name
+etf_proxy,SPY.US,true,1993-01-29,2026-10-16,8487,true,"State Street® SPDR® S&P 500® ETF Trust"
+etf_proxy,IVV.US,true,,,0,false,"iShares Core S&P 500 ETF"
+etf_proxy,VOO.US,true,,,0,false,"Vanguard S&P 500 ETF"
+etf_proxy,VTI.US,true,2001-05-31,2026-10-16,6383,true,"Vanguard Total Stock Market Index Fund ETF Shares"
+etf_proxy,VT.US,true,,,0,false,"Vanguard Total World Stock Index Fund ETF Shares"
+etf_proxy,ACWI.US,true,,,0,false,"iShares MSCI ACWI ETF"
+etf_proxy,URTH.US,true,,,0,false,"iShares MSCI World ETF"
+etf_proxy,EFA.US,true,,,0,false,"iShares MSCI EAFE ETF"
+etf_proxy,VEA.US,true,2007-07-26,2026-10-16,4838,true,"Vanguard FTSE Developed Markets Index Fund ETF Shares"
+etf_proxy,VGK.US,true,,,0,false,"Vanguard FTSE Europe Index Fund ETF Shares"
+etf_proxy,IWDA.AS,true,,,0,false,"iShares Core MSCI World UCITS ETF USD (Acc)"
+etf_proxy,IWDA.LSE,true,,,0,false,"iShares Core MSCI World UCITS ETF USD (Acc)"
+etf_proxy,SWDA.LSE,true,,,0,false,"iShares Core MSCI World UCITS ETF USD (Acc)"
+etf_proxy,EUNL.XETRA,true,,,0,false,"iShares Core MSCI World UCITS ETF USD (Acc) EUR"
+etf_proxy,VWRL.AS,true,,,0,false,"Vanguard FTSE All-World UCITS ETF EUR"
+etf_proxy,VWRL.LSE,true,,,0,false,"Vanguard FTSE All-World UCITS"
+etf_proxy,VWCE.XETRA,true,,,0,false,"Vanguard FTSE All-World UCITS ETF USD Accumulation"
+etf_proxy,VWCE.F,true,,,0,false,"Vanguard FTSE All-World UCITS ETF USD Accumulation"
+etf_proxy,CSPX.LSE,true,,,0,false,"iShares Core S&P 500 UCITS ETF USD (Acc)"
+etf_proxy,SXR8.XETRA,true,,,0,false,"iShares Core S&P 500 UCITS ETF USD (Acc)"
+etf_proxy,IUSA.LSE,true,,,0,false,"iShares Core S&P 500 UCITS ETF USD (Dist)"
+etf_proxy,VUSA.AS,true,,,0,false,"Vanguard S&P 500 UCITS ETF"
+etf_proxy,VUSA.LSE,true,,,0,false,"Vanguard S&P 500 UCITS ETF"
+etf_proxy,MDY.US,true,,,0,false,"SPDR® S&P MIDCAP 400 ETF Trust"
+fx_or_rate,AUDUSD.FOREX,true,1979-12-24,2026-10-16,13369,,
+fx_or_rate,ECBEURAUD.MONEY,true,1999-01-04,2026-10-16,7116,,
+fx_or_rate,ECBEURBGN.MONEY,true,1999-01-04,2026-10-16,7116,,
+fx_or_rate,ECBEURBRL.MONEY,true,1999-01-04,2026-10-16,7116,,
+fx_or_rate,ECBEURCAD.MONEY,true,1999-01-04,2026-10-16,7116,,
+fx_or_rate,ECBEURCHF.MONEY,true,1999-01-04,2026-10-16,7116,,
+fx_or_rate,ECBEURCNY.MONEY,true,1999-01-04,2026-10-16,7116,,
+fx_or_rate,ECBEURCYP.MONEY,true,1999-01-04,2026-10-16,7116,,
+fx_or_rate,ECBEURCZK.MONEY,true,1999-01-04,2026-10-16,7116,,
+fx_or_rate,ECBEURDKK.MONEY,true,1999-01-04,2026-10-16,7116,,
+fx_or_rate,ECBEUREEK.MONEY,true,1999-01-04,2026-10-16,7116,,
+fx_or_rate,ECBEURGBP.MONEY,true,1999-01-04,2026-10-16,7116,,
+fx_or_rate,ECBEURHKD.MONEY,true,1999-01-04,2026-10-16,7116,,
+fx_or_rate,ECBEURHRK.MONEY,true,1999-01-04,2026-10-16,7116,,
+fx_or_rate,ECBEURHUF.MONEY,true,1999-01-04,2026-10-16,7116,,
+fx_or_rate,ECBEURIDR.MONEY,true,1999-01-04,2026-10-16,7116,,
+fx_or_rate,ECBEURILS.MONEY,true,1999-01-04,2026-10-16,7116,,
+fx_or_rate,ECBEURINR.MONEY,true,1999-01-04,2026-10-16,7116,,
+fx_or_rate,ECBEURISK.MONEY,true,1999-01-04,2026-10-16,7116,,
+fx_or_rate,ECBEURJPY.MONEY,true,1999-01-04,2026-10-16,7116,,
+fx_or_rate,ECBEURKRW.MONEY,true,1999-01-04,2026-10-16,7116,,
+fx_or_rate,ECBEURLTL.MONEY,true,1999-01-04,2026-10-16,7116,,
+fx_or_rate,ECBEURLVL.MONEY,true,1999-01-04,2026-10-16,7116,,
+fx_or_rate,ECBEURMTL.MONEY,true,1999-01-04,2026-10-16,7116,,
+fx_or_rate,ECBEURMXN.MONEY,true,1999-01-04,2026-10-16,7116,,
+fx_or_rate,ECBEURMYR.MONEY,true,1999-01-04,2026-10-16,7116,,
+fx_or_rate,ECBEURNOK.MONEY,true,1999-01-04,2026-10-16,7116,,
+fx_or_rate,ECBEURNZD.MONEY,true,1999-01-04,2026-10-16,7116,,
+fx_or_rate,ECBEURPHP.MONEY,true,1999-01-04,2026-10-16,7116,,
+fx_or_rate,ECBEURPLN.MONEY,true,1999-01-04,2026-10-16,7116,,
+fx_or_rate,ECBEURROL.MONEY,true,1999-01-04,2026-10-16,7116,,
+fx_or_rate,ECBEURRON.MONEY,true,1999-01-04,2026-10-16,7116,,
+fx_or_rate,ECBEURRUB.MONEY,true,1999-01-04,2026-10-16,7116,,
+fx_or_rate,ECBEURSEK.MONEY,true,1999-01-04,2026-10-16,7116,,
+fx_or_rate,ECBEURSGD.MONEY,true,1999-01-04,2026-10-16,7116,,
+fx_or_rate,ECBEURSIT.MONEY,true,1999-01-04,2026-10-16,7116,,
+fx_or_rate,ECBEURSKK.MONEY,true,1999-01-04,2026-10-16,7116,,
+fx_or_rate,ECBEURTHB.MONEY,true,1999-01-04,2026-10-16,7116,,
+fx_or_rate,ECBEURTRL.MONEY,true,1999-01-04,2026-10-16,7116,,
+fx_or_rate,ECBEURTRY.MONEY,true,1999-01-04,2026-10-16,7116,,
+fx_or_rate,ECBEURUSD.MONEY,true,1999-01-04,2026-10-16,7116,,
+fx_or_rate,ECBEURZAR.MONEY,true,1999-01-04,2026-10-16,7116,,
+fx_or_rate,EFFR.MONEY,true,2018-07-25,2026-10-15,2065,,
+fx_or_rate,EONIA.MONEY,true,2000-01-03,2021-12-31,5635,,
+fx_or_rate,EURDKK.FOREX,true,1975-01-02,2026-10-16,13436,,
+fx_or_rate,EURGBP.FOREX,true,1986-05-07,2026-10-16,10612,,
+fx_or_rate,EURIBOR12M.MONEY,true,2000-01-03,2026-10-16,6868,,
+fx_or_rate,EURIBOR1M.MONEY,true,2000-01-03,2026-10-16,6868,,
+fx_or_rate,EURIBOR1W.MONEY,true,2000-01-03,2026-10-16,6868,,
+fx_or_rate,EURIBOR3M.MONEY,true,2000-01-03,2026-10-16,6868,,
+fx_or_rate,EURIBOR6M.MONEY,true,2000-01-03,2026-10-16,6868,,
+fx_or_rate,EURNOK.FOREX,true,1975-01-02,2026-10-16,12552,,
+fx_or_rate,EURSEK.FOREX,true,1975-01-02,2026-10-16,13439,,
+fx_or_rate,EURUSD.FOREX,true,1975-01-02,2026-10-16,12622,,
+fx_or_rate,GBPUSD.FOREX,true,2002-05-06,2026-10-16,8203,,
+fx_or_rate,LIBORUSD12M.MONEY,true,2000-01-04,2023-06-30,5857,,
+fx_or_rate,LIBORUSD1M.MONEY,true,2013-12-31,2023-07-06,2380,,
+fx_or_rate,LIBORUSD1W.MONEY,true,2013-12-31,2021-12-31,2003,,
+fx_or_rate,LIBORUSD2M.MONEY,true,2013-12-31,2021-12-31,2004,,
+fx_or_rate,LIBORUSD3M.MONEY,true,2000-01-04,2024-09-30,6179,,
+fx_or_rate,LIBORUSD6M.MONEY,true,2013-12-31,2023-07-06,2380,,
+fx_or_rate,LIBORUSDON.MONEY,true,2013-12-31,2023-06-30,2357,,
+fx_or_rate,NZDUSD.FOREX,true,1971-01-05,2026-10-16,14840,,
+fx_or_rate,USDCAD.FOREX,true,1971-01-04,2026-10-16,12477,,
+fx_or_rate,USDCHF.FOREX,true,1971-01-04,2026-10-16,12480,,
+fx_or_rate,USDDKK.FOREX,true,1971-01-04,2026-10-16,12485,,
+fx_or_rate,USDJPY.FOREX,true,1971-01-04,2026-10-16,12391,,
+fx_or_rate,USDNOK.FOREX,true,1971-01-04,2026-10-16,12488,,
+fx_or_rate,USDSEK.FOREX,true,1971-01-04,2026-10-16,12488,,

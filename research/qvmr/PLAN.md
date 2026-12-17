@@ -17,9 +17,9 @@ This file is the working plan. Each step updates the status table and the log at
 | S6 | Price quality and corporate actions | done | `price_quality_by_year.csv`, `price_breaks.csv` |
 | S7 | Point-in-time fundamentals | done | `fundamentals_pit_by_year.csv` |
 | S8 | FX and benchmark inventory | done | `benchmarks_fx_inventory.csv` |
-| S9 | yfinance and EODHD splice check | paused (awaiting metered-data OK) | `yf_eodhd_overlap.csv` |
+| S9 | yfinance and EODHD splice check | done (1,775-symbol subset) | `yf_eodhd_overlap.csv` |
 | S10 | App code audit (PRT-64, DEC-16, BKT-01, DAT-39 to 42) | done | `app_audit.md` (4 pass, gaps F-1 to F-3) |
-| S11 | Grades, go/no-go, report | in progress (tables done; report awaits S9 decision) | `report_tables.md`, `DATA_INTEGRITY_REPORT.md` |
+| S11 | Grades, go/no-go, report | done | `report_tables.md`, `DATA_INTEGRITY_REPORT.md` |
 
 ## 1. Scope
 
@@ -227,3 +227,9 @@ S8 0.25, S9 0.4, S10 1.0, S11 0.6.
   (`sp500`-only via `price_quality_by_year.csv`) and M5 (`terminal || !matched` union across 31 overlapping rows);
   `report_tables.md` regenerated (grades: D/D, D/D, D/D, C/C, C/C). Paused before S9 `splice` pending owner
   metered-data OK. Handoff: `.git/etf-control/HANDOFF-QVMR-20261217.md` in the main checkout.
+- 2026-12-17 (resume): owner selected Option 2 (cached 1,775-symbol subset) for S9 on metered data. Extracted
+  `membership::audit_symbols()`, added `--audit-subset` (with unknown-flag guard) and fixed old-layout `nth(5)`
+  symbol parsing in `splice.rs` (2 new unit tests failed before fix). `splice --audit-subset` read 2,496/2,496
+  members (0 unreadable, 27.9 s, C: 87.90 → 87.95 GB): 4,102 Yahoo symbols → 626 mapped, 0 missing EODHD,
+  625 compared (624 US, 1 EU `ABF.LSE`), 446,564 return days, 133 > 0.1 % (0.0298 %; 522/625 zero disagreements;
+  `AAPL`/`XOM` 720/720 agree). Wrote `DATA_INTEGRITY_REPORT.md` (S11). Stage 1 complete; stopped at Stage 1 gate.

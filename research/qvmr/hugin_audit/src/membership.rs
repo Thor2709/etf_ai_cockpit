@@ -240,15 +240,7 @@ fn read(symbols: &HashSet<String>) -> Data {
     d
 }
 
-pub fn run() {
-    let rows = master::load();
-    let by_symbol: HashMap<&str, &HashMap<String, String>> = rows.iter().map(|r| (r["symbol"].as_str(), r)).collect();
-    let (intervals, last_snapshot) = fja();
-    let removals = wiki();
-    eprintln!("fja: {} intervals, last snapshot {}; wikipedia: {} removals", intervals.len(), pq::iso(last_snapshot), removals.len());
-
-    // samples of priced stocks for broad price quality (fixed seed, sorted lists)
-    let sp_symbols: HashSet<String> = intervals.iter().map(|i| eodhd_symbol(&i.ticker)).collect();
+fn sample_pools(rows: &[HashMap<String, String>], sp_symbols: &HashSet<String>) -> (Vec<String>, Vec<String>, HashSet<String>) {
     let pick = |filter: &dyn Fn(&HashMap<String, String>) -> bool| -> Vec<String> {
         let mut pool: Vec<String> = rows
             .iter()
@@ -261,10 +253,32 @@ pub fn run() {
     };
     let us_sample = pick(&|r| listings::venue(r) == "US-major");
     let eu_sample = pick(&|r| EUROPE.contains(&r["exchange"].as_str()));
-    let mut wanted: HashSet<String> = sp_symbols.iter().filter(|s| by_symbol.contains_key(s.as_str())).cloned().collect();
+    let present: HashSet<&str> = rows.iter().map(|r| r["symbol"].as_str()).collect();
+    let mut wanted: HashSet<String> = sp_symbols.iter().filter(|s| present.contains(s.as_str())).cloned().collect();
     wanted.extend(us_sample.iter().cloned());
     wanted.extend(eu_sample.iter().cloned());
     wanted.insert("SPY.US".into());
+    (us_sample, eu_sample, wanted)
+}
+
+/// Exact symbol set read by `members` (fja S&P 500 present in master + US/EU samples + SPY.US).
+pub fn audit_symbols() -> HashSet<String> {
+    let rows = master::load();
+    let (intervals, _) = fja();
+    let sp_symbols: HashSet<String> = intervals.iter().map(|i| eodhd_symbol(&i.ticker)).collect();
+    sample_pools(&rows, &sp_symbols).2
+}
+
+pub fn run() {
+    let rows = master::load();
+    let by_symbol: HashMap<&str, &HashMap<String, String>> = rows.iter().map(|r| (r["symbol"].as_str(), r)).collect();
+    let (intervals, last_snapshot) = fja();
+    let removals = wiki();
+    eprintln!("fja: {} intervals, last snapshot {}; wikipedia: {} removals", intervals.len(), pq::iso(last_snapshot), removals.len());
+
+    // samples of priced stocks for broad price quality (fixed seed, sorted lists)
+    let sp_symbols: HashSet<String> = intervals.iter().map(|i| eodhd_symbol(&i.ticker)).collect();
+    let (us_sample, eu_sample, wanted) = sample_pools(&rows, &sp_symbols);
     let data = read(&wanted);
 
     let spy: Vec<i32> = data.prices.get("SPY.US").expect("SPY.US prices").iter().map(|p| p.0).collect();

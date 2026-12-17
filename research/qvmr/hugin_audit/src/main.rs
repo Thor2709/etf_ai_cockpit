@@ -179,7 +179,12 @@ fn main() {
         Some("listings") => listings::run(),
         Some("members") => membership::run(),
         Some("bench") => splice::bench(),
-        Some("splice") => splice::splice(),
+        Some("splice") => {
+            if let Some(flag) = args.get(1) {
+                assert_eq!(flag, "--audit-subset", "unknown splice flag: {flag}");
+            }
+            splice::splice(args.get(1).is_some());
+        }
         Some("grade") => grade::run(),
         Some("find") => {
             use std::io::BufRead;

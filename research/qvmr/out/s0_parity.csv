@@ -1,0 +1,13 @@
+member,dataset,index_rows,local_header,size,rows_read,ok
+data_private/eodhd/data04/normalised/daily/v2/XOM.US/year=2025/e3e44169700339c2d6d42a82a13f5d996cafba969190ac975ebe77cb6efa568f.parquet,daily,250,23719547243,11574,250,true
+data_private/eodhd/data04/normalised/daily/v2/XOM.US/year=2026/e3e44169700339c2d6d42a82a13f5d996cafba969190ac975ebe77cb6efa568f.parquet,daily,199,23719536909,10169,199,true
+data_private/eodhd/data04/normalised/dividends/v2/TOTG.OL/de107db486fad46a1b6b190923517205b9b2ccd753a6c626d20a37561b10b114.parquet,dividends,27,23452243869,3759,27,true
+data_private/eodhd/data04/normalised/dividends/v2/XOM.US/e21bc148a5ba89420cf6ce723fceece08a8762aa3c9e38cb56211a5bb2c3e8d7.parquet,dividends,228,23452235386,8324,228,true
+data_private/eodhd/data04/normalised/fundamentals/v2/symbol=0ITV.LSE/statements/9a1889d546d4566ec91a5f3a7821b8014a68144f3d8813c80d4d85c607828d29.parquet,fundamentals,8970,23287167595,26552,8970,true
+data_private/eodhd/data04/normalised/fundamentals/v2/symbol=BPAT.BA/attributes/cc09c145638e7c09a5b79f00027fda5625ce109079f54ecde0bfeeffe5d841d5.parquet,fundamentals,702,22666951588,6605,702,true
+data_private/eodhd/data04/normalised/gap_daily/v2/symbol=ZZMS.STU/year=2026/f5bc588e67c14d68852038e33744f3ccf91d85cc07fd86aa33656b95a347b5b6.parquet,gap_daily,20,21144159992,4399,20,true
+data_private/eodhd/data04/normalised/gap_daily/v2/symbol=ZZZOF.US/year=2026/363572b3500be106f24d9cf6c48c6fbd65057861384e24058de1909a27c0d1e3.parquet,gap_daily,20,21144155922,3892,20,true
+data_private/eodhd/data04/normalised/splits/v2/TOTG.OL/e0f46da0dbc2e4094deb6f29af757b554a2573557e8c29dcd5bed0667977126d.parquet,splits,4,20371179299,2306,4,true
+data_private/eodhd/data04/normalised/splits/v2/XOM.US/3b20c8b43ec8c686d8b0e8bae77eada8815b0677c53a5c444ba6365cd252d00d.parquet,splits,5,20371176536,2607,5,true
+data_private/eodhd/data04/normalised/symbols/BC/34934c7070d96426e019562ab3aaa3d504e23d969505bfb345ac399df5127851.parquet,symbols,74,20370806084,6922,74,true
+data_private/eodhd/data04/normalised/symbols/LUSE/ff58a252f42d5df6ceef7becf59b1426505980346c700d69fe3d56344c26e969.parquet,symbols,21,20362061238,4084,21,true

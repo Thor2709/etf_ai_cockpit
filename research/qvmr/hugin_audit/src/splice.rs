@@ -73,7 +73,23 @@ fn eodhd_of_yahoo(y: &str) -> Option<String> {
     }
 }
 
-pub fn splice() {
+fn member_symbol(path: &str) -> Option<&str> {
+    let comps: Vec<&str> = path.split('/').collect();
+    comps.iter().find_map(|c| c.strip_prefix("symbol=")).or_else(|| {
+        let v2 = comps.iter().position(|c| *c == "v2")?;
+        comps.get(v2 + 1).copied()
+    })
+}
+
+fn filter_pairs(pairs: Vec<(String, String)>, allowed: Option<&HashSet<String>>) -> Vec<(String, String)> {
+    match allowed {
+        Some(set) => pairs.into_iter().filter(|(_, e)| set.contains(e)).collect(),
+        None => pairs,
+    }
+}
+
+pub fn splice(audit_subset: bool) {
+    let allowed = audit_subset.then(crate::membership::audit_symbols);
     // yfinance adjusted closes from 2024 on, by Yahoo symbol
     let reader = SerializedFileReader::new(File::open(YF_PRICES).expect("root-ae prices")).unwrap();
     let mut yf: HashMap<String, Vec<(i32, f64)>> = HashMap::new();
@@ -90,19 +106,25 @@ pub fn splice() {
         }
     });
     assert_eq!(undated, 0, "yfinance rows with an unreadable date");
-    let pairs: Vec<(String, String)> = yf.keys().filter_map(|y| eodhd_of_yahoo(y).map(|e| (y.clone(), e))).collect();
+    let pairs = filter_pairs(yf.keys().filter_map(|y| eodhd_of_yahoo(y).map(|e| (y.clone(), e))).collect(), allowed.as_ref());
     let wanted_syms: HashSet<&str> = pairs.iter().map(|p| p.1.as_str()).collect();
     let members: HashSet<String> = cache_names(|n| {
         n.contains("/normalised/") && (n.contains("/daily/v2/") || n.contains("/gap_daily/v2/")) && n.ends_with(".parquet")
             && ["year=2024/", "year=2025/", "year=2026/"].iter().any(|y| n.contains(y))
-            && n.split('/').find_map(|c| c.strip_prefix("symbol=")).or_else(|| n.split('/').nth(5)).is_some_and(|s| wanted_syms.contains(s))
+            && member_symbol(n).is_some_and(|s| wanted_syms.contains(s))
     })
     .into_iter()
     .collect();
+    eprintln!(
+        "splice: {} members for {} mapped symbols (audit_subset={audit_subset}{})",
+        members.len(),
+        wanted_syms.len(),
+        allowed.as_ref().map_or(String::new(), |a| format!(", allowed={}", a.len()))
+    );
     let found = archive::lookup(&out_dir().join("cache").join("zip_dir.tsv.zst"), &members);
     let mut eod: HashMap<String, BTreeMap<i32, f64>> = HashMap::new();
     archive::for_each_member(&found, |name, data| {
-        let sym = name.split('/').find_map(|c| c.strip_prefix("symbol=")).or_else(|| name.split('/').nth(5)).unwrap().to_string();
+        let sym = member_symbol(name).unwrap().to_string();
         let v = eod.entry(sym).or_default();
         pq::rows(&pq::open_bytes(data), &["date", "adjusted_close"], |r| {
             if let (Some(d), Some(a)) = (pq::day(r[0]), pq::x(r[1])) {
@@ -137,4 +159,29 @@ pub fn splice() {
     }
     eprintln!("splice: {} yahoo symbols, {} mapped, {unmatched} mapped without EODHD data, {n_inst} compared, {n_days} return days, {n_bad} > 0.1 %",
         yf.len(), pairs.len());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn member_symbol_handles_old_and_new_layout() {
+        assert_eq!(
+            member_symbol("data_private/eodhd/data04/normalised/daily/v2/AAPL.US/year=2025/x.parquet"),
+            Some("AAPL.US")
+        );
+        assert_eq!(
+            member_symbol("data_private/eodhd/data04/normalised/daily/v2/symbol=MSFT.US/year=2025/x.parquet"),
+            Some("MSFT.US")
+        );
+    }
+
+    #[test]
+    fn filter_pairs_restricts_to_allowed_subset() {
+        let pairs = vec![("AAPL".into(), "AAPL.US".into()), ("XYZ".into(), "XYZ.US".into())];
+        let allowed: HashSet<String> = ["AAPL.US".into()].into_iter().collect();
+        assert_eq!(filter_pairs(pairs.clone(), Some(&allowed)), vec![("AAPL".into(), "AAPL.US".into())]);
+        assert_eq!(filter_pairs(pairs.clone(), None), pairs);
+    }
 }
