@@ -308,8 +308,10 @@ def _eps_proves_common(period: sm.Period, income: float, currency: str) -> bool:
     return abs(implied - income) <= _EPS_PROOF_TOLERANCE * abs(income)
 
 
-def _ordinary_income(window: sm.Window) -> tuple[float | None, str | None]:
-    """Earnings of the ordinary shareholders for one flow window (IAS 33.12-14, ASC 260-10-45-11)."""
+def _ordinary_income(window: sm.Window, known: Sequence[sm.Period] = ()) -> tuple[float | None, str | None]:
+    """Earnings of the ordinary shareholders for one flow window (IAS 33.12-14, ASC 260-10-45-11).
+
+    ``known`` gives the fiscal years whose EPS proof also covers their own fourth quarter."""
 
     def reported(period: sm.Period, name: str) -> float | None:
         if not period.usable(name) or str(period.values.get(f"__currency_{name}") or period.currency) != window.currency:
@@ -333,8 +335,11 @@ def _ordinary_income(window: sm.Window) -> tuple[float | None, str | None]:
             total += income - dividend
         elif _preferred(period) == 0.0 and _temporary_equity_is_zero(period):
             total += income                         # (c) no preferred stock and no temporary equity on this balance
-        elif _eps_proves_common(period, income, window.currency):
-            total += income                         # (d) the filer's diluted EPS: no claim reduced the income to common
+        elif _eps_proves_common(period, income, window.currency) or (
+                period.period_type == "Q" and not period.usable("eps_diluted") and any(
+                    year.period_type == "FY" and year.period_end == period.period_end and year.usable("net_income_parent")
+                    and _eps_proves_common(year, float(year.values["net_income_parent"]), window.currency) for year in known)):
+            total += income                         # (d) the filer's diluted EPS (of the year, for a derived fourth quarter)
         else:
             return None, (f"preferred_claim_unverified: no income available to common shareholders, no preferred dividend and no proof "
                           f"of a zero preferred and temporary-equity claim for the period ending {end}")
@@ -1048,7 +1053,7 @@ class _Builder:
         revenue_window = self.window("revenue")
         equity = sm.latest_balance(self.known, ["equity_parent"])
         preferred = None if equity is None else _preferred(equity)
-        ordinary, ordinary_reason = (None, None) if ni_window is None else _ordinary_income(ni_window)
+        ordinary, ordinary_reason = (None, None) if ni_window is None else _ordinary_income(ni_window, self.known_with_parent_income)
         self.multiple("pe", mcap, ni_window, "net_income_parent", _PE_FORMULA, "ordinary earnings", denominator=ordinary, denominator_reason=ordinary_reason)
         self.multiple("ev_ebit", ev, ebit_window, "ebit", "EV / EBIT", "EBIT")
         self.multiple("ev_sales", ev, revenue_window, "revenue", "EV / revenue", "revenue")
@@ -1450,7 +1455,7 @@ class _Builder:
             return None
         if (when - window.end).days > self.stale_days or sm.share_count_is_stale(balance, moment, self.stale_days):
             return None
-        income, _ = _ordinary_income(window)
+        income, _ = _ordinary_income(window, known)
         price, _ = sm.to_currency(close, self.market.price_currency or "", window.currency, fx_rate=None, minor_units=self.minor)
         shares = balance.values["shares_outstanding"]
         market = self.market
@@ -1495,7 +1500,7 @@ class _Builder:
         if window is not None:
             income = sm.window_sum(window, "net_income_parent")
             dividends = sm.window_sum(window, "dividends_paid")
-            ordinary, _ = _ordinary_income(window)
+            ordinary, _ = _ordinary_income(window, self.known)
             if ordinary is not None and ordinary > 0 and dividends is not None:
                 if income is not None and ordinary < income:  # a prior claim took part of the parent income
                     payout_reason = "payout_scope_unverified: dividends paid may include preferred dividends"
