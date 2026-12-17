@@ -49,8 +49,9 @@ def run_morning_fill(root: Path, *, now: datetime | None = None) -> dict[str, ob
     clock = _now() if now is None else now.astimezone(timezone.utc)
     session = clock.date()
     result: dict[str, object] = {
-        "status": "skipped", "reason": None, "session_date": session.isoformat(), "requested": [], "observed": [],
-        "missing": [], "known_at": None, "execution_allowed": False,
+        "status": "skipped", "reason": None, "session_date": session.isoformat(), "fill_time": None,
+        "requested": [], "observed": [], "missing": [], "known_at": None, "bar_known_at": {},
+        "execution_allowed": False,
     }
     if not load_settings_bundle(root).controls.paper.enabled:
         return {**result, "reason": "paper_disabled"}
@@ -63,6 +64,7 @@ def run_morning_fill(root: Path, *, now: datetime | None = None) -> dict[str, ob
     if expected_session_dates(session, session, BENCHMARK_CALENDAR).empty:
         return {**result, "reason": "not_a_session"}
     fill_time = _fill_datetime(config, session)
+    result["fill_time"] = fill_time.astimezone(timezone.utc).isoformat()
     if clock >= fill_time:
         return {**result, "reason": "fill_time_passed"}
     try:
@@ -72,7 +74,20 @@ def run_morning_fill(root: Path, *, now: datetime | None = None) -> dict[str, ob
         fetched = _provider(root).fetch_prices(ids, session, session + timedelta(days=1))
         known_at = _now() if now is None else clock  # the values are in hand from here on
         frame = _observations(fetched.data, session, known_at, fetched.provider_name)
-        result.update(requested=ids, observed=sorted(frame["instrument_id"]), known_at=known_at.isoformat())
+        bar_known_at = (
+            {
+                str(instrument): pd.Timestamp(stamp).tz_convert(timezone.utc).isoformat()
+                for instrument, stamp in frame.groupby("instrument_id", sort=True)["known_at"].max().items()
+            }
+            if not frame.empty
+            else {}
+        )
+        result.update(
+            requested=ids,
+            observed=sorted(frame["instrument_id"]),
+            known_at=known_at.isoformat(),
+            bar_known_at=bar_known_at,
+        )
         result["missing"] = sorted(set(ids) - set(frame["instrument_id"]))
         if frame.empty:
             return {**result, "status": "failed", "reason": f"no session bar returned: {str(fetched.message)[:200]}"}
