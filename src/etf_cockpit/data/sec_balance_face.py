@@ -151,12 +151,14 @@ def refresh_balance_faces(
         pool.shutdown(cancel_futures=True)
     if not added:
         return 0
-    frame, count = stored, 0
+    new: list[dict[str, Any]] = []  # per instrument on its own rows; the store is concatenated once (as the weekly refresh)
     for instrument_id in dict.fromkeys(row["instrument_id"] for row in added):
-        frame, appended = store.append_period_rows(frame, instrument_id, [row for row in added if row["instrument_id"] == instrument_id])
-        count += appended
-    store._write(paths["periods"], frame)
-    return count
+        mine = by_id.get_group(instrument_id)
+        combined, appended = store.append_period_rows(mine, instrument_id, [row for row in added if row["instrument_id"] == instrument_id])
+        new.extend(combined.iloc[len(combined) - appended:].to_dict("records") if appended else [])
+    if new:
+        store._write(paths["periods"], store._concat([stored, pd.DataFrame(new, columns=store.PERIOD_COLUMNS)], store.PERIOD_COLUMNS))
+    return len(new)
 
 
 def _linkbase(provider: Any, cik: str, accession: str) -> bytes | None:
