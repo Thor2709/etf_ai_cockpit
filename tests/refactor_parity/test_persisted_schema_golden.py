@@ -36,10 +36,10 @@ def test_persisted_schema_golden_covers_the_required_families(pipeline_capture: 
         "data/features/features_daily.parquet",
         "data/features/features_daily.parquet.meta.json",
         "data/derived/scoreboard.parquet",
-        "data/derived/run_manifests/backtest__s93ac25467ed5.json",
+        "data/derived/run_manifests/backtest__s915f1ae13196.json",
     ):
         assert required in files, required
-    manifest = section["files"]["data/derived/run_manifests/backtest__s93ac25467ed5.json"]
+    manifest = section["files"]["data/derived/run_manifests/backtest__s915f1ae13196.json"]
     assert ["dataset:prices", "dataset", "1.0.0"] in manifest["dataset_tuples"]
     assert section["forecast_file"]["present"] is True
 
