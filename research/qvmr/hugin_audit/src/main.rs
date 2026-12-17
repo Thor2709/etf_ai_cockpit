@@ -6,6 +6,8 @@
 
 mod archive;
 mod etf_audit;
+mod etf_backtest;
+mod etf_infer;
 mod grade;
 mod listings;
 mod master;
@@ -196,6 +198,12 @@ fn main() {
         }
         Some("grade") => grade::run(),
         Some("etf-audit") => etf_audit::run(),
+        Some("etf-backtest") => {
+            if let Some(flag) = args.get(1) {
+                assert_eq!(flag, "--include-outer", "unknown etf-backtest flag: {flag}");
+            }
+            etf_backtest::run(args.get(1).is_some());
+        }
         Some("find") => {
             use std::io::BufRead;
             let reader = std::io::BufReader::new(zstd::stream::read::Decoder::new(File::open(cache()).unwrap()).unwrap());
