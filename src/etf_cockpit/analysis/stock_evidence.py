@@ -246,6 +246,7 @@ _PB_FORMULA = "market cap / (parent equity - preferred equity)"
 _PE_FORMULA = "market cap / income available to ordinary shareholders"
 _EY_FORMULA = "income available to ordinary shareholders / market cap"
 _CLAIMS_TOLERANCE = 1e-6  # share of total assets: above provider float noise, below any material claim
+_EPS_PROOF_TOLERANCE = 0.005  # share of parent income: above cent rounding of EPS, below the smallest preferred claim seen (0.9 %)
 
 
 def _preferred(period: sm.Period) -> float | None:
@@ -297,6 +298,16 @@ def _temporary_equity_is_zero(period: sm.Period) -> bool:
     return period.usable("minority_interest") and abs(outside - float(period.values["minority_interest"])) <= tolerance
 
 
+def _eps_proves_common(period: sm.Period, income: float, currency: str) -> bool:
+    """True when diluted EPS x diluted shares equals net income to parent (ASC 260-10-45-11 numerator)."""
+    if not (period.usable("eps_diluted") and period.usable("shares_diluted")) or income == 0.0:
+        return False
+    if str(period.values.get("__currency_eps_diluted") or period.currency) not in (currency, f"{currency}/shares"):
+        return False
+    implied = float(period.values["eps_diluted"]) * float(period.values["shares_diluted"])
+    return abs(implied - income) <= _EPS_PROOF_TOLERANCE * abs(income)
+
+
 def _ordinary_income(window: sm.Window) -> tuple[float | None, str | None]:
     """Earnings of the ordinary shareholders for one flow window (IAS 33.12-14, ASC 260-10-45-11)."""
 
@@ -322,6 +333,8 @@ def _ordinary_income(window: sm.Window) -> tuple[float | None, str | None]:
             total += income - dividend
         elif _preferred(period) == 0.0 and _temporary_equity_is_zero(period):
             total += income                         # (c) no preferred stock and no temporary equity on this balance
+        elif _eps_proves_common(period, income, window.currency):
+            total += income                         # (d) the filer's diluted EPS: no claim reduced the income to common
         else:
             return None, (f"preferred_claim_unverified: no income available to common shareholders, no preferred dividend and no proof "
                           f"of a zero preferred and temporary-equity claim for the period ending {end}")

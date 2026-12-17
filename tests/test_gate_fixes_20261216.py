@@ -313,3 +313,31 @@ def test_fix5_cik_targets_take_the_latest_snapshot_cik(tmp_path) -> None:
     store._write(store.store_paths(tmp_path)["snapshots"], pd.DataFrame(rows, columns=store.SNAPSHOT_COLUMNS))
     assert cik_targets(tmp_path) == {"AMD": "2488"}
     assert cik_targets(tmp_path, {"SAP"}) == {}
+
+
+# --- fix A (T-J08c): the EPS identity proves that no claim reduced the income to common ----------------------------------
+
+
+def _unproven_claims(eps_factor: float | None):
+    from tests.test_stock_evidence import _period
+
+    periods = []
+    for year in (2022, 2023, 2024, 2025):
+        period = _period(year)
+        values = {k: v for k, v in period.values.items() if k != "preferred_equity"}  # no proof of a zero preferred claim
+        values.update(temporary_equity=25.0, shares_diluted=10.0)  # redeemable non-controlling interest on the face
+        if eps_factor is not None:
+            values["eps_diluted"] = round(values["net_income_parent"] * eps_factor / 10.0, 2)
+        periods.append(type(period)(period.period_end, "FY", period.known_at, period.currency, period.source, values,
+                                    field_sources=period.field_sources))
+    return periods
+
+
+def test_fixA_diluted_eps_times_diluted_shares_equal_to_parent_income_proves_income_to_common() -> None:
+    from tests.test_stock_evidence import _evidence
+
+    assert _evidence(_unproven_claims(None)).metrics["earnings_yield"].value is None  # no EPS: the claim stays unverified
+    ev = _evidence(_unproven_claims(1.0))
+    assert ev.metrics["earnings_yield"].value == pytest.approx(100.0 * 1.1**3 / 500.0)
+    # EPS 3 % below parent income per share: a claim (e.g. a preferred dividend) reduced the income to common
+    assert _evidence(_unproven_claims(0.97)).metrics["earnings_yield"].value is None
