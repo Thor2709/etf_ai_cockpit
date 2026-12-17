@@ -247,6 +247,7 @@ _PE_FORMULA = "market cap / income available to ordinary shareholders"
 _EY_FORMULA = "income available to ordinary shareholders / market cap"
 _CLAIMS_TOLERANCE = 1e-6  # share of total assets: above provider float noise, below any material claim
 _EPS_PROOF_TOLERANCE = 0.005  # share of parent income: above cent rounding of EPS, below the smallest preferred claim seen (0.9 %)
+_SMALLEST_CLAIM = 0.009  # share of parent income: a proof whose rounding bound reaches it cannot rule a claim out
 
 
 def _preferred(period: sm.Period) -> float | None:
@@ -288,7 +289,10 @@ def _claims_outside_parent_equity(period: sm.Period) -> tuple[float | None, str 
 def _temporary_equity_is_zero(period: sm.Period) -> bool:
     """True only when the balance proves that no temporary (mezzanine) equity exists."""
     if period.usable("temporary_equity"):
-        return float(period.values["temporary_equity"]) == 0.0  # stated on the face (a face without the line states zero)
+        if float(period.values["temporary_equity"]) != 0.0:
+            return False
+        if not all(period.usable(name) for name in ("total_assets", "total_liabilities", "equity_parent")):
+            return True  # stated zero on the face (a face without the line states zero) and no identity to check it against
     outside, _ = _claims_outside_parent_equity(period)
     if outside is None:
         return False
@@ -307,7 +311,9 @@ def _eps_proves_common(period: sm.Period, income: float, currency: str) -> bool:
         return False
     implied = float(period.values["eps_basic"]) * float(period.values["shares_basic"])
     shares = float(period.values["shares_basic"])
-    # EPS is reported in cents: half a cent per share is the rounding bound
+    # EPS is reported in cents: half a cent per share is the rounding bound; at a small EPS it is too wide to prove anything
+    if 0.005 * shares >= _SMALLEST_CLAIM * abs(income):
+        return False
     return abs(implied - income) <= max(_EPS_PROOF_TOLERANCE * abs(income), 0.005 * shares)
 
 
@@ -550,11 +556,13 @@ class _Builder:
             provider = market.shares_fallback
             if market.splits_evidenced_from is not None and market.price_date is not None:
                 # the filed count is dated by its filing; the price is as traded on the price date: put both on one share basis
-                if balance.period_end < market.splits_evidenced_from:
+                # a weighted count is restated for splits up to its filing (ASC 260-10-55-12): its basis is the filing date
+                basis = balance.known_at.date() if field == "shares_diluted" else balance.period_end
+                if basis < market.splits_evidenced_from:
                     self.share_count_reason = "split history is not evidenced since the filed share count's date, so its share basis is unverified"
                     self.notes.append(self.share_count_reason + "; market capitalization is unavailable.")
                     return None, None, None
-                filed *= sm.split_factor(market.splits, balance.period_end, market.price_date)
+                filed *= sm.split_factor(market.splits, basis, market.price_date)
                 if provider and market.shares_fallback_known_at is not None:
                     # the provider count is dated by its snapshot: put it on the same price-date basis
                     provider *= sm.split_factor(market.splits, market.shares_fallback_known_at.date(), market.price_date)

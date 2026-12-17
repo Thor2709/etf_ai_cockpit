@@ -54,13 +54,13 @@ pub fn face_of(doc: &[u8]) -> (bool, bool, bool, bool) {
             close.extend_from_slice(name);
             find(doc, &close, at).unwrap_or(doc.len())
         };
-        if !contains_any(&compact, &["balancesheet", "financialposition", "statementofcondition"])
+        if !contains_any(&compact, &["balancesheet", "financialposition", "statementofcondition", "statementsofcondition", "financialcondition"])
             || contains_any(&role, &["parenthetical", "details", "tables", "policies"])
         {
             at = body_end;
             continue;
         }
-        let (mut temp, mut pref, mut nci) = (false, false, false);
+        let (mut temp, mut pref, mut nci, mut total) = (false, false, false, false);
         let mut pos = at;
         while let Some(h) = find(&doc[..body_end], b"href=\"", pos) {
             let end = find(doc, b"\"", h + 6).unwrap_or(body_end);
@@ -72,12 +72,17 @@ pub fn face_of(doc: &[u8]) -> (bool, bool, bool, bool) {
             if concept.ends_with("Abstract") {
                 continue;
             }
+            // the face carries a balance total; a note role (offsetting, text blocks) does not
+            total |= concept == "Assets" || concept == "LiabilitiesAndStockholdersEquity";
             let lower = concept.to_ascii_lowercase();
             temp |= contains_any(&lower, &["temporaryequity", "redeemable", "mezzanine"]);
             pref |= lower.contains("preferred");
             nci |= contains_any(&lower, &["minorityinterest", "noncontrolling"]);
         }
-        return (true, temp, pref, nci);
+        if total {
+            return (true, temp, pref, nci);
+        }
+        at = body_end;
     }
     (false, false, false, false)
 }

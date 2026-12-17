@@ -187,10 +187,12 @@ def _face_oracle(document: bytes) -> tuple[bool, bool, bool, bool]:
     text = document.decode("utf-8", "replace")
     pattern = r'<(?:[\w.-]+:)?presentationLink\b[^>]*?\brole="([^"]+)"[^>]*>(.*?)</(?:[\w.-]+:)?presentationLink>'
     for role, body in re.findall(pattern, text, re.S):
-        if re.search("balancesheet|financialposition|statementofcondition", role.replace("_", "").lower()) and not re.search(
-                "parenthetical|details|tables|policies", role.lower()):
+        if re.search("balancesheet|financialposition|statementofcondition|statementsofcondition|financialcondition",
+                     role.replace("_", "").lower()) and not re.search("parenthetical|details|tables|policies", role.lower()):
             concepts = [c.split("_", 1)[-1] for c in re.findall(r'href="[^"#]*#([^"]+)"', body)]
             concepts = [c for c in concepts if not c.endswith("Abstract")]
+            if not {"Assets", "LiabilitiesAndStockholdersEquity"} & set(concepts):
+                continue
             return (True, any(re.search("temporaryequity|redeemable|mezzanine", c, re.I) for c in concepts),
                     any(re.search("preferred", c, re.I) for c in concepts),
                     any(re.search("minorityinterest|noncontrolling", c, re.I) for c in concepts))
@@ -199,13 +201,13 @@ def _face_oracle(document: bytes) -> tuple[bool, bool, bool, bool]:
 
 _FACES = [
     _linkbase("http://abc.com/role/CONSOLIDATEDBALANCESHEETS", "us-gaap_LiabilitiesAndStockholdersEquity", "us-gaap_StockholdersEquity"),
-    _linkbase("http://abc.com/role/Consolidated_Balance_Sheets", "us-gaap_PreferredStockValue", "us-gaap_MinorityInterest", prefix=""),
-    _linkbase("http://abc.com/role/StatementOfFinancialPosition", "us-gaap_RedeemableNoncontrollingInterestEquityCarryingAmount"),
+    _linkbase("http://abc.com/role/Consolidated_Balance_Sheets", "us-gaap_PreferredStockValue", "us-gaap_MinorityInterest", "us-gaap_Assets", prefix=""),
+    _linkbase("http://abc.com/role/StatementOfFinancialPosition", "us-gaap_RedeemableNoncontrollingInterestEquityCarryingAmount", "us-gaap_Assets"),
     _linkbase("http://abc.com/role/BalanceSheetParenthetical", "us-gaap_PreferredStockSharesAuthorized"),
     _linkbase("http://abc.com/role/IncomeStatement", "us-gaap_Revenues"),
     _linkbase("http://abc.com/role/BalanceSheet", "us-gaap_TemporaryEquityAbstract", "us-gaap_Assets"),
     b"<xs:schema><xs:annotation><xs:appinfo>"
-    + _linkbase("http://abc.com/role/StatementOfCondition", "abc_MezzanineCapital")[21:] + b"</xs:appinfo></xs:annotation></xs:schema>",
+    + _linkbase("http://abc.com/role/StatementOfCondition", "abc_MezzanineCapital", "us-gaap_Assets")[21:] + b"</xs:appinfo></xs:annotation></xs:schema>",
 ]
 
 
@@ -380,10 +382,24 @@ def test_fixA_eps_rounded_to_the_cent_is_within_the_proof() -> None:
 
     def quarter(eps: float) -> sm.Period:
         return sm.Period(date(2026, 3, 31), "Q", datetime(2026, 5, 1, tzinfo=timezone.utc), "USD", "sec_edgar",
-                         {"net_income_parent": 2.0, "eps_basic": eps, "shares_basic": 10.0})
+                         {"net_income_parent": 7.04, "eps_basic": eps, "shares_basic": 10.0})
 
-    assert se._eps_proves_common(quarter(0.204), 2.0, "USD")      # 2 % off, but within half a cent per share
-    assert not se._eps_proves_common(quarter(0.21), 2.0, "USD")   # a full cent per share: a claim
+    assert se._eps_proves_common(quarter(0.70), 7.04, "USD")      # 0.57 % off: half a cent per share is 0.71 % of income
+    assert not se._eps_proves_common(quarter(0.71), 7.04, "USD")  # a full cent per share: a claim
+
+
+def test_review1_no_eps_proof_when_cent_rounding_could_hide_the_smallest_claim() -> None:
+    from datetime import datetime, timezone
+
+    from etf_cockpit.analysis import stock_evidence as se
+    from etf_cockpit.analysis import stock_metrics as sm
+
+    def year(eps: float, income: float) -> sm.Period:
+        return sm.Period(date(2025, 12, 31), "FY", datetime(2026, 2, 20, tzinfo=timezone.utc), "USD", "sec_edgar",
+                         {"net_income_parent": income, "eps_basic": eps, "shares_basic": 1e9})
+
+    assert not se._eps_proves_common(year(0.01, 14.9e6), 14.9e6, "USD")  # half a cent is a third of the income
+    assert not se._eps_proves_common(year(0.00, 4.9e6), 4.9e6, "USD")
 
 
 # --- share count: the provider count known at the decision is the last resort, checked against the provider cap ---------
@@ -488,3 +504,48 @@ def test_tail4_the_sec_parser_reads_basic_eps_and_basic_weighted_shares() -> Non
     payload["facts"]["us-gaap"]["WeightedAverageNumberOfSharesOutstandingBasic"] = {"units": {"shares": [_fact("2025-01-01", "2025-12-31", 40.0, "2026-02-10")]}}
     fy = _rows(payload)[("2025-12-31", "FY")]
     assert fy["eps_basic"] == 2.5 and fy["shares_basic"] == 40.0
+
+
+def test_review2_a_stated_zero_temporary_equity_does_not_override_a_balance_identity_that_shows_a_claim() -> None:
+    from datetime import datetime, timezone
+
+    from etf_cockpit.analysis import stock_evidence as se
+    from etf_cockpit.analysis import stock_metrics as sm
+
+    def balance(**extra: float) -> sm.Period:
+        return sm.Period(date(2025, 12, 31), "FY", datetime(2026, 2, 20, tzinfo=timezone.utc), "USD", "sec_edgar",
+                         {"total_assets": 10_000.0, "total_liabilities": 6_000.0, "temporary_equity": 0.0, "minority_interest": 0.0, **extra})
+
+    assert not se._temporary_equity_is_zero(balance(equity_parent=3_500.0))  # 500 sits outside parent equity
+    assert se._temporary_equity_is_zero(balance(equity_parent=4_000.0))      # the identity agrees with the face
+    assert se._temporary_equity_is_zero(sm.Period(date(2025, 12, 31), "FY", datetime(2026, 2, 20, tzinfo=timezone.utc), "USD",
+                                                  "sec_edgar", {"temporary_equity": 0.0}))  # no totals: the face zero stands
+
+
+def test_review3_the_face_is_a_role_with_a_balance_total_and_bank_titles_match() -> None:
+    import etf_kernels
+
+    offsetting = _linkbase("http://abc.com/role/BalanceSheetOffsetting", "us-gaap_OffsettingAssetsTableTextBlock")
+    condition = _linkbase("http://abc.com/role/ConsolidatedStatementsOfFinancialCondition", "us-gaap_Assets",
+                          "us-gaap_MinorityInterest", "us-gaap_TemporaryEquityCarryingAmountAttributableToParent")
+    plural = _linkbase("http://abc.com/role/ConsolidatedStatementsOfCondition", "us-gaap_Assets", "us-gaap_PreferredStockValue")
+    both = offsetting.replace(b"</link:linkbase>", b"") + condition[condition.index(b"<link:presentationLink"):]
+    docs = [offsetting, condition, plural, both]
+    flags = etf_kernels.balance_sheet_face(docs)
+    assert flags == [_face_oracle(document) for document in docs]
+    assert flags == [(False, False, False, False), (True, True, False, True), (True, False, True, False), (True, True, False, True)]
+
+
+def test_review4_a_weighted_diluted_count_is_split_adjusted_from_its_filing_not_its_period_end() -> None:
+    from datetime import datetime, timezone
+
+    from tests.test_stock_evidence import _evidence, _market
+
+    periods = _without_cover_count((2022, 2023, 2024, 2025))
+    filed = periods[-1].known_at.date()
+    # a 6:5 split after the year end and before the filing: the filed weighted count is already restated (ASC 260-10-55-12)
+    split = date.fromordinal(filed.toordinal() - 1)
+    assert periods[-1].period_end < split
+    market = _market(shares_fallback=10.5, shares_fallback_known_at=datetime(2026, 10, 8, tzinfo=timezone.utc),
+                     splits=((split, 1.2),), splits_evidenced_from=date(2020, 1, 1))
+    assert _evidence(periods, market).metrics["market_cap"].value == pytest.approx(500.0)
