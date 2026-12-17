@@ -428,3 +428,20 @@ def test_tail1_parent_income_is_consolidated_profit_less_the_non_controlling_sha
         MinorityInterest=[_fact(None, "2025-12-31", 100.0, "2026-02-10")],
     )).get(("2025-12-31", "FY"), {})
     assert "net_income_parent" not in other  # the two facts of different filings are not combined
+
+
+# --- tail fix 2: a quarter conflict within the filer's rounding (1.5 reporting units, at most 2 %) is not a conflict -----
+
+
+def test_tail2_rounding_to_whole_millions_is_not_a_quarter_conflict() -> None:
+    from tests.test_fund_p1_consistency import _fact, _payload, _rows
+
+    def q3(direct: float, scale: float = 1e6) -> dict:
+        facts = [_fact("2025-01-01", "2025-03-31", 100 * scale, "2025-05-01"), _fact("2025-01-01", "2025-06-30", 211 * scale, "2025-08-01"),
+                 _fact("2025-01-01", "2025-09-30", 300 * scale, "2025-11-01"), _fact("2025-07-01", "2025-09-30", direct * scale, "2025-11-01")]
+        return _rows(_payload(Revenues=facts))[("2025-09-30", "Q")]
+
+    rounded = q3(91.0)  # 300 - 211 = 89 vs 91 reported: 2.2 %, above the 2 % cap
+    assert "revenue" not in rounded
+    assert q3(90.0)["revenue"] == pytest.approx(90e6)  # 1.1 %, one unit: the reported quarter is taken
+    assert "revenue" not in q3(9.0, 1e7)  # values that only look rounded (multiples of 1e7): the 2 % cap still holds

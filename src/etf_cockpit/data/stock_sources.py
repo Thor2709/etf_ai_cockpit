@@ -567,6 +567,15 @@ def _line_items_join_existing_rows(parse: Callable[..., list[dict[str, Any]]]) -
 PARENT_FROM_CONSOLIDATED = "ProfitLoss-NetIncomeLossAttributableToNoncontrollingInterest"
 
 
+def _quarter_tolerance(pool: Sequence[float]) -> float:
+    """0.5 %, or the filer's rounding (1.5 reporting units: a power of ten every value is a multiple of), at most 2 %."""
+    largest = max(abs(item) for item in pool)
+    unit = 1.0
+    while unit < 1e9 and all(item % (unit * 10) == 0 for item in pool):
+        unit *= 10
+    return max(0.005 * largest, min(1.5 * unit, 0.02 * largest))
+
+
 @_line_items_join_existing_rows
 def parse_edgar_companyfacts(payload: Mapping[str, Any], config: Mapping[str, Any], *, source_ref: str,
                             preselected_vintage: bool = False) -> list[dict[str, Any]]:
@@ -810,7 +819,7 @@ def parse_edgar_companyfacts(payload: Mapping[str, Any], config: Mapping[str, An
         direct = [candidate for candidate in candidates if candidate["kind"] == "direct"]
         inferred = [candidate for candidate in candidates if candidate["kind"] == "inferred"]
         pool = [float(candidate["value"]) for candidate in candidates]
-        if max(pool) - min(pool) > 0.005 * max(abs(item) for item in pool):
+        if max(pool) - min(pool) > _quarter_tolerance(pool):
             # a reported quarter and its cumulative difference (or two chains) disagree: neither is guessed;
             # the tolerance is purely relative, so the verdict never depends on the monetary scale of the filing
             statuses[(end, "Q")][name] = "conflicted"
