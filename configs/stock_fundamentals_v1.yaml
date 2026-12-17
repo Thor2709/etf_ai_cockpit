@@ -256,6 +256,7 @@ scoring:
     sbc_fcf_yield: {low: 0.0, high: 0.10}
     ebit_ev_yield_5y: {low: 0.0, high: 0.10}
     fcf_yield_3y: {low: 0.0, high: 0.10}
+    ptbv: {low: 3.0, high: 0.5}
   quality:
     min_inputs: 2
     roe: {low: 0.0, high: 0.20, weight: 1}
@@ -265,13 +266,37 @@ scoring:
     fcf_conversion: {low: 0.0, high: 1.0, weight: 1}
     revenue_cagr: {low: -0.05, high: 0.10, weight: 1}
     gross_profitability: {low: 0.0, high: 0.50}
+    rote: {low: 0.0, high: 0.20}
+    credit_cost: {low: 0.03, high: 0.0}
+    nii_to_assets: {low: 0.0, high: 0.04}
+    combined_ratio: {low: 1.10, high: 0.85}
   # F5 (prep D P3, section 2.4): optional `metric_sets` (name: {sectors, industries, value: {input: weight}, quality: ...})
   # replace the default lists per sector or Yahoo industry; an industry match wins; a default input a set leaves out is
-  # "not applicable" (dropped, never scored 0). None is shipped: 2-input sets cut value coverage 53 -> 21 of 300 on
-  # fork A (supervisor ruling 2026-11-23, Round 3); wider sets follow once share counts heal.
+  # "not applicable" (dropped, never scored 0). No generic sector set is shipped: 2-input sets cut value coverage 53 -> 21
+  # of 300 on fork A (supervisor ruling 2026-11-23, Round 3). The financial sets below route banks, insurers and lenders
+  # (T-A16d, OD-9); a financial industry that no set lists stays unavailable.
   # A set states its own minimum input count per group: `<group>_min_inputs` (e.g. `value_min_inputs: 3`, an integer
   # from 1 to the number of inputs of that group in the set). The group `min_inputs` below does not apply to a set;
   # a set without a valid minimum leaves the component unscored (T-C02c, IT-037).
+  metric_sets:
+    bank:
+      industries: [Banks - Regional, Banks - Diversified]
+      value: {earnings_yield: 1, ptbv: 1, pe_history_percentile: 1, pe_vs_peers_discount: 1, dividend_yield: 1}
+      value_min_inputs: 2
+      quality: {roe: 1, rote: 1, credit_cost: 1, nii_to_assets: 1}
+      quality_min_inputs: 2
+    insurer:
+      industries: [Insurance - Property & Casualty, Insurance - Diversified, Insurance - Life, Insurance - Reinsurance, Insurance - Specialty]
+      value: {earnings_yield: 1, ptbv: 1, pe_history_percentile: 1, pe_vs_peers_discount: 1, dividend_yield: 1}
+      value_min_inputs: 2
+      quality: {roe: 1, rote: 1, combined_ratio: 1, revenue_cagr: 1}
+      quality_min_inputs: 2
+    lender_broker:
+      industries: [Credit Services, Capital Markets, Mortgage Finance]
+      value: {earnings_yield: 1, ptbv: 1, pe_history_percentile: 1, pe_vs_peers_discount: 1, dividend_yield: 1}
+      value_min_inputs: 2
+      quality: {roe: 1, rote: 1, revenue_cagr: 1, credit_cost: 1}
+      quality_min_inputs: 2
   # Pre-revenue firms (no positive revenue known at the decision time) of these industries: value and quality are
   # "not scorable" (never ranked at loss_subscore). With revenue they score as any other stock.
   not_scorable:

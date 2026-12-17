@@ -76,3 +76,30 @@ def test_fix2_filer_with_only_income_to_common_gets_earnings_yield_and_pe() -> N
                                     {k: v for k, v in periods[-1].values.items() if k != "net_income_common"},
                                     field_sources=periods[-1].field_sources)
     assert _evidence(periods).metrics["earnings_yield"].value is None
+
+
+# --- fix 3 (T-A16d, OD-9): banks, insurers and lenders score on their configured metric sets ---------------------------
+
+_VALUE_SET = ["earnings_yield", "ptbv", "pe_history_percentile", "pe_vs_peers_discount", "dividend_yield"]
+
+
+@pytest.mark.parametrize("industry, quality", [
+    ("Banks - Regional", ["roe", "rote", "credit_cost", "nii_to_assets"]),
+    ("Insurance - Life", ["roe", "rote", "combined_ratio", "revenue_cagr"]),
+    ("Credit Services", ["roe", "rote", "revenue_cagr", "credit_cost"]),
+])
+def test_fix3_shipped_sets_route_banks_insurers_and_lenders(industry: str, quality: list[str]) -> None:
+    from etf_cockpit.analysis.stock_universe import FINANCIAL_SET_NOT_BUILT, financial_route_reason
+    from tests.test_stock_metrics_20261123 import CONFIG, _build
+
+    assert financial_route_reason("Financial Services", industry) is None
+    assert financial_route_reason("Financial Services", industry, {}) == FINANCIAL_SET_NOT_BUILT  # no set: fails closed
+    components = _build("Financial Services", industry, config=CONFIG).components
+    assert [item.key for item in components["stock_value"].inputs] == _VALUE_SET
+    assert [item.key for item in components["stock_quality"].inputs] == quality
+
+
+def test_fix3_a_financial_industry_without_a_set_still_fails_closed() -> None:
+    from etf_cockpit.analysis.stock_universe import FINANCIAL_SET_NOT_BUILT, financial_route_reason
+
+    assert financial_route_reason("Financial Services", "Shell Companies") == FINANCIAL_SET_NOT_BUILT

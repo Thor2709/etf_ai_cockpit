@@ -21,7 +21,7 @@ def _scores(industry: str | None) -> dict[str, float | None]:
     return {part.key: part.score_10 for part in parts}
 
 
-# --- item 1 (F4): fee-based financials are scored, banks and insurers stay out --------------------------------------
+# --- item 1 (F4): fee-based financials are scored; banks, insurers and lenders need a configured set (T-A16d) ---------
 
 
 @pytest.mark.parametrize("industry", ["Asset Management", "Financial Data & Stock Exchanges", "Insurance Brokers"])
@@ -30,17 +30,19 @@ def test_fee_based_financials_use_the_existing_metric_set(industry: str) -> None
     assert _scores(industry)["stock_value"] == 8.0 and _scores(industry)["stock_quality"] == 8.0
 
 
-@pytest.mark.parametrize("industry", ["Banks - Regional", "Banks - Diversified", "Capital Markets", "Credit Services"])
-def test_banks_and_lenders_stay_out_until_their_set_exists(industry: str) -> None:
+@pytest.mark.parametrize("industry", ["Banks - Regional", "Banks - Diversified", "Capital Markets", "Credit Services",
+                                      "Insurance - Life", "Insurance - Property & Casualty", "Insurance - Reinsurance"])
+def test_banks_insurers_and_lenders_use_their_shipped_set_and_stay_out_without_one(industry: str) -> None:
+    assert financial_route_reason("Financial Services", industry) is None
+    assert _scores(industry)["stock_value"] == 8.0 and _scores(industry)["stock_quality"] == 8.0
+    assert financial_route_reason("Financials", industry, {"scoring": {}}) == FINANCIAL_SET_NOT_BUILT
+
+
+@pytest.mark.parametrize("industry", ["Shell Companies", "Financial Conglomerates"])
+def test_a_financial_industry_without_a_set_stays_out(industry: str) -> None:
     assert financial_route_reason("Financial Services", industry) == FINANCIAL_SET_NOT_BUILT
     parts = {p.key: p for p in ss._stock_fundamental_components(_evidence(), None, sector="Financial Services", industry=industry)}
     assert parts["stock_value"].score_10 is None and FINANCIAL_SET_NOT_BUILT in parts["stock_value"].why
-
-
-@pytest.mark.parametrize("industry", ["Insurance - Life", "Insurance - Property & Casualty", "Insurance - Reinsurance"])
-def test_insurers_stay_out_until_their_set_exists(industry: str) -> None:
-    assert financial_route_reason("Financials", industry) == FINANCIAL_SET_NOT_BUILT
-    assert _scores(industry)["stock_quality"] is None
 
 
 @pytest.mark.parametrize("industry", [None, "", "  "])
@@ -67,7 +69,7 @@ from etf_cockpit.data.stock_fundamentals import load_stock_config  # noqa: E402
 UTC = timezone.utc
 DECISION = datetime(2026, 10, 9, 12, 0, tzinfo=UTC)
 CONFIG = load_stock_config()
-# The shipped config has no metric set (Round 3 ruling); the mechanism is tested with these fixture sets (D 2.4 weights).
+# The shipped config has only the financial sets (T-A16d); the mechanism is tested with these fixture sets (D 2.4 weights).
 SETS = {
     "utilities": {"sectors": ["Utilities"], "industries": ["Telecom Services"],
                   "value": {"earnings_yield": 0.5, "dividend_yield": 0.25}, "quality": {"net_debt_to_ebitda": 0.4, "roe": 0.3}},
@@ -106,8 +108,9 @@ def _cohorts(**values: float) -> dict[str, dict[str, dict[str, float]]]:
     return {"industry": {key: {"P1": value * 0.5, "P2": value, "P3": value * 2.0} for key, value in values.items()}}
 
 
-def test_the_shipped_config_has_no_metric_set() -> None:
-    assert not CONFIG["scoring"].get("metric_sets")
+def test_the_shipped_config_has_only_the_financial_metric_sets() -> None:
+    assert set(CONFIG["scoring"]["metric_sets"]) == {"bank", "insurer", "lender_broker"}
+    assert not any(spec.get("sectors") for spec in CONFIG["scoring"]["metric_sets"].values())  # industry-matched only
     assert _build("Utilities", "Utilities - Regulated Electric", config=CONFIG).components == _build(config=CONFIG).components
 
 

@@ -217,6 +217,11 @@ SET_INPUTS: dict[str, tuple[str, object, bool, bool]] = {
     "sbc_fcf_yield": ("SBC-adjusted FCF yield", tx.pct, False, True),
     "ebit_ev_yield_5y": ("5-y mean EBIT/EV", tx.pct, False, True),
     "fcf_yield_3y": ("3-y mean FCF yield", tx.pct, False, True),
+    "ptbv": ("P/TBV", tx.times, True, False),
+    "rote": ("Return on tangible equity", tx.pct, False, False),
+    "credit_cost": ("Credit cost", tx.pct, True, False),
+    "nii_to_assets": ("Net interest income / assets", tx.pct, False, False),
+    "combined_ratio": ("Combined ratio", tx.pct, True, False),
 }
 
 
