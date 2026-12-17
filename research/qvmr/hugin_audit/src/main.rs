@@ -199,10 +199,13 @@ fn main() {
         Some("grade") => grade::run(),
         Some("etf-audit") => etf_audit::run(),
         Some("etf-backtest") => {
-            if let Some(flag) = args.get(1) {
-                assert_eq!(flag, "--include-outer", "unknown etf-backtest flag: {flag}");
+            for flag in &args[1..] {
+                assert!(flag == "--include-outer" || flag == "--six-calendar", "unknown etf-backtest flag: {flag}");
             }
-            etf_backtest::run(args.get(1).is_some());
+            etf_backtest::run(
+                args[1..].iter().any(|f| f == "--include-outer"),
+                args[1..].iter().any(|f| f == "--six-calendar"),
+            );
         }
         Some("find") => {
             use std::io::BufRead;

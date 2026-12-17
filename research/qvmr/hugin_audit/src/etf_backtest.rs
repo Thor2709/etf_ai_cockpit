@@ -16,6 +16,8 @@ const VWRL_PROXY: &str = r"C:\dev\research\root-ae\data\reference\vwce_proxy_vwr
 const COSTS: &str = r"C:\dev\research\root-ae\data\reference\pit_execution_costs_v1.parquet";
 const VWCE_SPLICE: &str = "2019-07-29";
 const DEV_END: &str = "2019-12-31";
+const OUTER_START: &str = "2020-01-01";
+const OUTER_END: &str = "2026-11-23";
 const MAX_ECB_GAP: i32 = 5;
 const MAX_FX_BDAYS: u64 = 5;
 const BOOT: usize = 1999;
@@ -429,17 +431,20 @@ fn cost_at(costs: &HashMap<String, Vec<(i32, f64)>>, id: &str, t: i32) -> (f64, 
     }
 }
 
-fn build_calendar(prices: &HashMap<String, Series>) -> Vec<i32> {
+fn build_calendar(prices: &HashMap<String, Series>, six_cal: bool) -> Vec<i32> {
     let vusa = &prices["VUSA"];
     let vwce = &prices["VWCE_SPLICED"];
     let iwda = &prices["IWDA.L"];
     let xeon: HashSet<i32> = prices["XEON.DE"].iter().map(|x| x.0).collect();
+    let itps: Option<HashSet<i32>> = six_cal.then(|| prices["ITPS.SW"].iter().map(|x| x.0).collect());
+    let csemas: Option<HashSet<i32>> = six_cal.then(|| prices["CSEMAS.SW"].iter().map(|x| x.0).collect());
     let vusa_first = vusa[0].0;
     let vwce_first = vwce[0].0;
     let vwce_set: HashSet<i32> = vwce.iter().map(|x| x.0).collect();
+    let ok_six = |d: i32| itps.as_ref().is_none_or(|s| s.contains(&d)) && csemas.as_ref().is_none_or(|s| s.contains(&d));
     let mut cal: Vec<i32> = iwda.iter().map(|x| x.0).filter(|&d| d < vusa_first && xeon.contains(&d)).collect();
     for &(d, _) in vusa {
-        if xeon.contains(&d) && (d < vwce_first || vwce_set.contains(&d)) {
+        if xeon.contains(&d) && (d < vwce_first || vwce_set.contains(&d)) && ok_six(d) {
             cal.push(d);
         }
     }
@@ -489,33 +494,61 @@ fn cagr(rets: &[f64]) -> f64 {
     if g <= 0.0 { f64::NAN } else { g.powf(12.0 / rets.len() as f64) - 1.0 }
 }
 
-pub fn run(include_outer: bool) {
-    assert!(!include_outer, "outer 2020-2026 evaluation is reserved for Stage 4");
-    let dev_end = pq::parse_day(DEV_END).unwrap();
-    let (prices, ecb, costs) = load_data(dev_end);
-    let cal = build_calendar(&prices);
-    let mut decisions: Vec<(i32, i32)> = Vec::new(); // (decision_t, exec_t_plus_1)
-    for k in 0..cal.len() - 1 {
+fn select_windows(cal: &[i32], min_entry: i32, max_exit: i32) -> Vec<(i32, i32, i32)> {
+    let mut decisions: Vec<(i32, i32)> = Vec::new();
+    for k in 0..cal.len().saturating_sub(1) {
         let m0 = (pq::civil(cal[k]).0, pq::civil(cal[k]).1);
         let m1 = (pq::civil(cal[k + 1]).0, pq::civil(cal[k + 1]).1);
         if m0 != m1 {
             decisions.push((cal[k], cal[k + 1]));
         }
     }
-    // Windows strictly inside dev: exit execution date <= 2019-12-31 (no 2020+ rows retained).
-    let windows: Vec<(i32, i32, i32)> = decisions
+    decisions
         .windows(2)
-        .filter(|w| w[1].1 <= dev_end)
+        .filter(|w| w[0].1 >= min_entry && w[1].1 <= max_exit)
         .map(|w| (w[0].0, w[0].1, w[1].1))
-        .collect();
+        .collect()
+}
+
+pub fn run(include_outer: bool, six_cal: bool) {
+    let dev_end = pq::parse_day(DEV_END).unwrap();
+    let outer_start = pq::parse_day(OUTER_START).unwrap();
+    let outer_end = pq::parse_day(OUTER_END).unwrap();
+    let max_day = if include_outer { outer_end } else { dev_end };
+    let (prices, ecb, costs) = load_data(max_day);
+    let trials = load_trials();
+    match (include_outer, six_cal) {
+        (false, false) => run_slice("stage3_dev", i32::MIN, dev_end, &prices, &ecb, &costs, &trials, false, true),
+        (false, true) => run_slice("stage4b_six_dev", i32::MIN, dev_end, &prices, &ecb, &costs, &trials, true, false),
+        (true, false) => run_slice("stage4_outer", outer_start, outer_end, &prices, &ecb, &costs, &trials, false, true),
+        (true, true) => {
+            run_slice("stage4b_six_dev", i32::MIN, dev_end, &prices, &ecb, &costs, &trials, true, false);
+            run_slice("stage4b_six_outer", outer_start, outer_end, &prices, &ecb, &costs, &trials, true, false);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_slice(
+    prefix: &str,
+    min_entry: i32,
+    max_exit: i32,
+    prices: &HashMap<String, Series>,
+    ecb: &[(i32, f64)],
+    costs: &HashMap<String, Vec<(i32, f64)>>,
+    trials: &[Trial],
+    six_cal: bool,
+    write_monthly: bool,
+) {
+    let cal = build_calendar(prices, six_cal);
+    let windows = select_windows(&cal, min_entry, max_exit);
     eprintln!(
-        "dev windows: {} ({} -> {})",
+        "{prefix} windows: {} ({} -> {})",
         windows.len(),
         pq::iso(windows.first().unwrap().1),
         pq::iso(windows.last().unwrap().2)
     );
 
-    let trials = load_trials();
     let by_id: HashMap<String, Trial> = trials.iter().map(|t| (t.id.clone(), t.clone())).collect();
 
     let mut all_obs: HashMap<String, Vec<MonthObs>> = HashMap::new();
@@ -523,7 +556,7 @@ pub fn run(include_outer: bool) {
     let mut cost_fb: HashMap<String, u64> = HashMap::new();
     let mut parity_errs: HashMap<String, f64> = HashMap::new();
 
-    for tr in &trials {
+    for tr in trials {
         let mut obs = Vec::new();
         let mut w_prev = Weights::new();
         let mut started = false;
@@ -533,7 +566,7 @@ pub fn run(include_outer: bool) {
             let w_opt = if tr.rule == "buy_and_hold" && started && consecutive {
                 Some(w_prev.clone())
             } else {
-                target_weights(tr, t, &prices, &by_id)
+                target_weights(tr, t, prices, &by_id)
             };
             let Some(w_new) = w_opt else {
                 if started {
@@ -558,12 +591,12 @@ pub fn run(include_outer: bool) {
                         let Some(b) = price_exact(s, exit) else { ok = false; break; };
                         px.insert(k.as_str(), b);
                     }
-                    let (bps, is_fb) = cost_at(&costs, k, t);
+                    let (bps, is_fb) = cost_at(costs, k, t);
                     rt.insert(k.as_str(), bps);
                     fb_step += is_fb as u64;
                 }
             }
-            let r_ecb = ecb_return(&ecb, entry, exit);
+            let r_ecb = ecb_return(ecb, entry, exit);
             if !ok || r_ecb.is_none() {
                 if started {
                     miss += 1;
@@ -669,18 +702,24 @@ pub fn run(include_outer: bool) {
     let n_active = active_ids.len();
 
     // Aligned multiple-testing cohorts (only active trials with complete coverage over the cohort window).
-    let cohort_defs = [
-        ("all_common_2015_2019", pq::parse_day("2015-12-01").unwrap(), &["U0_BENCH", "U1_EUR", "U2_MULTI", "U3_FACTOR"][..]),
-        ("core_2014_2019", pq::parse_day("2014-08-01").unwrap(), &["U0_BENCH", "U1_EUR", "U2_MULTI"][..]),
-    ];
+    let all_u: &[&str] = &["U0_BENCH", "U1_EUR", "U2_MULTI", "U3_FACTOR"];
+    let core_u: &[&str] = &["U0_BENCH", "U1_EUR", "U2_MULTI"];
+    let cohort_defs: Vec<(&str, i32, &[&str])> = if min_entry > i32::MIN {
+        vec![("outer_all_2020_2026", min_entry, all_u)]
+    } else {
+        vec![
+            ("all_common_2015_2019", pq::parse_day("2015-12-01").unwrap(), all_u),
+            ("core_2014_2019", pq::parse_day("2014-08-01").unwrap(), core_u),
+        ]
+    };
     let mut rw_vusa_map: HashMap<String, (f64, f64, &str)> = HashMap::new();
     let mut rw_vwce_map: HashMap<String, (f64, f64, &str)> = HashMap::new();
-    let mut coh_out = BufWriter::new(File::create(out_dir().join("stage3_dev_cohorts.csv")).unwrap());
+    let mut coh_out = BufWriter::new(File::create(out_dir().join(format!("{prefix}_cohorts.csv"))).unwrap());
     writeln!(coh_out, "cohort,benchmark,start_exit,end_exit,months,n_trials,p_spa,p_rw_best,best_trial,pbo_cscv_s8_p1").unwrap();
     for (cname, min_exit, univs) in cohort_defs {
         let c_dates: Vec<i32> = all_obs["B02"].iter().map(|o| o.exit).filter(|&d| d >= min_exit && b_vusa.contains_key(&d)).collect();
         let mut members: Vec<&str> = Vec::new();
-        for tr in &trials {
+        for tr in trials {
             if tr.is_baseline || !univs.contains(&tr.universe.as_str()) {
                 continue;
             }
@@ -717,8 +756,8 @@ pub fn run(include_outer: bool) {
         }
     }
 
-    // Write stage3_dev_results.csv, stage3_dev_inference.csv, and stage3_dev_monthly.csv.
-    let mut res = BufWriter::new(File::create(out_dir().join("stage3_dev_results.csv")).unwrap());
+    // Write results, inference, and optional monthly CSVs.
+    let mut res = BufWriter::new(File::create(out_dir().join(format!("{prefix}_results.csv"))).unwrap());
     writeln!(
         res,
         "trial_id,family,is_baseline,universe,months,missing_windows,missing_pct,first_entry,last_exit,\
@@ -726,7 +765,7 @@ cagr_gross,cagr_pit,cagr_2x,cagr_10bps,cagr_20bps,cagr_40bps,cagr_ecb_cash,vol_a
 max_dd_pit,calmar_pit,turnover_ann,mean_log_ex_vusa_ann,mean_log_ex_vwce_ann,n_ex_vusa,n_ex_vwce,cost_fallbacks,parity_err"
     )
     .unwrap();
-    let mut inf = BufWriter::new(File::create(out_dir().join("stage3_dev_inference.csv")).unwrap());
+    let mut inf = BufWriter::new(File::create(out_dir().join(format!("{prefix}_inference.csv"))).unwrap());
     writeln!(
         inf,
         "trial_id,n_vusa,p_cbb_vusa,lcb95_vusa_ann,n_vwce,p_cbb_vwce,lcb95_vwce_ann,p_joint_ex,\
@@ -734,8 +773,11 @@ sr_diff_vusa,p_sr_vusa,sr_diff_vwce,p_sr_vwce,p_joint_sr,p_rw_vusa,p_rw_vwce,p_s
 dsr_abs,dsr_vusa,dsr_vwce,p95_rel_loss,p95_ucb99,es95_rel_loss,cohort"
     )
     .unwrap();
-    let mut mon = BufWriter::new(File::create(out_dir().join("stage3_dev_monthly.csv")).unwrap());
-    writeln!(mon, "trial_id,decision_date,entry_date,exit_date,r_gross,r_net_pit,turnover,r_vusa,r_vwce,r_ecb").unwrap();
+    let mut mon = write_monthly.then(|| {
+        let mut w = BufWriter::new(File::create(out_dir().join(format!("{prefix}_monthly.csv"))).unwrap());
+        writeln!(w, "trial_id,decision_date,entry_date,exit_date,r_gross,r_net_pit,turnover,r_vusa,r_vwce,r_ecb").unwrap();
+        w
+    });
 
     for (ti, tr) in trials.iter().enumerate() {
         let obs = &all_obs[&tr.id];
@@ -823,19 +865,21 @@ dsr_abs,dsr_vusa,dsr_vwce,p95_rel_loss,p95_ucb99,es95_rel_loss,cohort"
         )
         .unwrap();
 
-        for o in obs {
-            let rv = b_vusa.get(&o.exit).copied().unwrap_or(f64::NAN);
-            let rwv = b_vwce.get(&o.exit).copied().unwrap_or(f64::NAN);
-            writeln!(
-                mon,
-                "{},{},{},{},{},{},{},{},{},{}",
-                tr.id, pq::iso(o.decision), pq::iso(o.entry), pq::iso(o.exit),
-                fmt_f(o.r_gross, 8), fmt_f(o.r_pit, 8), fmt_f(o.turnover, 6), fmt_f(rv, 8), fmt_f(rwv, 8), fmt_f(o.r_ecb, 8)
-            )
-            .unwrap();
+        if let Some(mon_w) = mon.as_mut() {
+            for o in obs {
+                let rv = b_vusa.get(&o.exit).copied().unwrap_or(f64::NAN);
+                let rwv = b_vwce.get(&o.exit).copied().unwrap_or(f64::NAN);
+                writeln!(
+                    mon_w,
+                    "{},{},{},{},{},{},{},{},{},{}",
+                    tr.id, pq::iso(o.decision), pq::iso(o.entry), pq::iso(o.exit),
+                    fmt_f(o.r_gross, 8), fmt_f(o.r_pit, 8), fmt_f(o.turnover, 6), fmt_f(rv, 8), fmt_f(rwv, 8), fmt_f(o.r_ecb, 8)
+                )
+                .unwrap();
+            }
         }
     }
-    eprintln!("stage3 dev complete: {} trials written (parity B01={:?}, B02={:?})", trials.len(), parity_errs.get("B01"), parity_errs.get("B02"));
+    eprintln!("{prefix} complete: {} trials written (parity B01={:?}, B02={:?})", trials.len(), parity_errs.get("B01"), parity_errs.get("B02"));
 }
 
 #[cfg(test)]
@@ -921,6 +965,44 @@ mod tests {
             ("IWDA.L".into(), vec![(d28, 1.0), (d02, 1.0)]),
             ("XEON.DE".into(), vec![(d28, 1.0), (d02, 1.0)]),
         ]);
-        assert_eq!(build_calendar(&prices), vec![d28, d02]);
+        assert_eq!(build_calendar(&prices, false), vec![d28, d02]);
+    }
+
+    #[test]
+    fn calendar_six_mode_excludes_swiss_holiday() {
+        let j31 = pq::days_from_civil(2019, 7, 31);
+        let a01 = pq::days_from_civil(2019, 8, 1); // Swiss National Day (SIX closed)
+        let a02 = pq::days_from_civil(2019, 8, 2);
+        let prices = HashMap::from([
+            ("VUSA".into(), vec![(j31, 1.0), (a01, 1.0), (a02, 1.0)]),
+            ("VWCE_SPLICED".into(), vec![(j31, 1.0), (a01, 1.0), (a02, 1.0)]),
+            ("IWDA.L".into(), vec![(j31, 1.0), (a02, 1.0)]),
+            ("XEON.DE".into(), vec![(j31, 1.0), (a01, 1.0), (a02, 1.0)]),
+            ("ITPS.SW".into(), vec![(j31, 1.0), (a02, 1.0)]),
+            ("CSEMAS.SW".into(), vec![(j31, 1.0), (a01, 1.0), (a02, 1.0)]),
+        ]);
+        assert_eq!(build_calendar(&prices, false), vec![j31, a01, a02]);
+        assert_eq!(build_calendar(&prices, true), vec![j31, a02]);
+    }
+
+    #[test]
+    fn outer_windows_exclude_dec_2019_bridge() {
+        let cal = vec![
+            pq::days_from_civil(2019, 10, 31),
+            pq::days_from_civil(2019, 11, 1),
+            pq::days_from_civil(2019, 11, 29),
+            pq::days_from_civil(2019, 12, 2),
+            pq::days_from_civil(2019, 12, 30),
+            pq::days_from_civil(2020, 1, 2),
+            pq::days_from_civil(2020, 1, 31),
+            pq::days_from_civil(2020, 2, 3),
+        ];
+        let dev = select_windows(&cal, i32::MIN, pq::parse_day(DEV_END).unwrap());
+        let outer = select_windows(&cal, pq::parse_day(OUTER_START).unwrap(), pq::parse_day(OUTER_END).unwrap());
+        assert_eq!(dev.len(), 1);
+        assert_eq!(pq::iso(dev[0].2), "2019-12-02");
+        assert_eq!(outer.len(), 1);
+        assert_eq!(pq::iso(outer[0].1), "2020-01-02");
+        assert_eq!(pq::iso(outer[0].2), "2020-02-03");
     }
 }
