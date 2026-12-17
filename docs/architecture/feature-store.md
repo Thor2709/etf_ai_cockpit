@@ -25,3 +25,7 @@ Offline, paper and disabled live-inference calls use the same definitions and
 selection code. Coverage and bounded mean/missing-rate drift diagnostics are
 reported for review; fitting, promotion and real-money execution remain out of
 scope for this slice.
+
+## Daily feature window (T-A01, 2026-12-16)
+
+`FeatureService` reads 400 days of warm-up prices before the declared calculation window, so 200-session trend and 180-day momentum exist for thinly traded ETFs. Warm-up rows feed the rolling features only: output rows, drawdown, EWMA volatility and FX-gap reasons keep the declared window, and the feature cache is bound to the warm-up window.
