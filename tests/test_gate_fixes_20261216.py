@@ -131,6 +131,11 @@ def test_fix4_filer_without_cover_count_gets_market_cap_from_diluted_shares() ->
     assert "diluted" in str(ev.metrics["market_cap"].source)
     # the latest diluted count was published more than 400 days before the decision: no market cap
     assert _evidence(_without_cover_count((2022, 2023, 2024)), checked).metrics["market_cap"].value is None
-    # the provider count disagrees by more than the tolerance: blocked as for a cover count
-    far = _market(shares_fallback=20.0, shares_fallback_known_at=datetime(2026, 10, 8, tzinfo=timezone.utc))
+    # a one-class provider count far from the all-class diluted count: blocked without a provider market cap ...
+    far = _market(shares_fallback=5.0, shares_fallback_known_at=datetime(2026, 10, 8, tzinfo=timezone.utc))
     assert _evidence(_without_cover_count((2022, 2023, 2024, 2025)), far).metrics["market_cap"].value is None
+    # ... and checked against the provider market cap when one is known (multi-class filers)
+    capped = _market(shares_fallback=5.0, shares_fallback_known_at=datetime(2026, 10, 8, tzinfo=timezone.utc), market_cap_provider=520.0)
+    assert _evidence(_without_cover_count((2022, 2023, 2024, 2025)), capped).metrics["market_cap"].value == pytest.approx(500.0)
+    wrong = _market(shares_fallback=5.0, shares_fallback_known_at=datetime(2026, 10, 8, tzinfo=timezone.utc), market_cap_provider=250.0)
+    assert _evidence(_without_cover_count((2022, 2023, 2024, 2025)), wrong).metrics["market_cap"].value is None

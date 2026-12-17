@@ -523,7 +523,9 @@ class _Builder:
                     # the provider count is dated by its snapshot: put it on the same price-date basis
                     provider *= sm.split_factor(market.splits, market.shares_fallback_known_at.date(), market.price_date)
             tolerance = float(self.valuation.get("share_count_tolerance", 0.25))
-            if provider_ok and provider and not (1 / (1 + tolerance) <= filed / provider <= 1 + tolerance):
+            # an all-class diluted count is checked against the provider market cap (market_cap()), not a one-class count
+            cap_checked = field == "shares_diluted" and market.market_cap_provider is not None
+            if provider_ok and provider and not cap_checked and not (1 / (1 + tolerance) <= filed / provider <= 1 + tolerance):
                 self.share_count_reason = (
                     f"filed shares ({filed:,.0f}) and the provider snapshot ({provider:,.0f}) "
                     f"differ by more than {tolerance:.0%}; explicit share-class, ADR or split reconciliation is unavailable"
