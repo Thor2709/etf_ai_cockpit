@@ -304,7 +304,11 @@ def _row_status(row: Mapping[str, Any]) -> dict[str, str]:
     return {str(k): str(v) for k, v in loaded.items()} if isinstance(loaded, dict) else {}
 
 
-def period_merge_gate(anchor: Mapping[str, Any], row: Mapping[str, Any], *, snap_days: int = 4) -> tuple[bool, str | None]:
+_DURATION_TOLERANCE_DAYS = 4  # two durations of one period differ by at most a few days
+# a 52/53-week fiscal period ends up to 7 days from the month end a provider labels it with; quarters are ~91 days apart
+
+
+def period_merge_gate(anchor: Mapping[str, Any], row: Mapping[str, Any], *, snap_days: int = 7) -> tuple[bool, str | None]:
     """May ``row`` be merged into the period of ``anchor``?  (P1-11)
 
     The end-date drift is only a candidate filter. A merge needs a verified, matching reporting
@@ -328,7 +332,7 @@ def period_merge_gate(anchor: Mapping[str, Any], row: Mapping[str, Any], *, snap
             return False, f"{name} is not verified on both rows"
     left_days, right_days = anchor.get("period_days"), row.get("period_days")
     if _present(left_days) and _present(right_days):
-        if abs(float(left_days) - float(right_days)) > snap_days:
+        if abs(float(left_days) - float(right_days)) > _DURATION_TOLERANCE_DAYS:
             return False, f"period duration differs ({left_days} vs {right_days} days)"
     elif not same_version_stream:
         return False, "period duration is not verified on both rows"
@@ -508,7 +512,7 @@ def _merged_view(
     return _row_period(merged, field_sources)
 
 
-def periods_for(instrument_id: str, frame: pd.DataFrame, chain: Sequence[str], *, snap_days: int = 4) -> list[Period]:
+def periods_for(instrument_id: str, frame: pd.DataFrame, chain: Sequence[str], *, snap_days: int = 7) -> list[Period]:
     """Merged point-in-time versions: the first source in ``chain`` wins, later sources fill gaps.
 
     A later source only fills a field for the same period (period ends within ``snap_days``) and the

@@ -52,19 +52,28 @@ def is_non_bank_financial_sector(sector: object) -> bool:
     return any(token in text for token in _NON_BANK_FINANCIAL_TOKENS)
 
 
-def financial_route_reason(sector: object, industry: object = None) -> str | None:
-    """None when the generic metric set applies; else why value and quality are unavailable (a blank industry fails closed)."""
+def financial_route_reason(sector: object, industry: object = None, config: Mapping[str, Any] | None = None) -> str | None:
+    """None when the generic metric set or a configured metric set applies; else why value and quality are unavailable.
+
+    A blank industry, and a financial industry no ``scoring.metric_sets`` entry lists, fail closed (T-A16d, OD-9).
+    ``config`` defaults to the stock config of this install.
+    """
 
     if not is_non_bank_financial_sector(sector):
         return None
     text = "" if _blank(industry) else str(industry).strip().casefold()
     if not text:
         return FINANCIAL_INDUSTRY_MISSING
-    return None if text in FEE_BASED_FINANCIAL_INDUSTRIES else FINANCIAL_SET_NOT_BUILT
+    if text in FEE_BASED_FINANCIAL_INDUSTRIES:
+        return None
+    sets = ((store.load_stock_config() if config is None else config).get("scoring") or {}).get("metric_sets") or {}
+    covered = {str(item).strip().casefold() for spec in sets.values() if isinstance(spec, Mapping) for item in spec.get("industries") or ()}
+    return None if text in covered else FINANCIAL_SET_NOT_BUILT
 
 PEER_METRIC_KEYS = ("pe", "ev_ebit", "ev_sales", "pb", "roe", "ebit_margin", "fcf_yield", "dividend_yield", "revenue_cagr")
 COHORT_METRIC_KEYS = ("pe", "earnings_yield", "fcf_yield", "ebit_ev_yield", "roe", "roic", "ebit_margin", "net_debt_to_ebitda", "fcf_conversion", "revenue_cagr",
-                      "dividend_yield", "gross_profitability", "ffo_yield", "sbc_fcf_yield", "ebit_ev_yield_5y", "fcf_yield_3y")  # the last ones: sector metric-set inputs
+                      "dividend_yield", "gross_profitability", "ffo_yield", "sbc_fcf_yield", "ebit_ev_yield_5y", "fcf_yield_3y",
+                      "ptbv", "rote", "credit_cost", "nii_to_assets", "combined_ratio")  # from dividend_yield on: sector metric-set inputs
 
 
 def live_decision_time(as_of: date | None, now: datetime | None = None) -> datetime:
@@ -660,7 +669,7 @@ def build_universe_evidence(
         for key in COHORT_METRIC_KEYS
     }
     # Financials without the generic route are not scored by the industrial ratios, so they must not shape the cohorts either.
-    candidates = [profile for profile in (result.profiles[r.instrument_id] for r in records) if financial_route_reason(getattr(profile, "sector", None), getattr(profile, "industry", None)) is None]
+    candidates = [profile for profile in (result.profiles[r.instrument_id] for r in records) if financial_route_reason(getattr(profile, "sector", None), getattr(profile, "industry", None), cfg) is None]
     index = PeerIndex(candidates)
     # One cohort per bucket, shared by its members; the stock's own value is in it, and the evidence build skips it.
     cohort_buckets: dict[tuple[str, str] | None, dict[str, dict[str, float]]] = {}
@@ -688,17 +697,17 @@ def build_universe_evidence(
             iid, periods, decision_time, result.prices[iid], analyst_inputs(analysts[iid]), cfg,
             peer_values=scoped, cohort_values=cohorts, no_data_reason=reasons[iid],
             sector=getattr(profile, "sector", None), industry=getattr(profile, "industry", None), blocks=blocks,
-        ), getattr(profile, "sector", None), getattr(profile, "industry", None))
+        ), getattr(profile, "sector", None), getattr(profile, "industry", None), cfg)
     for pid, evidence in first.items():
         if pid.startswith("peer:"):
             result.evidence[pid] = evidence
     return result
 
 
-def with_sector_route(evidence: StockEvidence, sector: object, industry: object = None) -> StockEvidence:
+def with_sector_route(evidence: StockEvidence, sector: object, industry: object = None, config: Mapping[str, Any] | None = None) -> StockEvidence:
     """Financials without the generic route: value and quality are unavailable (analyst revision is sector-neutral)."""
 
-    reason = financial_route_reason(sector, industry)
+    reason = financial_route_reason(sector, industry, config)
     if reason is None:
         return evidence
     unavailable = {}

@@ -413,7 +413,9 @@ def test_j13_2_stage_2_scores_every_instrument_from_the_objects_of_stage_1(stage
     for iid in IDS:  # the peer context does not change the metric of one instrument
         for key in ("market_cap", "pe", "pb", "ptbv", "roe", "rote"):
             assert stage2.evidence[iid].metrics[key].value == stage1[iid].metrics[key].value, (iid, key)
-    assert stage2.evidence["BNK"].components["stock_value"].status == "unavailable"  # the bank has no generic value route
+    # T-A16d: the bank is valued on the shipped bank set, not on the generic value inputs
+    assert [item.key for item in stage2.evidence["BNK"].components["stock_value"].inputs] == [
+        "earnings_yield", "ptbv", "pe_history_percentile", "pe_vs_peers_discount", "dividend_yield"]
     assert stage2.evidence["PRF"].components["stock_quality"].status == "available"
 
 

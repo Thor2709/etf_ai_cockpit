@@ -50,6 +50,16 @@ def main() -> int:
         print(report.statements_rule)
     if report.heavy_failure:
         print(f"refresh not complete, run it again: {report.heavy_failure}")
+    if provider is not None and (chain is None or "sec_edgar" in chain):
+        try:  # fix 5: the balance-sheet face of each new 10-K / 10-Q, read once (its errors never change the exit code)
+            from datetime import date, timedelta
+
+            from etf_cockpit.data.sec_balance_face import cik_targets, refresh_balance_faces
+
+            added = refresh_balance_faces(provider, cik_targets(only_ids=only), since=date.today() - timedelta(days=400), progress=print)
+            print(f"balance-sheet face rows added: {added}")
+        except Exception as exc:
+            print(f"balance-sheet faces not refreshed: {type(exc).__name__}: {str(exc)[:160]}")
     if only is None and chain is None:
         try:
             from etf_cockpit.application.data_service import DataService

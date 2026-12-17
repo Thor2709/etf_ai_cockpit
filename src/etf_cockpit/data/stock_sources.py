@@ -518,7 +518,8 @@ def _days(start: str, end: str) -> int:
     return (date.fromisoformat(end) - date.fromisoformat(start)).days
 
 
-_PER_SHARE_UNIT = {"eps_diluted": re.compile(r"^[A-Z]{3}/shares$"), "shares_diluted": re.compile(r"^shares$")}
+_PER_SHARE_UNIT = {"eps_diluted": re.compile(r"^[A-Z]{3}/shares$"), "shares_diluted": re.compile(r"^shares$"),
+                   "eps_basic": re.compile(r"^[A-Z]{3}/shares$"), "shares_basic": re.compile(r"^shares$")}
 # us-gaap debt part -> the narrower parts it already holds, from the taxonomy definitions ("lease obligation" is the finance lease)
 _DEBT_PART_COVERS = {
     "LongTermDebtAndCapitalLeaseObligations": {"LongTermDebtNoncurrent"},
@@ -562,6 +563,18 @@ def _line_items_join_existing_rows(parse: Callable[..., list[dict[str, Any]]]) -
         return rows
 
     return parse_with_line_items
+
+
+PARENT_FROM_CONSOLIDATED = "ProfitLoss-NetIncomeLossAttributableToNoncontrollingInterest"
+
+
+def _quarter_tolerance(pool: Sequence[float]) -> float:
+    """0.5 %, or the filer's rounding (1.5 reporting units: a power of ten every value is a multiple of), at most 2 %."""
+    largest = max(abs(item) for item in pool)
+    unit = 1.0
+    while unit < 1e9 and all(item % (unit * 10) == 0 for item in pool):
+        unit *= 10
+    return max(0.005 * largest, min(1.5 * unit, 0.02 * largest))
 
 
 @_line_items_join_existing_rows
@@ -689,6 +702,17 @@ def parse_edgar_companyfacts(payload: Mapping[str, Any], config: Mapping[str, An
             flow_cumulative["capex_extra"] = extra
         else:
             flow_cumulative[name] = collect_flow(name, names)
+    # A filer that tags only consolidated profit and the non-controlling share: parent income is their difference
+    # (us-gaap calculation identity), taken only from one filing in one unit.
+    consolidated = collect_flow("_consolidated_income", ["ProfitLoss"])
+    nci_income = collect_flow("_nci_income", ["NetIncomeLossAttributableToNoncontrollingInterest"])
+    for key, (total, filed, unit) in consolidated.items():
+        share = nci_income.get(key)
+        if key in flow_cumulative["net_income_parent"] or share is None or total is None or share[0] is None:
+            continue
+        if share[1] == filed and share[2] == unit:
+            flow_cumulative["net_income_parent"][key] = (total - share[0], filed, unit)
+            selected_flow_concepts[("net_income_parent", *key)] = PARENT_FROM_CONSOLIDATED
 
     # ----- cumulative chains -> discrete quarters and fiscal years -------------------------
     rows: dict[tuple[str, str], dict[str, Any]] = {}
@@ -796,7 +820,7 @@ def parse_edgar_companyfacts(payload: Mapping[str, Any], config: Mapping[str, An
         direct = [candidate for candidate in candidates if candidate["kind"] == "direct"]
         inferred = [candidate for candidate in candidates if candidate["kind"] == "inferred"]
         pool = [float(candidate["value"]) for candidate in candidates]
-        if max(pool) - min(pool) > 0.005 * max(abs(item) for item in pool):
+        if max(pool) - min(pool) > _quarter_tolerance(pool):
             # a reported quarter and its cumulative difference (or two chains) disagree: neither is guessed;
             # the tolerance is purely relative, so the verdict never depends on the monetary scale of the filing
             statuses[(end, "Q")][name] = "conflicted"
@@ -903,9 +927,11 @@ def parse_edgar_companyfacts(payload: Mapping[str, Any], config: Mapping[str, An
                 if zero:
                     entry["preferred_equity"], entry["preferred_equity_currency"] = 0.0, equity_unit
                     statuses[(end, ptype)]["preferred_equity"] = "derived"
+        if PARENT_FROM_CONSOLIDATED in (entry.get("_income_concepts") or ()):
+            statuses[(end, ptype)].setdefault("net_income_parent", "derived")
         minority_item = pick(minority, "minority_interest")
         if minority_item is not None and minority_item[0] != 0:
-            if "net_income_parent" in entry and entry.get("_income_concepts") == {"NetIncomeLoss"}:
+            if "net_income_parent" in entry and entry.get("_income_concepts") and entry["_income_concepts"] <= {"NetIncomeLoss", PARENT_FROM_CONSOLIDATED}:
                 # us-gaap NetIncomeLoss is "attributable to the parent" by definition (ProfitLoss is the consolidated
                 # total). The explicit state tells the store the scope is verified; a derived quarter keeps "derived".
                 statuses[(end, ptype)].setdefault("net_income_parent", "observed")

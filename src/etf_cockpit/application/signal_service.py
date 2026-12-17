@@ -37,6 +37,7 @@ from etf_cockpit.application.derived_cache import (
     _current_universe_revision,
     _price_binding_matches,
     _feature_cache_binding,
+    _feature_window,
     _price_snapshot_binding,
     _reference_identity_matches,
 )
@@ -91,12 +92,17 @@ class SignalService:
         settings_revision = current_settings_revision()
         request_identity = configured_forecast_request_identity(self.config)
         feature_service = FeatureService(self.config, reference_context=reference_context)
+        # Features read warm-up rows before the window (T-A01): their cache is bound to those rows too.
+        feature_window = None if calculation_window is None else _feature_window(calculation_window)
+        feature_price_binding = (
+            None if feature_window is None else _price_snapshot_binding(universe_prices, calculation_window=feature_window)
+        )
         # Price features are on an EUR basis: cached or supplied features are reused only when
         # built from the same FX series (an FX revision invalidates them).
         fx_binding = (
             None
-            if calculation_window is None
-            else feature_service.fx_binding(universe_prices, calculation_window)
+            if feature_window is None
+            else feature_service.fx_binding(universe_prices, feature_window)
         )
         cached_features = (
             load_features(
@@ -104,24 +110,24 @@ class SignalService:
                 universe_revision=universe_revision,
                 settings_revision=settings_revision,
                 reference_identity=reference_context.identity,
-                price_binding=price_binding,
+                price_binding=feature_price_binding,
                 extra_binding=_feature_cache_binding(
-                    universe_prices, calculation_window=calculation_window, fx_binding=fx_binding
+                    universe_prices, calculation_window=feature_window, fx_binding=fx_binding
                 ),
             )
-            if price_binding is not None and calculation_window is not None
+            if feature_price_binding is not None and feature_window is not None
             else pd.DataFrame()
         )
         supplied_matches = (
             features is not None
-            and price_binding is not None
+            and feature_price_binding is not None
             and _reference_identity_matches(
                 features.attrs.get("reference_identity"),
                 features.attrs.get("reference_identity_hash"),
                 reference_context.identity,
             )
             and isinstance(features.attrs.get("price_binding"), Mapping)
-            and _price_binding_matches(features.attrs["price_binding"], price_binding)
+            and _price_binding_matches(features.attrs["price_binding"], feature_price_binding)
             and features.attrs.get("fx_binding") == fx_binding
         )
         if supplied_matches and features is not None:

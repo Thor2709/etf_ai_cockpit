@@ -144,8 +144,11 @@ def eur_basis_prices(
     *,
     configured_currency: Mapping[str, str] | None,
     known_by: date | datetime | str | None,
+    start: date | None = None,
 ) -> EurBasisPrices:
     """Translate ``adjusted_close`` to EUR with the same-session FX rate (canonical FX path).
+
+    ``start``: the declared window start after warm-up rows; FX gaps before it are not counted (``first_gap``, reasons).
 
     A session without a usable, point-in-time, non-stale and unambiguous rate keeps a missing EUR
     price, so every feature touching it is unavailable; the listing-currency price is never used
@@ -203,14 +206,14 @@ def eur_basis_prices(
         key = str(etf_id)
         if key in problems:
             unavailable[key] = problems[key]
-            member = day_values[rows[valid[rows]]]
-            if len(member):
+            member = [day for day in day_values[rows[valid[rows]]] if start is None or day >= start]
+            if member:
                 first_gap[key] = min(member)
             continue
         gaps = rows[missing[rows] & valid[rows]]
-        if not len(gaps):
+        gap_days = sorted(day for day in set(day_values[gaps]) if start is None or day >= start)
+        if not gap_days:
             continue
-        gap_days = sorted(set(day_values[gaps]))
         first_gap[key] = gap_days[0]
         latest = max(day_values[rows[valid[rows]]])
         if latest in gap_days:
@@ -237,7 +240,17 @@ def attach_eur_basis(features: pd.DataFrame, eur: EurBasisPrices) -> pd.DataFram
     return features
 
 
-def compute_features(prices: pd.DataFrame, benchmark_etf_id: str | None = None) -> pd.DataFrame:
+def _instrument_bounds(ids: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(offsets, position) of rows sorted by instrument: group bounds for the kernels and the row number inside each."""
+
+    offsets = np.r_[np.flatnonzero(np.r_[True, ids[1:] != ids[:-1]]), len(ids)].astype(np.int64)
+    return offsets, np.arange(len(ids)) - np.repeat(offsets[:-1], np.diff(offsets))
+
+
+def compute_features(prices: pd.DataFrame, benchmark_etf_id: str | None = None, *, start: date | None = None) -> pd.DataFrame:
+    """Features per (instrument, date). With ``start`` the rows before it are warm-up history (T-A01): they feed the
+    rolling features but are not output, and the path-dependent ones (running peak, EWMA) start at ``start``."""
+
     frame = prices.copy().sort_values(["etf_id", "date"])
     if frame.empty:
         return pd.DataFrame(columns=["date", "etf_id"])
@@ -254,13 +267,12 @@ def compute_features(prices: pd.DataFrame, benchmark_etf_id: str | None = None) 
     # rolling kernels and every shifted value is masked inside its own instrument (``position >= horizon``).
     frame = frame[frame["etf_id"].notna()].sort_values(["etf_id", "date"]).reset_index(drop=True)
     ids = frame["etf_id"].to_numpy()
-    offsets = np.r_[np.flatnonzero(np.r_[True, ids[1:] != ids[:-1]]), len(ids)].astype(np.int64)
-    position = np.arange(len(ids)) - np.repeat(offsets[:-1], np.diff(offsets))
+    offsets, position = _instrument_bounds(ids)
     price = frame["adjusted_close"].astype(float)
     log_ret = daily_log_returns(price).where(position >= 1)
     returns = {horizon: horizon_log_returns(price, horizon).where(position >= horizon) for horizon in (5, 20, 60, 120, 180)}
     sma = {window: simple_moving_average(price, window, offsets=offsets) for window in (50, 100, 200)}
-    out = pd.DataFrame(
+    columns = (
         {
             "date": frame["date"].to_numpy(),
             "etf_id": ids,
@@ -296,15 +308,33 @@ def compute_features(prices: pd.DataFrame, benchmark_etf_id: str | None = None) 
             ).astype(float).to_numpy(),
         }
     )
-    out["weighted_momentum_vol_scaled"] = weighted_momentum(out, volatility=out["vol_60d_ann"])
     if benchmark_prices is not None:
-        out["relative_strength_60d"] = _relative_strength(returns[60], out["date"], position, benchmark_prices, 60)
-        out["relative_strength_120d"] = _relative_strength(returns[120], out["date"], position, benchmark_prices, 120)
+        dates = pd.Series(columns["date"])
+        columns["relative_strength_60d"] = _relative_strength(returns[60], dates, position, benchmark_prices, 60)
+        columns["relative_strength_120d"] = _relative_strength(returns[120], dates, position, benchmark_prices, 120)
         # The benchmark measured against itself carries no information: unavailable, not neutral.
-        out.loc[ids == benchmark_etf_id, ["relative_strength_60d", "relative_strength_120d"]] = float("nan")
+        for name in ("relative_strength_60d", "relative_strength_120d"):
+            columns[name][ids == benchmark_etf_id] = float("nan")
     else:  # no comparator: relative strength is unavailable, never the own return relabelled
-        out["relative_strength_60d"] = float("nan")
-        out["relative_strength_120d"] = float("nan")
+        columns["relative_strength_60d"] = columns["relative_strength_120d"] = np.full(len(ids), float("nan"))
+    keep = None if start is None else (frame["date"] >= start).to_numpy()  # per instrument a suffix of its rows
+    if keep is not None and not keep.all():
+        # warm-up rows feed the rolling features but are not output; each column is cut in place (no second table)
+        for name in list(columns):
+            columns[name] = columns[name][keep]
+        ids = ids[keep]
+    if keep is not None:
+        # the path-dependent features (running peak, EWMA) start at the declared window
+        window_price = price[keep].reset_index(drop=True)
+        window_offsets, window_position = _instrument_bounds(ids)
+        columns["ewma_vol_ann"] = ewma_volatility(daily_log_returns(window_price).where(window_position >= 1), offsets=window_offsets).to_numpy()
+        columns["drawdown_current"] = drawdown(window_price, offsets=window_offsets).to_numpy()
+    strength = {name: columns.pop(name) for name in ("relative_strength_60d", "relative_strength_120d")}
+    out = pd.DataFrame(columns)
+    del columns
+    out["weighted_momentum_vol_scaled"] = weighted_momentum(out, volatility=out["vol_60d_ann"])
+    for name, values in strength.items():
+        out[name] = values
     return out.sort_values(["date", "etf_id"], ignore_index=True)  # no second copy of the table (T-J11b, X-18)
 
 

@@ -40,6 +40,7 @@ from etf_cockpit.application.derived_cache import (
     _calculation_window,
     _current_universe_revision,
     _feature_cache_binding,
+    _feature_window,
     _price_snapshot_binding,
     _reference_identity_hash,
 )
@@ -128,6 +129,8 @@ class FeatureService:
         calculation_window = _calculation_window(context, effective_as_of, frame)
         if calculation_window is None:
             raise ValueError("canonical feature calculation window is unavailable")
+        window_start = date.fromisoformat(calculation_window["start_date"])
+        calculation_window = _feature_window(calculation_window)  # the rows read, so the cache bindings cover them
         frame = clip_to_decision_window(frame, **calculation_window)
         price_binding = _price_snapshot_binding(frame, calculation_window=calculation_window)
         if price_binding is None:
@@ -141,8 +144,9 @@ class FeatureService:
             self._fx_frame(frame),
             configured_currency=self._configured_currency(),
             known_by=calculation_window["decision_time"],
+            start=window_start,
         )
-        features = compute_features(eur_basis.frame, benchmark_etf_id=benchmark)
+        features = compute_features(eur_basis.frame, benchmark_etf_id=benchmark, start=window_start)
         attach_eur_basis(features, eur_basis)
         features.attrs["relative_strength_anchor"] = benchmark
         if benchmark is None:

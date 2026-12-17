@@ -217,6 +217,11 @@ SET_INPUTS: dict[str, tuple[str, object, bool, bool]] = {
     "sbc_fcf_yield": ("SBC-adjusted FCF yield", tx.pct, False, True),
     "ebit_ev_yield_5y": ("5-y mean EBIT/EV", tx.pct, False, True),
     "fcf_yield_3y": ("3-y mean FCF yield", tx.pct, False, True),
+    "ptbv": ("P/TBV", tx.times, True, False),
+    "rote": ("Return on tangible equity", tx.pct, False, False),
+    "credit_cost": ("Credit cost", tx.pct, True, False),
+    "nii_to_assets": ("Net interest income / assets", tx.pct, False, False),
+    "combined_ratio": ("Combined ratio", tx.pct, True, False),
 }
 
 
@@ -241,6 +246,8 @@ _PB_FORMULA = "market cap / (parent equity - preferred equity)"
 _PE_FORMULA = "market cap / income available to ordinary shareholders"
 _EY_FORMULA = "income available to ordinary shareholders / market cap"
 _CLAIMS_TOLERANCE = 1e-6  # share of total assets: above provider float noise, below any material claim
+_EPS_PROOF_TOLERANCE = 0.005  # share of parent income: above cent rounding of EPS, below the smallest preferred claim seen (0.9 %)
+_SMALLEST_CLAIM = 0.009  # share of parent income: a proof whose rounding bound reaches it cannot rule a claim out
 
 
 def _preferred(period: sm.Period) -> float | None:
@@ -257,6 +264,11 @@ def _claims_outside_parent_equity(period: sm.Period) -> tuple[float | None, str 
     names = ("total_assets", "total_liabilities", "equity_parent")
     end = period.period_end.isoformat()
     missing = [name for name in names if not period.usable(name)]
+    if missing and period.usable("temporary_equity") and period.usable("minority_interest"):
+        # the face of the balance sheet states both claims (a zero when it has no such line; Reg S-X 5-02, ASC 480-10-S99-3A)
+        if len({str(period.values.get(f"__currency_{name}") or period.currency) for name in ("temporary_equity", "minority_interest")}) != 1:
+            return None, f"currency_mismatch: the temporary equity and the non-controlling interest of the {end} balance are not in one currency"
+        return float(period.values["temporary_equity"]) + float(period.values["minority_interest"]), None
     if missing:
         return None, f"missing_balance_totals: the {end} balance has no usable {', '.join(missing)}, so the claims outside parent equity are unknown"
     used = (*names, "minority_interest") if period.usable("minority_interest") else names
@@ -276,6 +288,11 @@ def _claims_outside_parent_equity(period: sm.Period) -> tuple[float | None, str 
 
 def _temporary_equity_is_zero(period: sm.Period) -> bool:
     """True only when the balance proves that no temporary (mezzanine) equity exists."""
+    if period.usable("temporary_equity"):
+        if float(period.values["temporary_equity"]) != 0.0:
+            return False
+        if not all(period.usable(name) for name in ("total_assets", "total_liabilities", "equity_parent")):
+            return True  # stated zero on the face (a face without the line states zero) and no identity to check it against
     outside, _ = _claims_outside_parent_equity(period)
     if outside is None:
         return False
@@ -285,8 +302,25 @@ def _temporary_equity_is_zero(period: sm.Period) -> bool:
     return period.usable("minority_interest") and abs(outside - float(period.values["minority_interest"])) <= tolerance
 
 
-def _ordinary_income(window: sm.Window) -> tuple[float | None, str | None]:
-    """Earnings of the ordinary shareholders for one flow window (IAS 33.12-14, ASC 260-10-45-11)."""
+def _eps_proves_common(period: sm.Period, income: float, currency: str) -> bool:
+    """True when basic EPS x basic weighted shares equals net income to parent: the basic numerator is the income
+    to common (ASC 260-10-45-11); a diluted numerator adds back convertible preferred and could hide the claim."""
+    if not (period.usable("eps_basic") and period.usable("shares_basic")) or income == 0.0:
+        return False
+    if str(period.values.get("__currency_eps_basic") or period.currency) not in (currency, f"{currency}/shares"):
+        return False
+    implied = float(period.values["eps_basic"]) * float(period.values["shares_basic"])
+    shares = float(period.values["shares_basic"])
+    # EPS is reported in cents: half a cent per share is the rounding bound; at a small EPS it is too wide to prove anything
+    if 0.005 * shares >= _SMALLEST_CLAIM * abs(income):
+        return False
+    return abs(implied - income) <= max(_EPS_PROOF_TOLERANCE * abs(income), 0.005 * shares)
+
+
+def _ordinary_income(window: sm.Window, known: Sequence[sm.Period] = ()) -> tuple[float | None, str | None]:
+    """Earnings of the ordinary shareholders for one flow window (IAS 33.12-14, ASC 260-10-45-11).
+
+    ``known`` gives the fiscal years whose EPS proof also covers their own fourth quarter."""
 
     def reported(period: sm.Period, name: str) -> float | None:
         if not period.usable(name) or str(period.values.get(f"__currency_{name}") or period.currency) != window.currency:
@@ -310,10 +344,34 @@ def _ordinary_income(window: sm.Window) -> tuple[float | None, str | None]:
             total += income - dividend
         elif _preferred(period) == 0.0 and _temporary_equity_is_zero(period):
             total += income                         # (c) no preferred stock and no temporary equity on this balance
+        elif _eps_proves_common(period, income, window.currency) or (
+                period.period_type == "Q" and not (period.usable("eps_basic") and period.usable("shares_basic")) and any(
+                    year.period_type == "FY" and year.period_end == period.period_end and year.usable("net_income_parent")
+                    and _eps_proves_common(year, float(year.values["net_income_parent"]), window.currency) for year in known)):
+            total += income                         # (d) the filer's basic EPS (of the year, for a derived fourth quarter)
         else:
             return None, (f"preferred_claim_unverified: no income available to common shareholders, no preferred dividend and no proof "
                           f"of a zero preferred and temporary-equity claim for the period ending {end}")
     return total, None
+
+
+def _earnings_window(periods: Sequence[Period], span: tuple[int, int]) -> sm.Window | None:
+    """Flow window for ordinary earnings: each period carries net income to common or to parent (T-J08c).
+
+    The currency is that of the field _ordinary_income uses per period (common first)."""
+
+    window = sm.flow_window(periods, (), span_days=span)
+    if window is None:
+        return None
+    currencies: set[str] = set()
+    for period in window.periods:
+        name = next((n for n in ("net_income_common", "net_income_parent") if period.has(n)), None)
+        if name is None:
+            return None
+        currencies.add(str(period.values.get(f"__currency_{name}") or period.currency))
+    if "currency_mismatch" in currencies or len(currencies) != 1:
+        return None
+    return sm.Window(window.basis, window.end, window.periods, next(iter(currencies)), window.known_at)
 
 
 def _missing(key: str, reason: str, formula: str = "") -> Metric:
@@ -468,6 +526,22 @@ class _Builder:
         snapshot_known = bool(market.shares_fallback_known_at and market.shares_fallback_known_at <= self.decision_time)
         provider_ok = bool(market.shares_fallback and snapshot_known)
         balance = sm.latest_reported_shares(self.all_periods, self.decision_time)
+        field, source = "shares_outstanding", None
+        if balance is None or sm.share_count_is_stale(balance, self.decision_time, self.stale_days):
+            # no usable cover-page count: the latest filed weighted diluted count, under the same checks (fix 4)
+            diluted = [p for p in self.known if p.period_type in ("Q", "FY") and p.usable("shares_diluted")
+                       and not sm.share_count_is_stale(p, self.decision_time, self.stale_days)]
+            if diluted:
+                balance = max(diluted, key=lambda p: (p.period_end, p.known_at))
+                field, source = "shares_diluted", f"{balance.source} weighted diluted shares"
+        if ((balance is None or sm.share_count_is_stale(balance, self.decision_time, self.stale_days))
+                and provider_ok and market.market_cap_provider is not None):
+            # last resort, no usable filed count (multi-class filers): the provider count known at the decision;
+            # market_cap() checks price x shares against the provider market cap
+            count = float(market.shares_fallback)
+            if market.splits_evidenced_from is not None and market.price_date is not None:
+                count *= sm.split_factor(market.splits, market.shares_fallback_known_at.date(), market.price_date)
+            return count, "provider snapshot shares", market.shares_fallback_known_at.date().isoformat()
         if balance is not None:
             if sm.share_count_is_stale(balance, self.decision_time, self.stale_days):
                 self.share_count_reason = f"the filed share count of {balance.period_end.isoformat()} was published more than {self.stale_days} days before the decision time"
@@ -478,27 +552,31 @@ class _Builder:
                 self.share_count_reason = "no provider share count or market cap is known, so the filed shares cannot be cross-checked"
                 self.notes.append(self.share_count_reason + "; market capitalization is unavailable.")
                 return None, None, None
-            filed = balance.values["shares_outstanding"]
+            filed = balance.values[field]
             provider = market.shares_fallback
             if market.splits_evidenced_from is not None and market.price_date is not None:
                 # the filed count is dated by its filing; the price is as traded on the price date: put both on one share basis
-                if balance.period_end < market.splits_evidenced_from:
+                # a weighted count is restated for splits up to its filing (ASC 260-10-55-12): its basis is the filing date
+                basis = balance.known_at.date() if field == "shares_diluted" else balance.period_end
+                if basis < market.splits_evidenced_from:
                     self.share_count_reason = "split history is not evidenced since the filed share count's date, so its share basis is unverified"
                     self.notes.append(self.share_count_reason + "; market capitalization is unavailable.")
                     return None, None, None
-                filed *= sm.split_factor(market.splits, balance.period_end, market.price_date)
+                filed *= sm.split_factor(market.splits, basis, market.price_date)
                 if provider and market.shares_fallback_known_at is not None:
                     # the provider count is dated by its snapshot: put it on the same price-date basis
                     provider *= sm.split_factor(market.splits, market.shares_fallback_known_at.date(), market.price_date)
             tolerance = float(self.valuation.get("share_count_tolerance", 0.25))
-            if provider_ok and provider and not (1 / (1 + tolerance) <= filed / provider <= 1 + tolerance):
+            # an all-class diluted count is checked against the provider market cap (market_cap()), not a one-class count
+            cap_checked = field == "shares_diluted" and market.market_cap_provider is not None
+            if provider_ok and provider and not cap_checked and not (1 / (1 + tolerance) <= filed / provider <= 1 + tolerance):
                 self.share_count_reason = (
                     f"filed shares ({filed:,.0f}) and the provider snapshot ({provider:,.0f}) "
                     f"differ by more than {tolerance:.0%}; explicit share-class, ADR or split reconciliation is unavailable"
                 )
                 self.notes.append(self.share_count_reason + "; market capitalization is unavailable.")
                 return None, None, None
-            return filed, balance.source_of("shares_outstanding"), balance.period_end.isoformat()
+            return filed, source or balance.source_of(field), balance.period_end.isoformat()
         return None, None, None
 
     def market_cap(self) -> tuple[float | None, str | None, dict[str, object]]:
@@ -981,12 +1059,12 @@ class _Builder:
             self.metrics["ev"] = _missing("ev", ev_reason, _EV_FORMULA)
         else:
             self.metrics["ev"] = _metric("ev", value=ev, status=sm.OK, currency=self.reporting_currency, formula=_EV_FORMULA, basis="spot", as_of=net.as_of, source=f"market cap + {net.source}")
-        ni_window = self.window("net_income_parent", parent=True)
+        ni_window = _earnings_window(self.known_with_parent_income, self.span)
         ebit_window = self.window("ebit")
         revenue_window = self.window("revenue")
         equity = sm.latest_balance(self.known, ["equity_parent"])
         preferred = None if equity is None else _preferred(equity)
-        ordinary, ordinary_reason = (None, None) if ni_window is None else _ordinary_income(ni_window)
+        ordinary, ordinary_reason = (None, None) if ni_window is None else _ordinary_income(ni_window, self.known_with_parent_income)
         self.multiple("pe", mcap, ni_window, "net_income_parent", _PE_FORMULA, "ordinary earnings", denominator=ordinary, denominator_reason=ordinary_reason)
         self.multiple("ev_ebit", ev, ebit_window, "ebit", "EV / EBIT", "EBIT")
         self.multiple("ev_sales", ev, revenue_window, "revenue", "EV / revenue", "revenue")
@@ -1382,15 +1460,13 @@ class _Builder:
         if moment is None:
             return None
         known = sm.known_periods(self.all_periods, moment)
-        window = sm.flow_window(known, ["net_income_parent"], span_days=self.span)  # type: ignore[arg-type]
+        window = _earnings_window(known, self.span)
         balance = sm.latest_reported_shares(self.all_periods, moment)
         if window is None or balance is None:
             return None
         if (when - window.end).days > self.stale_days or sm.share_count_is_stale(balance, moment, self.stale_days):
             return None
-        if any(self._period_currency_mismatch(period, ("net_income_parent",), window.currency) for period in window.periods):
-            return None
-        income, _ = _ordinary_income(window)
+        income, _ = _ordinary_income(window, known)
         price, _ = sm.to_currency(close, self.market.price_currency or "", window.currency, fx_rate=None, minor_units=self.minor)
         shares = balance.values["shares_outstanding"]
         market = self.market
@@ -1435,7 +1511,7 @@ class _Builder:
         if window is not None:
             income = sm.window_sum(window, "net_income_parent")
             dividends = sm.window_sum(window, "dividends_paid")
-            ordinary, _ = _ordinary_income(window)
+            ordinary, _ = _ordinary_income(window, self.known)
             if ordinary is not None and ordinary > 0 and dividends is not None:
                 if income is not None and ordinary < income:  # a prior claim took part of the parent income
                     payout_reason = "payout_scope_unverified: dividends paid may include preferred dividends"
