@@ -24,62 +24,62 @@ import pandas as pd
 from etf_cockpit.data import stock_fundamentals as store
 
 FACE_REF = "sec_face:"
-FORMS = {"10-K": "FY", "10-Q": "Q"}
+FORMS = ("10-K", "10-Q")
+PERIOD_TYPES = ("FY", "Q")  # a 10-K face is also the balance of the fourth quarter
 CLAIMS = ("temporary_equity", "preferred_equity", "minority_interest")  # flag positions 1, 2, 3
 BATCH = 200  # linkbases held in memory per parse batch
 
 
-def filings(submissions: Mapping[str, Any]) -> list[tuple[str, str, str, str]]:
-    """(accession, period type, report date, filing date) of the first original 10-K / 10-Q per report date."""
+def filings(submissions: Mapping[str, Any]) -> list[tuple[str, str, str]]:
+    """(accession, report date, filing date) of the first original 10-K / 10-Q per report date."""
 
     recent = (submissions.get("filings") or {}).get("recent") or {}
-    first: dict[tuple[str, str], tuple[str, str, str, str]] = {}
+    first: dict[str, tuple[str, str, str]] = {}
     for accession, form, report, filed in zip(recent.get("accessionNumber", ()), recent.get("form", ()),
                                               recent.get("reportDate", ()), recent.get("filingDate", ())):
-        kind = FORMS.get(str(form))
-        if kind is None or not report or not filed:
+        if str(form) not in FORMS or not report or not filed:
             continue
-        key = (kind, str(report))
-        if key not in first or str(filed) < first[key][3]:
-            first[key] = (str(accession), kind, str(report), str(filed))
-    return sorted(first.values(), key=lambda item: (item[2], item[1]))
+        if str(report) not in first or str(filed) < first[str(report)][2]:
+            first[str(report)] = (str(accession), str(report), str(filed))
+    return sorted(first.values(), key=lambda item: item[1])
 
 
-def face_rows(period_rows: Sequence[Mapping[str, Any]], accession: str, period_type: str, period_end: str, filed: str,
+def _sec_rows(period_rows: Sequence[Mapping[str, Any]], period_end: str) -> list[Mapping[str, Any]]:
+    return [row for row in period_rows if str(row.get("period_end"))[:10] == period_end
+            and str(row.get("period_type")) in PERIOD_TYPES and str(row.get("source")) == "sec_edgar"]
+
+
+def face_rows(period_rows: Sequence[Mapping[str, Any]], accession: str, period_end: str, filed: str,
               flags: tuple[bool, bool, bool, bool]) -> list[dict[str, Any]]:
-    """Face-evidence rows for one filing: a derived zero for each claim the face does not present and no stored row states."""
+    """Face-evidence rows of one filing, one per stored FY / Q period at its balance date: a derived zero for each
+    claim the face does not present and no stored row of that balance states."""
 
     found, *present = flags
-    if not found:
-        return []
-    mine = [row for row in period_rows if str(row.get("period_end"))[:10] == period_end
-            and str(row.get("period_type")) == period_type and str(row.get("source")) == "sec_edgar"]
-    if not mine:
-        return []
-    zeros = [name for name, shown in zip(CLAIMS, present)
-             if not shown and not any(pd.notna(row.get(name)) for row in mine)]
-    if not zeros:
-        return []
-    base = max(mine, key=lambda row: str(row.get("known_at")))
-    currency = str(base.get("currency") or "")
-    row: dict[str, Any] = {
-        "period_end": period_end, "period_type": period_type, "fiscal_year": base.get("fiscal_year"),
-        "currency": currency, "source": "sec_edgar", "source_ref": FACE_REF + accession, "known_at": filed,
-        **{name: base.get(name) for name in store.IDENTITY_FIELDS},
-        "value_status": json.dumps({name: "derived" for name in zeros}, sort_keys=True),
-    }
-    for name in zeros:
-        row[name], row[f"{name}_currency"] = 0.0, currency
-    return [row]
+    mine = _sec_rows(period_rows, period_end) if found else []
+    zeros = [name for name, shown in zip(CLAIMS, present) if not shown and not any(pd.notna(row.get(name)) for row in mine)]
+    out: list[dict[str, Any]] = []
+    for period_type in sorted({str(row.get("period_type")) for row in mine}) if zeros else ():
+        base = max((row for row in mine if str(row.get("period_type")) == period_type), key=lambda row: str(row.get("known_at")))
+        currency = str(base.get("currency") or "")
+        row: dict[str, Any] = {
+            "period_end": period_end, "period_type": period_type, "fiscal_year": base.get("fiscal_year"),
+            "currency": currency, "source": "sec_edgar", "source_ref": FACE_REF + accession, "known_at": filed,
+            **{name: base.get(name) for name in store.IDENTITY_FIELDS},
+            "value_status": json.dumps({name: "derived" for name in zeros}, sort_keys=True),
+        }
+        for name in zeros:
+            row[name], row[f"{name}_currency"] = 0.0, currency
+        out.append(row)
+    return out
 
 
-def _needed(rows: pd.DataFrame, since: date) -> set[tuple[str, str]]:
-    """(period type, period end) of stored sec_edgar periods since ``since`` that lack a stated claim."""
+def _needed(rows: pd.DataFrame, since: date) -> set[str]:
+    """Balance dates since ``since`` of stored sec_edgar FY / Q periods that lack a stated claim."""
 
-    sec = rows.loc[rows["source"].astype(str).eq("sec_edgar") & rows["period_type"].astype(str).isin(FORMS.values())]
+    sec = rows.loc[rows["source"].astype(str).eq("sec_edgar") & rows["period_type"].astype(str).isin(PERIOD_TYPES)]
     sec = sec.loc[pd.to_datetime(sec["period_end"], errors="coerce").dt.date.ge(since)]
-    stated = sec.groupby([sec["period_type"].astype(str), sec["period_end"].astype(str).str[:10]])[list(CLAIMS)].count()
-    return {key for key, counts in stated.iterrows() if (counts == 0).any()}
+    stated = sec.groupby(sec["period_end"].astype(str).str[:10])[list(CLAIMS)].count()
+    return {end for end, counts in stated.iterrows() if (counts == 0).any()}
 
 
 def refresh_balance_faces(
@@ -99,7 +99,7 @@ def refresh_balance_faces(
     stored = store.read_fundamentals(root)
     done = {ref[len(FACE_REF):] for ref in stored["source_ref"].dropna().astype(str) if ref.startswith(FACE_REF)}
     by_id = stored.groupby(stored["instrument_id"].astype(str), sort=False)
-    jobs: list[tuple[str, str, str, str, str, str]] = []  # instrument, cik, accession, type, report, filed
+    jobs: list[tuple[str, str, str, str, str]] = []  # instrument, cik, accession, report, filed
     for instrument_id, cik in targets.items():
         if instrument_id not in by_id.groups:
             continue
@@ -108,7 +108,7 @@ def refresh_balance_faces(
             continue
         submissions = json.loads(provider.fetch_submissions(cik).path.read_bytes())
         jobs.extend((instrument_id, cik, *filing) for filing in filings(submissions)
-                    if (filing[1], filing[2]) in needed and filing[0] not in done)
+                    if filing[1] in needed and filing[0] not in done)
     added: list[dict[str, Any]] = []
     for start in range(0, len(jobs), BATCH):
         chunk, documents = [], []
@@ -117,8 +117,8 @@ def refresh_balance_faces(
             if document is not None:
                 chunk.append(job)
                 documents.append(document)
-        for (instrument_id, _, accession, kind, report, filed), flags in zip(chunk, etf_kernels.balance_sheet_face(documents)):
-            rows = face_rows(by_id.get_group(instrument_id).to_dict("records"), accession, kind, report, filed, flags)
+        for (instrument_id, _, accession, report, filed), flags in zip(chunk, etf_kernels.balance_sheet_face(documents)):
+            rows = face_rows(by_id.get_group(instrument_id).to_dict("records"), accession, report, filed, flags)
             added.extend({**row, "instrument_id": instrument_id} for row in rows)
         if progress:
             progress(f"balance faces: {min(start + BATCH, len(jobs))} of {len(jobs)} filings read, {len(added)} rows")

@@ -226,12 +226,15 @@ def test_fix5_face_rows_state_zeros_only_for_unstated_claims() -> None:
     from etf_cockpit.data.sec_balance_face import FACE_REF, face_rows
 
     rows = [_sec_row("2026-09-26", preferred_equity=0.0)]
-    [row] = face_rows(rows, "0000002488-26-000050", "Q", "2026-09-26", "2026-11-04", (True, False, False, False))
+    [row] = face_rows(rows, "0000002488-26-000050", "2026-09-26", "2026-11-04", (True, False, False, False))
     assert row["source_ref"] == FACE_REF + "0000002488-26-000050" and row["currency"] == "USD" and row["known_at"] == "2026-11-04"
     assert row["temporary_equity"] == 0.0 and row["minority_interest"] == 0.0 and "preferred_equity" not in row  # stated: not overridden
-    assert face_rows(rows, "x", "Q", "2026-09-26", "2026-11-04", (True, True, False, True)) == []  # the face shows both claims
-    assert face_rows(rows, "x", "Q", "2026-09-26", "2026-11-04", (False, False, False, False)) == []  # no face found: no proof
-    assert face_rows(rows, "x", "FY", "2026-09-26", "2026-11-04", (True, False, False, False)) == []  # no stored period to join
+    assert face_rows(rows, "x", "2026-09-26", "2026-11-04", (True, True, False, True)) == []  # the face shows both claims
+    assert face_rows(rows, "x", "2026-09-26", "2026-11-04", (False, False, False, False)) == []  # no face found: no proof
+    assert face_rows(rows, "x", "2026-06-27", "2026-08-05", (True, False, False, False)) == []  # no stored period to join
+    # a 10-K face is the balance of the fiscal year and of its fourth quarter
+    year_end = [_sec_row("2025-12-27", "FY"), _sec_row("2025-12-27", "Q")]
+    assert [r["period_type"] for r in face_rows(year_end, "k", "2025-12-27", "2026-02-04", (True, False, False, False))] == ["FY", "Q"]
 
 
 def test_fix5_refresh_reads_each_filing_once_and_proves_the_claims(tmp_path) -> None:
