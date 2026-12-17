@@ -285,9 +285,12 @@ def test_fix5_provider_reads_a_filing_index_and_admits_a_schema_document(tmp_pat
 
     seen: list[str] = []
 
-    def transport(url, _headers):
+    def transport(url, _headers):  # gzip, as www.sec.gov answers
+        import gzip
+
         seen.append(url)
-        return b'{"directory": {"item": [{"name": "abc-20260926_pre.xml"}, {"name": "abc-20260926.xsd"}]}}' if url.endswith("index.json") else b"<xs:schema/>"
+        body = b'{"directory": {"item": [{"name": "abc-20260926_pre.xml"}, {"name": "abc-20260926.xsd"}]}}' if url.endswith("index.json") else b"<xs:schema/>"
+        return gzip.compress(body), 200, {"Content-Encoding": "gzip"}
 
     provider = SecEdgarProvider("ETF AI Cockpit tests research@company.org", cache_dir=tmp_path, rate_limit_seconds=0, transport=transport)
     assert provider.fetch_filing_index("2488", "0000002488-26-000050") == ["abc-20260926_pre.xml", "abc-20260926.xsd"]

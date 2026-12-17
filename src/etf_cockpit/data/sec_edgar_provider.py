@@ -274,7 +274,7 @@ class SecEdgarProvider:
         if _ACCESSION.fullmatch(str(accession or "")) is None:
             raise ValueError("SEC accession must look like 0000000000-00-000000")
         url = f"https://www.sec.gov/Archives/edgar/data/{int(cik_text)}/{accession.replace('-', '')}/index.json"
-        payload = _parse_json(_decoded(self._get_document(url, "application/json")).payload)
+        payload = _parse_json(self._get_document(url, "application/json").payload)
         return [str(item.get("name")) for item in (payload.get("directory") or {}).get("item") or () if isinstance(item, Mapping)]
 
     def _get_document(self, url: str, accept: str) -> _Response:
