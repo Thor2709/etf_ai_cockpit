@@ -10,8 +10,8 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 
 const PRICES: &str = r"C:\dev\research\root-ae\data\validated\prices\prices_daily.parquet";
-const FX: &str = r"C:\dev\research\root-ae\data\clean\fx.parquet";
-const ECB: &str = r"C:\dev\research\root-ae\data\reference\ecb_overnight_rates.parquet";
+pub(crate) const FX: &str = r"C:\dev\research\root-ae\data\clean\fx.parquet";
+pub(crate) const ECB: &str = r"C:\dev\research\root-ae\data\reference\ecb_overnight_rates.parquet";
 const VWRL_PROXY: &str = r"C:\dev\research\root-ae\data\reference\vwce_proxy_vwrl_as.parquet";
 const COSTS: &str = r"C:\dev\research\root-ae\data\reference\pit_execution_costs_v1.parquet";
 const VWCE_SPLICE: &str = "2019-07-29";
@@ -20,18 +20,18 @@ const OUTER_START: &str = "2020-01-01";
 const OUTER_END: &str = "2026-11-23";
 const MAX_ECB_GAP: i32 = 5;
 const MAX_FX_BDAYS: u64 = 5;
-const BOOT: usize = 1999;
-const BLOCK_MAIN: usize = 12;
-const BLOCK_TAIL: usize = 6;
-const SEED: u64 = 20_261_217;
+pub(crate) const BOOT: usize = 1999;
+pub(crate) const BLOCK_MAIN: usize = 12;
+pub(crate) const BLOCK_TAIL: usize = 6;
+pub(crate) const SEED: u64 = 20_261_217;
 
 const ASSETS: [&str; 15] = [
     "VUSA", "VWCE", "SXRV_NASDAQ100", "IMAE.AS", "SXRJ_EMU_SMALL", "VFEM", "ITPS.SW", "CSEMAS.SW",
     "IWMO.L", "IWQU.L", "IWVL.L", "XDEW.L", "IWDA.L", "EIMI.L", "XEON.DE",
 ];
 
-type Series = Vec<(i32, f64)>; // sorted, deduped, strictly > 0 finite EUR-adjusted prices
-type Weights = BTreeMap<String, f64>;
+pub(crate) type Series = Vec<(i32, f64)>; // sorted, deduped, strictly > 0 finite EUR-adjusted prices
+pub(crate) type Weights = BTreeMap<String, f64>;
 
 #[derive(Clone)]
 struct Trial {
@@ -67,7 +67,7 @@ fn day_ns(f: Option<&Field>) -> Option<i32> {
     pq::day(f).or_else(|| pq::i(f).map(|ns| ns.div_euclid(86_400_000_000_000) as i32))
 }
 
-fn fmt_f(v: f64, p: usize) -> String {
+pub(crate) fn fmt_f(v: f64, p: usize) -> String {
     if v.is_finite() { format!("{v:.p$}") } else { String::new() }
 }
 
@@ -110,7 +110,7 @@ pub(crate) fn ecb_return(ecb: &[(i32, f64)], start: i32, end: i32) -> Option<f64
     Some(growth - 1.0)
 }
 
-fn price_exact(s: &Series, day: i32) -> Option<f64> {
+pub(crate) fn price_exact(s: &Series, day: i32) -> Option<f64> {
     s.binary_search_by_key(&day, |x| x.0).ok().map(|i| s[i].1)
 }
 
@@ -131,7 +131,7 @@ pub(crate) fn lookback_ret(s: &Series, t: i32, lookback: usize, skip: usize) -> 
     Some(s[idx_end].1 / s[idx_start].1 - 1.0)
 }
 
-fn sma_above(s: &Series, t: i32, lookback: usize) -> Option<bool> {
+pub(crate) fn sma_above(s: &Series, t: i32, lookback: usize) -> Option<bool> {
     let idx_t = s.binary_search_by_key(&t, |x| x.0).ok()?;
     let idx_start = idx_t.checked_sub(lookback - 1)?;
     let max_wd = (1.15 * lookback as f64).ceil() as u64;
@@ -142,7 +142,7 @@ fn sma_above(s: &Series, t: i32, lookback: usize) -> Option<bool> {
     Some(s[idx_t].1 > avg)
 }
 
-fn realized_vol(s: &Series, t: i32, lookback: usize) -> Option<f64> {
+pub(crate) fn realized_vol(s: &Series, t: i32, lookback: usize) -> Option<f64> {
     let idx_t = s.binary_search_by_key(&t, |x| x.0).ok()?;
     let idx_start = idx_t.checked_sub(lookback)?;
     let max_wd = (1.15 * lookback as f64).ceil() as u64;
@@ -471,7 +471,7 @@ fn load_trials() -> Vec<Trial> {
         .collect()
 }
 
-fn max_dd(rets: &[f64]) -> f64 {
+pub(crate) fn max_dd(rets: &[f64]) -> f64 {
     let (mut eq, mut peak, mut dd) = (1.0f64, 1.0f64, 0.0f64);
     for &r in rets {
         eq *= 1.0 + r;
@@ -486,7 +486,7 @@ fn max_dd(rets: &[f64]) -> f64 {
     dd
 }
 
-fn cagr(rets: &[f64]) -> f64 {
+pub(crate) fn cagr(rets: &[f64]) -> f64 {
     if rets.is_empty() {
         return f64::NAN;
     }
@@ -494,7 +494,7 @@ fn cagr(rets: &[f64]) -> f64 {
     if g <= 0.0 { f64::NAN } else { g.powf(12.0 / rets.len() as f64) - 1.0 }
 }
 
-fn select_windows(cal: &[i32], min_entry: i32, max_exit: i32) -> Vec<(i32, i32, i32)> {
+pub(crate) fn select_windows(cal: &[i32], min_entry: i32, max_exit: i32) -> Vec<(i32, i32, i32)> {
     let mut decisions: Vec<(i32, i32)> = Vec::new();
     for k in 0..cal.len().saturating_sub(1) {
         let m0 = (pq::civil(cal[k]).0, pq::civil(cal[k]).1);

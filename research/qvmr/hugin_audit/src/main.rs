@@ -10,6 +10,7 @@ mod etf_backtest;
 mod etf_infer;
 mod grade;
 mod listings;
+mod macro20;
 mod master;
 mod splice;
 mod membership;
@@ -198,6 +199,7 @@ fn main() {
         }
         Some("grade") => grade::run(),
         Some("etf-audit") => etf_audit::run(),
+        Some("macro20") => macro20::run(),
         Some("etf-backtest") => {
             for flag in &args[1..] {
                 assert!(flag == "--include-outer" || flag == "--six-calendar", "unknown etf-backtest flag: {flag}");
