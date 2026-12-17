@@ -520,6 +520,14 @@ class _Builder:
             if diluted:
                 balance = max(diluted, key=lambda p: (p.period_end, p.known_at))
                 field, source = "shares_diluted", f"{balance.source} weighted diluted shares"
+        if ((balance is None or sm.share_count_is_stale(balance, self.decision_time, self.stale_days))
+                and provider_ok and market.market_cap_provider is not None):
+            # last resort, no usable filed count (multi-class filers): the provider count known at the decision;
+            # market_cap() checks price x shares against the provider market cap
+            count = float(market.shares_fallback)
+            if market.splits_evidenced_from is not None and market.price_date is not None:
+                count *= sm.split_factor(market.splits, market.shares_fallback_known_at.date(), market.price_date)
+            return count, "provider snapshot shares", market.shares_fallback_known_at.date().isoformat()
         if balance is not None:
             if sm.share_count_is_stale(balance, self.decision_time, self.stale_days):
                 self.share_count_reason = f"the filed share count of {balance.period_end.isoformat()} was published more than {self.stale_days} days before the decision time"

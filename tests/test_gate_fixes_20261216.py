@@ -341,3 +341,26 @@ def test_fixA_diluted_eps_times_diluted_shares_equal_to_parent_income_proves_inc
     assert ev.metrics["earnings_yield"].value == pytest.approx(100.0 * 1.1**3 / 500.0)
     # EPS 3 % below parent income per share: a claim (e.g. a preferred dividend) reduced the income to common
     assert _evidence(_unproven_claims(0.97)).metrics["earnings_yield"].value is None
+
+
+# --- share count: the provider count known at the decision is the last resort, checked against the provider cap ---------
+
+
+def test_share_fix_provider_count_is_the_last_resort_and_is_checked_against_the_provider_cap() -> None:
+    from datetime import datetime, timezone
+
+    from tests.test_stock_evidence import _evidence, _market, _period
+
+    periods = []
+    for year in (2022, 2023, 2024, 2025):
+        period = _period(year)
+        values = {k: v for k, v in period.values.items() if k != "shares_outstanding"}  # no filed count at all
+        periods.append(type(period)(period.period_end, "FY", period.known_at, period.currency, period.source, values))
+    known = datetime(2026, 10, 8, tzinfo=timezone.utc)
+    ev = _evidence(periods, _market(shares_fallback=10.0, shares_fallback_known_at=known, market_cap_provider=520.0))
+    assert ev.metrics["market_cap"].value == pytest.approx(500.0)
+    assert "provider" in str(ev.metrics["market_cap"].source)
+    # price x provider shares far from the provider market cap (e.g. a class count against an all-class cap): blocked
+    assert _evidence(periods, _market(shares_fallback=10.0, shares_fallback_known_at=known, market_cap_provider=800.0)).metrics["market_cap"].value is None
+    # no provider market cap to check against: blocked
+    assert _evidence(periods, _market(shares_fallback=10.0, shares_fallback_known_at=known)).metrics["market_cap"].value is None
