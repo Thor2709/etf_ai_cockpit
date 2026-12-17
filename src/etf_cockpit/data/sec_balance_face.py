@@ -22,6 +22,7 @@ import etf_kernels
 import pandas as pd
 
 from etf_cockpit.data import stock_fundamentals as store
+from etf_cockpit.data.sec_edgar_provider import SecEdgarError
 
 FACE_REF = "sec_face:"
 FORMS = ("10-K", "10-Q")
@@ -110,10 +111,15 @@ def refresh_balance_faces(
         jobs.extend((instrument_id, cik, *filing) for filing in filings(submissions)
                     if filing[1] in needed and filing[0] not in done)
     added: list[dict[str, Any]] = []
+    failed = 0
     for start in range(0, len(jobs), BATCH):
         chunk, documents = [], []
         for job in jobs[start:start + BATCH]:
-            document = _linkbase(provider, job[1], job[2])
+            try:
+                document = _linkbase(provider, job[1], job[2])
+            except (SecEdgarError, ValueError):
+                failed += 1  # not marked read: the next run fetches it again
+                continue
             if document is not None:
                 chunk.append(job)
                 documents.append(document)
@@ -121,7 +127,7 @@ def refresh_balance_faces(
             rows = face_rows(by_id.get_group(instrument_id).to_dict("records"), accession, report, filed, flags)
             added.extend({**row, "instrument_id": instrument_id} for row in rows)
         if progress:
-            progress(f"balance faces: {min(start + BATCH, len(jobs))} of {len(jobs)} filings read, {len(added)} rows")
+            progress(f"balance faces: {min(start + BATCH, len(jobs))} of {len(jobs)} filings, {failed} failed, {len(added)} rows")
     if not added:
         return 0
     frame, count = stored, 0
