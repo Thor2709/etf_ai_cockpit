@@ -365,6 +365,10 @@ def test_fixA_a_fourth_quarter_without_eps_is_proven_by_its_fiscal_year() -> Non
     assert se._ordinary_income(window, [year])[0] == pytest.approx(400.0)
     short = period(date(2025, 12, 31), "FY", net_income_parent=400.0, eps_diluted=38.0, shares_diluted=10.0)
     assert se._ordinary_income(window, [short])[0] is None  # the year shows a claim: its fourth quarter is not proven
+    # a derived fourth quarter with an EPS but no share count has no identity of its own either
+    quarters[3] = period(date(2025, 12, 31), eps_diluted=10.0)
+    window = sm.Window("TTM", date(2025, 12, 31), tuple(quarters), "USD", known)
+    assert se._ordinary_income(window, [year])[0] == pytest.approx(400.0)
 
 
 def test_fixA_eps_rounded_to_the_cent_is_within_the_proof() -> None:

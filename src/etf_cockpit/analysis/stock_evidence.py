@@ -338,7 +338,7 @@ def _ordinary_income(window: sm.Window, known: Sequence[sm.Period] = ()) -> tupl
         elif _preferred(period) == 0.0 and _temporary_equity_is_zero(period):
             total += income                         # (c) no preferred stock and no temporary equity on this balance
         elif _eps_proves_common(period, income, window.currency) or (
-                period.period_type == "Q" and not period.usable("eps_diluted") and any(
+                period.period_type == "Q" and not (period.usable("eps_diluted") and period.usable("shares_diluted")) and any(
                     year.period_type == "FY" and year.period_end == period.period_end and year.usable("net_income_parent")
                     and _eps_proves_common(year, float(year.values["net_income_parent"]), window.currency) for year in known)):
             total += income                         # (d) the filer's diluted EPS (of the year, for a derived fourth quarter)
