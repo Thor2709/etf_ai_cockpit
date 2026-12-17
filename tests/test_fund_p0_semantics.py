@@ -301,7 +301,13 @@ def test_unattributed_consolidated_income_is_unavailable_when_nci_exists(income_
     assert earlier.metrics["roic"].status == sm.OK
     current = build_stock_evidence("T", versions, DECISION, market, None, CONFIG)
     assert not sm.known_periods(versions, DECISION)[-1].has("net_income_parent")
+    # T-J08c: income available to common stockholders is net of NCI by definition, so P/E may use the filer's own figure
+    common = sm.known_periods(versions, DECISION)[-1].has("net_income_common")
+    assert common == ("NetIncomeLossAvailableToCommonStockholdersBasic" in income_concepts)
     for metric in ("net_income", "pe", "fcf_conversion", "roic"):
+        if metric == "pe" and common:
+            assert current.metrics["pe"].status == sm.OK and current.metrics["pe"].value == 5.0
+            continue
         assert current.metrics[metric].status == sm.UNAVAILABLE
         assert current.metrics[metric].value is None
 
