@@ -316,6 +316,25 @@ def _ordinary_income(window: sm.Window) -> tuple[float | None, str | None]:
     return total, None
 
 
+def _earnings_window(periods: Sequence[Period], span: tuple[int, int]) -> sm.Window | None:
+    """Flow window for ordinary earnings: each period carries net income to common or to parent (T-J08c).
+
+    The currency is that of the field _ordinary_income uses per period (common first)."""
+
+    window = sm.flow_window(periods, (), span_days=span)
+    if window is None:
+        return None
+    currencies: set[str] = set()
+    for period in window.periods:
+        name = next((n for n in ("net_income_common", "net_income_parent") if period.has(n)), None)
+        if name is None:
+            return None
+        currencies.add(str(period.values.get(f"__currency_{name}") or period.currency))
+    if "currency_mismatch" in currencies or len(currencies) != 1:
+        return None
+    return sm.Window(window.basis, window.end, window.periods, next(iter(currencies)), window.known_at)
+
+
 def _missing(key: str, reason: str, formula: str = "") -> Metric:
     return _metric(key, value=None, status=sm.UNAVAILABLE, reason=reason, formula=formula)
 
@@ -981,7 +1000,7 @@ class _Builder:
             self.metrics["ev"] = _missing("ev", ev_reason, _EV_FORMULA)
         else:
             self.metrics["ev"] = _metric("ev", value=ev, status=sm.OK, currency=self.reporting_currency, formula=_EV_FORMULA, basis="spot", as_of=net.as_of, source=f"market cap + {net.source}")
-        ni_window = self.window("net_income_parent", parent=True)
+        ni_window = _earnings_window(self.known_with_parent_income, self.span)
         ebit_window = self.window("ebit")
         revenue_window = self.window("revenue")
         equity = sm.latest_balance(self.known, ["equity_parent"])
@@ -1382,13 +1401,11 @@ class _Builder:
         if moment is None:
             return None
         known = sm.known_periods(self.all_periods, moment)
-        window = sm.flow_window(known, ["net_income_parent"], span_days=self.span)  # type: ignore[arg-type]
+        window = _earnings_window(known, self.span)
         balance = sm.latest_reported_shares(self.all_periods, moment)
         if window is None or balance is None:
             return None
         if (when - window.end).days > self.stale_days or sm.share_count_is_stale(balance, moment, self.stale_days):
-            return None
-        if any(self._period_currency_mismatch(period, ("net_income_parent",), window.currency) for period in window.periods):
             return None
         income, _ = _ordinary_income(window)
         price, _ = sm.to_currency(close, self.market.price_currency or "", window.currency, fx_rate=None, minor_units=self.minor)

@@ -52,3 +52,27 @@ def test_fix1_thin_etf_gets_200_session_trend_from_warm_up_rows(monkeypatch) -> 
     # the feature cache is bound to the warm-up rows, so the signal service's check matches it
     warm = feature_service._feature_window(WINDOW)
     assert features.attrs["price_binding"] == feature_service._price_snapshot_binding(prices, calculation_window=warm)
+
+
+# --- fix 2 (T-J08c): the earnings window accepts net income to common -------------------------------------------------
+
+
+def test_fix2_filer_with_only_income_to_common_gets_earnings_yield_and_pe() -> None:
+    from tests.test_stock_evidence import _evidence, _period
+
+    periods = []
+    for year in (2022, 2023, 2024, 2025):
+        period = _period(year)
+        values = dict(period.values)
+        values["net_income_common"] = values.pop("net_income_parent")  # e.g. only NetIncomeLossAvailableToCommonStockholdersBasic
+        periods.append(type(period)(period.period_end, period.period_type, period.known_at, period.currency, period.source,
+                                    values, field_sources=period.field_sources))
+    ev = _evidence(periods)
+    common = 100.0 * 1.1**3
+    assert ev.metrics["earnings_yield"].value == pytest.approx(common / 500.0)
+    assert ev.metrics["pe"].value == pytest.approx(500.0 / common)
+    # a period with neither figure still has no earnings window
+    periods[-1] = type(periods[-1])(periods[-1].period_end, "FY", periods[-1].known_at, "EUR", "sec_edgar",
+                                    {k: v for k, v in periods[-1].values.items() if k != "net_income_common"},
+                                    field_sources=periods[-1].field_sources)
+    assert _evidence(periods).metrics["earnings_yield"].value is None
