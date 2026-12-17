@@ -83,6 +83,15 @@ def _needed(rows: pd.DataFrame, since: date) -> set[str]:
     return {end for end, counts in stated.iterrows() if (counts == 0).any()}
 
 
+def cik_targets(root: Path | None = None, only_ids: set[str] | None = None) -> dict[str, str]:
+    """Instrument id -> CIK from the latest stock snapshot that names one."""
+
+    snapshots = store.read_snapshots(root)
+    known = snapshots.dropna(subset=["cik"]).sort_values("known_at", kind="mergesort").drop_duplicates("instrument_id", keep="last")
+    return {str(row.instrument_id): str(int(float(row.cik))) for row in known.itertuples()
+            if only_ids is None or str(row.instrument_id) in only_ids}
+
+
 def refresh_balance_faces(
     provider: Any,
     targets: Mapping[str, str],
@@ -107,7 +116,10 @@ def refresh_balance_faces(
         needed = _needed(by_id.get_group(instrument_id), since)
         if not needed:
             continue
-        submissions = json.loads(provider.fetch_submissions(cik).path.read_bytes())
+        try:
+            submissions = json.loads(provider.fetch_submissions(cik).path.read_bytes())
+        except (SecEdgarError, ValueError):
+            continue  # no filing list this run: its filings are read next run
         jobs.extend((instrument_id, cik, *filing) for filing in filings(submissions)
                     if filing[1] in needed and filing[0] not in done)
     added: list[dict[str, Any]] = []

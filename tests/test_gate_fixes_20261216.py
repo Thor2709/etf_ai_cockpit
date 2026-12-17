@@ -298,3 +298,15 @@ def test_fix5_provider_reads_a_filing_index_and_admits_a_schema_document(tmp_pat
         provider.fetch_filing_index("2488", "../x")
     with pytest.raises(ValueError):
         provider.fetch_filing_document("https://www.sec.gov/Archives/edgar/data/2488/000000248826000050/abc.htm")
+
+
+def test_fix5_cik_targets_take_the_latest_snapshot_cik(tmp_path) -> None:
+    from etf_cockpit.data import stock_fundamentals as store
+    from etf_cockpit.data.sec_balance_face import cik_targets
+
+    (tmp_path / "data" / "clean").mkdir(parents=True)
+    rows = [{"instrument_id": "AMD", "known_at": "2026-01-01", "cik": "1"}, {"instrument_id": "AMD", "known_at": "2026-02-01", "cik": "2488.0"},
+            {"instrument_id": "SAP", "known_at": "2026-02-01", "cik": None}]
+    store._write(store.store_paths(tmp_path)["snapshots"], pd.DataFrame(rows, columns=store.SNAPSHOT_COLUMNS))
+    assert cik_targets(tmp_path) == {"AMD": "2488"}
+    assert cik_targets(tmp_path, {"SAP"}) == {}
