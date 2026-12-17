@@ -12,14 +12,14 @@ This file is the working plan. Each step updates the status table and the log at
 | S1 | Read inputs and app code in one pass | done | notes in §10; `s2_layout.csv` |
 | S2 | Archive inventory (index only) | done | `inventory_by_year.csv` |
 | S3 | Listings and delistings | done | `listings_by_year.csv` |
-| S4 | Security identity and ticker reuse | done (price breaks in S6) | `identity_conflicts.csv`, `quarantine.csv` |
-| S5 | S&P 500 membership coverage | pending | `membership_coverage_by_year.csv` |
-| S6 | Price quality and corporate actions | pending | `price_quality_by_year.csv` |
-| S7 | Point-in-time fundamentals | pending | `fundamentals_pit_by_year.csv` |
+| S4 | Security identity and ticker reuse | done (price breaks in S6) | `identity_conflicts.csv`, `identity_summary.csv` (price breaks in `price_breaks.csv`) |
+| S5 | S&P 500 membership coverage | done | `membership_coverage_by_year.csv`, `membership_unmatched.csv`, `terminal_exits.csv` |
+| S6 | Price quality and corporate actions | done | `price_quality_by_year.csv`, `price_breaks.csv` |
+| S7 | Point-in-time fundamentals | done | `fundamentals_pit_by_year.csv` |
 | S8 | FX and benchmark inventory | done | `benchmarks_fx_inventory.csv` |
-| S9 | yfinance and EODHD splice check | pending | `yf_eodhd_overlap.csv` |
+| S9 | yfinance and EODHD splice check | paused (awaiting metered-data OK) | `yf_eodhd_overlap.csv` |
 | S10 | App code audit (PRT-64, DEC-16, BKT-01, DAT-39 to 42) | done | `app_audit.md` (4 pass, gaps F-1 to F-3) |
-| S11 | Grades, go/no-go, report | pending | `DATA_INTEGRITY_REPORT.md` |
+| S11 | Grades, go/no-go, report | in progress (tables done; report awaits S9 decision) | `report_tables.md`, `DATA_INTEGRITY_REPORT.md` |
 
 ## 1. Scope
 
@@ -222,3 +222,8 @@ S8 0.25, S9 0.4, S10 1.0, S11 0.6.
 - S8: SPY, VTI and VEA are the only ETF proxies with prices; FX from 1971/1975, EURIBOR from 2000, no €STR.
 - Run of 2026-12-16: members and splice stopped by the disk guard (C: < 6 GB for 1 h). Handoff:
   `.git/etf-control/HANDOFF-QVMR-20261216.md` in the main checkout.
+- 2026-12-17: C: free 97.75 GB; waited for unrelated pytest (PID 56064); `members` (S5–S7) read 40,089/40,089
+  members in 2,733.9 s (0 unreadable, C: 97.75 → 88.42 GB, 9.33 GB cache growth). Fixed `grade.rs` M6
+  (`sp500`-only via `price_quality_by_year.csv`) and M5 (`terminal || !matched` union across 31 overlapping rows);
+  `report_tables.md` regenerated (grades: D/D, D/D, D/D, C/C, C/C). Paused before S9 `splice` pending owner
+  metered-data OK. Handoff: `.git/etf-control/HANDOFF-QVMR-20261217.md` in the main checkout.

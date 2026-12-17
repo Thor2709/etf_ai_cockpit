@@ -73,11 +73,20 @@ fn fundamental_grade(m: &Metrics, price: char) -> char {
     }
 }
 
+fn exit_resolution(exits: &[&BTreeMap<String, String>]) -> Option<f64> {
+    let denom = exits.iter().filter(|r| r["terminal"] == "true" || r["matched"] == "false").count() as f64;
+    let classified = exits.iter().filter(|r| r["terminal"] == "true" && r["reason_class"] != "none").count() as f64;
+    pct(classified, denom)
+}
+
+fn group_breaks(quality: &[BTreeMap<String, String>], group: &str, p: (&str, i32, i32)) -> f64 {
+    quality.iter().filter(|r| r["group"] == group && in_period(r, "year", p)).map(|r| n(r, "breaks")).sum()
+}
+
 pub fn run() {
     let cov = csv("membership_coverage_by_year.csv");
     let exits = csv("terminal_exits.csv");
     let quality = csv("price_quality_by_year.csv");
-    let breaks = csv("price_breaks.csv");
     let mut md = String::new();
     writeln!(md, "## Grades by period: US S&P 500 universe (fja05680 membership)\n").unwrap();
     writeln!(md, "| Period | Member-days | M1 matched % | M2 cap % | M3 priced % | M4 filing % | M4 filing or 90-day lag % | M5 classified exits % | M6 breaks | M7 removed − open pp | Price grade | Fundamental grade |").unwrap();
@@ -100,11 +109,8 @@ pub fn run() {
                 _ => None,
             };
             let ex: Vec<_> = exits.iter().filter(|r| in_period(r, "removed", p)).collect();
-            let terminal = ex.iter().filter(|r| r["terminal"] == "true").count() as f64;
-            let unmatched = ex.iter().filter(|r| r["matched"] == "false").count() as f64;
-            let classified = ex.iter().filter(|r| r["terminal"] == "true" && r["reason_class"] != "none").count() as f64;
-            m.m5 = pct(classified, terminal + unmatched);
-            m.m6 = Some(breaks.iter().filter(|r| in_period(r, "after", p)).count() as f64);
+            m.m5 = exit_resolution(&ex);
+            m.m6 = Some(group_breaks(&quality, "sp500", p));
         }
         let pg = if expected > 0.0 { price_grade(&m) } else { 'D' };
         let fg = fundamental_grade(&m, pg);
@@ -182,5 +188,30 @@ fn listings_table(md: &mut String) {
             writeln!(md, "| {label} | {} | {} | {} | {} | {} |", p.0, sum("priced"), sum("series_ended"),
                 show(pct(sum("ended_flagged_delisted"), sum("series_ended"))), sum("delisted_date_in_year")).unwrap();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect()
+    }
+
+    #[test]
+    fn exit_resolution_does_not_double_count_unmatched_terminal() {
+        let a = row(&[("terminal", "true"), ("matched", "false"), ("reason_class", "acquisition")]);
+        let b = row(&[("terminal", "false"), ("matched", "false"), ("reason_class", "none")]);
+        assert_eq!(exit_resolution(&[&a, &b]), Some(50.0));
+    }
+
+    #[test]
+    fn group_breaks_ignores_other_groups() {
+        let rows = vec![
+            row(&[("group", "sp500"), ("year", "2021"), ("breaks", "1")]),
+            row(&[("group", "eu_sample"), ("year", "2021"), ("breaks", "5")]),
+        ];
+        assert_eq!(group_breaks(&rows, "sp500", ("2020-2026", 2020, 2026)), 1.0);
     }
 }
