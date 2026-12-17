@@ -1,7 +1,7 @@
 <#
 Runs one scheduled ETF AI Cockpit data job and logs it to <Root>\logs\scheduled\<Job>-yyyyMMdd-HHmm.log.
   Daily : S&P capture, forward score run, readiness gate, paper bots (when enabled), then new price days + FX, rescore, publish.
-  Weekly: stock fundamentals and FRED macro vintages once per week. The Saturday trigger runs it; the Sunday and Monday
+  Weekly: stock fundamentals, FRED macro vintages and sparebank filings once per week. The Saturday trigger runs it; the Sunday and Monday
           triggers run it only when this week's run has not succeeded yet (stamp file).
   Fill  : observes the session opens for the paper fills; it writes only its own store and never waits for a data job.
 Exit code 1 from the daily job while the readiness gate or a paper stage fails is expected: the refresh still runs.
@@ -67,5 +67,8 @@ if ($Job -eq 'Weekly') {
     # FRED vintages (context only) need no Yahoo mutex; the exit code is logged and never changes the job result
     & $Python "$PSScriptRoot\refresh_macro.py" --root $Root 2>&1 | ForEach-Object { Add-LogLine $_ }
     Write-Log "refresh_macro exit=$LASTEXITCODE"
+    # Sparebank equity certificates: latest ESEF filing per bank (filings.xbrl.org) and rescore; logged only, like macro
+    & $Python "$PSScriptRoot\sparebank_refresh.py" --root $Root --universe-root $Root 2>&1 | ForEach-Object { Add-LogLine $_ }
+    Write-Log "sparebank_refresh exit=$LASTEXITCODE"
 }
 exit $code
