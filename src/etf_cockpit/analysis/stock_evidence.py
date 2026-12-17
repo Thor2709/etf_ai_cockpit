@@ -299,13 +299,14 @@ def _temporary_equity_is_zero(period: sm.Period) -> bool:
 
 
 def _eps_proves_common(period: sm.Period, income: float, currency: str) -> bool:
-    """True when diluted EPS x diluted shares equals net income to parent (ASC 260-10-45-11 numerator)."""
-    if not (period.usable("eps_diluted") and period.usable("shares_diluted")) or income == 0.0:
+    """True when basic EPS x basic weighted shares equals net income to parent: the basic numerator is the income
+    to common (ASC 260-10-45-11); a diluted numerator adds back convertible preferred and could hide the claim."""
+    if not (period.usable("eps_basic") and period.usable("shares_basic")) or income == 0.0:
         return False
-    if str(period.values.get("__currency_eps_diluted") or period.currency) not in (currency, f"{currency}/shares"):
+    if str(period.values.get("__currency_eps_basic") or period.currency) not in (currency, f"{currency}/shares"):
         return False
-    implied = float(period.values["eps_diluted"]) * float(period.values["shares_diluted"])
-    shares = float(period.values["shares_diluted"])
+    implied = float(period.values["eps_basic"]) * float(period.values["shares_basic"])
+    shares = float(period.values["shares_basic"])
     # EPS is reported in cents: half a cent per share is the rounding bound
     return abs(implied - income) <= max(_EPS_PROOF_TOLERANCE * abs(income), 0.005 * shares)
 
@@ -338,10 +339,10 @@ def _ordinary_income(window: sm.Window, known: Sequence[sm.Period] = ()) -> tupl
         elif _preferred(period) == 0.0 and _temporary_equity_is_zero(period):
             total += income                         # (c) no preferred stock and no temporary equity on this balance
         elif _eps_proves_common(period, income, window.currency) or (
-                period.period_type == "Q" and not (period.usable("eps_diluted") and period.usable("shares_diluted")) and any(
+                period.period_type == "Q" and not (period.usable("eps_basic") and period.usable("shares_basic")) and any(
                     year.period_type == "FY" and year.period_end == period.period_end and year.usable("net_income_parent")
                     and _eps_proves_common(year, float(year.values["net_income_parent"]), window.currency) for year in known)):
-            total += income                         # (d) the filer's diluted EPS (of the year, for a derived fourth quarter)
+            total += income                         # (d) the filer's basic EPS (of the year, for a derived fourth quarter)
         else:
             return None, (f"preferred_claim_unverified: no income available to common shareholders, no preferred dividend and no proof "
                           f"of a zero preferred and temporary-equity claim for the period ending {end}")

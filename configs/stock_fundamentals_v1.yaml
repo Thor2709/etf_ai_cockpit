@@ -92,6 +92,8 @@ sec_edgar_concepts:
   share_issuance: [ProceedsFromIssuanceOfCommonStock]
   eps_diluted: [EarningsPerShareDiluted]
   shares_diluted: [WeightedAverageNumberOfDilutedSharesOutstanding]
+  eps_basic: [EarningsPerShareBasic]
+  shares_basic: [WeightedAverageNumberOfSharesOutstandingBasic]
   # F6 sector inputs (line items): REIT FFO legs, bank and insurer lines. A gain is positive; an impairment is an expense.
   gain_on_property_sales: [GainsLossesOnSalesOfInvestmentRealEstate, GainLossOnSaleOfProperties]
   real_estate_impairment: [ImpairmentOfRealEstate]

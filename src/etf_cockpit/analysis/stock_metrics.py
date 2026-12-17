@@ -44,7 +44,7 @@ LINE_ITEM_FLOW_FIELDS = ("sga", "rd_expense", "stock_based_compensation", "gross
 LINE_ITEM_BALANCE_FIELDS = ("current_assets", "current_liabilities", "receivables", "inventory", "retained_earnings", "ppe_net", "goodwill",
                             "intangibles_ex_goodwill", "loans_net", "preferred_equity")
 # Per-share items are neither currency amounts nor cumulative: each is reported for its own period and never differenced.
-LINE_ITEM_PER_SHARE_FIELDS = ("eps_diluted", "shares_diluted")
+LINE_ITEM_PER_SHARE_FIELDS = ("eps_diluted", "shares_diluted", "eps_basic", "shares_basic")
 LINE_ITEM_FIELDS = LINE_ITEM_FLOW_FIELDS + LINE_ITEM_BALANCE_FIELDS + LINE_ITEM_PER_SHARE_FIELDS
 FLOW_FIELDS = (
     "revenue",

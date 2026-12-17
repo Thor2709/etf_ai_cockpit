@@ -518,7 +518,8 @@ def _days(start: str, end: str) -> int:
     return (date.fromisoformat(end) - date.fromisoformat(start)).days
 
 
-_PER_SHARE_UNIT = {"eps_diluted": re.compile(r"^[A-Z]{3}/shares$"), "shares_diluted": re.compile(r"^shares$")}
+_PER_SHARE_UNIT = {"eps_diluted": re.compile(r"^[A-Z]{3}/shares$"), "shares_diluted": re.compile(r"^shares$"),
+                   "eps_basic": re.compile(r"^[A-Z]{3}/shares$"), "shares_basic": re.compile(r"^shares$")}
 # us-gaap debt part -> the narrower parts it already holds, from the taxonomy definitions ("lease obligation" is the finance lease)
 _DEBT_PART_COVERS = {
     "LongTermDebtAndCapitalLeaseObligations": {"LongTermDebtNoncurrent"},

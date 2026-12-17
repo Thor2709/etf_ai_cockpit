@@ -326,9 +326,9 @@ def _unproven_claims(eps_factor: float | None):
     for year in (2022, 2023, 2024, 2025):
         period = _period(year)
         values = {k: v for k, v in period.values.items() if k != "preferred_equity"}  # no proof of a zero preferred claim
-        values.update(temporary_equity=25.0, shares_diluted=10.0)  # redeemable non-controlling interest on the face
+        values.update(temporary_equity=25.0, shares_basic=10.0)  # redeemable non-controlling interest on the face
         if eps_factor is not None:
-            values["eps_diluted"] = round(values["net_income_parent"] * eps_factor / 10.0, 2)
+            values["eps_basic"] = round(values["net_income_parent"] * eps_factor / 10.0, 2)
         periods.append(type(period)(period.period_end, "FY", period.known_at, period.currency, period.source, values,
                                     field_sources=period.field_sources))
     return periods
@@ -356,18 +356,18 @@ def test_fixA_a_fourth_quarter_without_eps_is_proven_by_its_fiscal_year() -> Non
     def period(end: date, kind: str = "Q", **values: float) -> sm.Period:
         return sm.Period(end, kind, known, "USD", "sec_edgar", {**claim, **values})
 
-    quarters = [period(date(2025, 3, 31), eps_diluted=10.0, shares_diluted=10.0),
-                period(date(2025, 6, 30), eps_diluted=10.0, shares_diluted=10.0),
-                period(date(2025, 9, 30), eps_diluted=10.0, shares_diluted=10.0),
+    quarters = [period(date(2025, 3, 31), eps_basic=10.0, shares_basic=10.0),
+                period(date(2025, 6, 30), eps_basic=10.0, shares_basic=10.0),
+                period(date(2025, 9, 30), eps_basic=10.0, shares_basic=10.0),
                 period(date(2025, 12, 31))]  # fourth quarter derived as FY - 9M: no EPS of its own
     window = sm.Window("TTM", date(2025, 12, 31), tuple(quarters), "USD", known)
     assert se._ordinary_income(window)[0] is None
-    year = period(date(2025, 12, 31), "FY", net_income_parent=400.0, eps_diluted=40.0, shares_diluted=10.0)
+    year = period(date(2025, 12, 31), "FY", net_income_parent=400.0, eps_basic=40.0, shares_basic=10.0)
     assert se._ordinary_income(window, [year])[0] == pytest.approx(400.0)
-    short = period(date(2025, 12, 31), "FY", net_income_parent=400.0, eps_diluted=38.0, shares_diluted=10.0)
+    short = period(date(2025, 12, 31), "FY", net_income_parent=400.0, eps_basic=38.0, shares_basic=10.0)
     assert se._ordinary_income(window, [short])[0] is None  # the year shows a claim: its fourth quarter is not proven
     # a derived fourth quarter with an EPS but no share count has no identity of its own either
-    quarters[3] = period(date(2025, 12, 31), eps_diluted=10.0)
+    quarters[3] = period(date(2025, 12, 31), eps_basic=10.0)
     window = sm.Window("TTM", date(2025, 12, 31), tuple(quarters), "USD", known)
     assert se._ordinary_income(window, [year])[0] == pytest.approx(400.0)
 
@@ -380,7 +380,7 @@ def test_fixA_eps_rounded_to_the_cent_is_within_the_proof() -> None:
 
     def quarter(eps: float) -> sm.Period:
         return sm.Period(date(2026, 3, 31), "Q", datetime(2026, 5, 1, tzinfo=timezone.utc), "USD", "sec_edgar",
-                         {"net_income_parent": 2.0, "eps_diluted": eps, "shares_diluted": 10.0})
+                         {"net_income_parent": 2.0, "eps_basic": eps, "shares_basic": 10.0})
 
     assert se._eps_proves_common(quarter(0.204), 2.0, "USD")      # 2 % off, but within half a cent per share
     assert not se._eps_proves_common(quarter(0.21), 2.0, "USD")   # a full cent per share: a claim
@@ -460,3 +460,31 @@ def test_tail3_a_month_end_provider_quarter_beside_a_52_53_week_filed_quarter_is
              "currency": "USD", "revenue": 9.0e9}
     periods = store.periods_for("T", pd.DataFrame([sec, yahoo]), ["sec_edgar", "yfinance"])
     assert sorted({p.period_end.isoformat() for p in periods}) == ["2026-07-26"]
+
+
+# --- tail fix 4: the EPS proof uses basic EPS (its numerator is the income to common; diluted adds back convertibles) ----
+
+
+def test_tail4_convertible_preferred_hidden_by_diluted_eps_is_caught_by_basic_eps() -> None:
+    from datetime import datetime, timezone
+
+    from etf_cockpit.analysis import stock_evidence as se
+    from etf_cockpit.analysis import stock_metrics as sm
+
+    # income to parent 100, preferred dividend 4: basic EPS = 96 / 10 shares; diluted (if-converted) = 100 / 10.4 shares
+    year = sm.Period(date(2025, 12, 31), "FY", datetime(2026, 2, 20, tzinfo=timezone.utc), "USD", "sec_edgar",
+                     {"net_income_parent": 100.0, "eps_basic": 9.6, "shares_basic": 10.0, "eps_diluted": 9.62, "shares_diluted": 10.4})
+    assert not se._eps_proves_common(year, 100.0, "USD")
+    clean = sm.Period(date(2025, 12, 31), "FY", datetime(2026, 2, 20, tzinfo=timezone.utc), "USD", "sec_edgar",
+                      {"net_income_parent": 100.0, "eps_basic": 10.0, "shares_basic": 10.0})
+    assert se._eps_proves_common(clean, 100.0, "USD")
+
+
+def test_tail4_the_sec_parser_reads_basic_eps_and_basic_weighted_shares() -> None:
+    from tests.test_fund_p1_consistency import _fact, _payload, _rows
+
+    payload = _payload(Revenues=[_fact("2025-01-01", "2025-12-31", 500.0, "2026-02-10")])
+    payload["facts"]["us-gaap"]["EarningsPerShareBasic"] = {"units": {"USD/shares": [_fact("2025-01-01", "2025-12-31", 2.5, "2026-02-10")]}}
+    payload["facts"]["us-gaap"]["WeightedAverageNumberOfSharesOutstandingBasic"] = {"units": {"shares": [_fact("2025-01-01", "2025-12-31", 40.0, "2026-02-10")]}}
+    fy = _rows(payload)[("2025-12-31", "FY")]
+    assert fy["eps_basic"] == 2.5 and fy["shares_basic"] == 40.0
