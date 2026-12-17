@@ -54,7 +54,11 @@ def refresh_universe_stock_fundamentals(
         if unknown:
             raise ValueError(f"source(s) not in the configured chain {configured}: {unknown}")
         cfg = {**cfg, "sources": {**(cfg.get("sources", {}) or {}), "chain": [name for name in configured if name in set(chain)]}}
-    targets = store.targets_from_universe(universe_rows(config), excluded_sectors=(cfg.get("scope", {}) or {}).get("excluded_sectors", []))
+    targets = store.targets_from_universe(
+        universe_rows(config),
+        excluded_sectors=(cfg.get("scope", {}) or {}).get("excluded_sectors", []),
+        fundamentals_symbols=(cfg.get("sources", {}) or {}).get("fundamentals_symbols"),
+    )
     if only_ids:
         targets = [t for t in targets if t.instrument_id in only_ids]
     edgar = {"edgar_fetch": functools.partial(store.fetch_sec_fundamentals, provider=sec_provider)} if sec_provider else {}

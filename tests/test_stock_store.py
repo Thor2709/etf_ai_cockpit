@@ -263,6 +263,15 @@ def test_targets_come_from_type_and_sector_not_from_ids() -> None:
     assert [t.instrument_id for t in targets] == ["S1"]
 
 
+def test_fundamentals_symbol_overrides_only_the_yahoo_fetch_symbol() -> None:
+    rows = [
+        {"id": "GB00BMH18Q19.SG", "instrument_type": "stock", "sector": "Information Technology", "ticker": "GB00BMH18Q19.SG", "name": "Bytes"},
+        {"id": "S1", "instrument_type": "stock", "sector": "Industrials", "ticker": "S1.PA", "name": "S1"},
+    ]
+    targets = store.targets_from_universe(rows, excluded_sectors=[], fundamentals_symbols={"GB00BMH18Q19.SG": "BYIT.L"})
+    assert [(t.instrument_id, t.yahoo_symbol) for t in targets] == [("GB00BMH18Q19.SG", "BYIT.L"), ("S1", "S1.PA")]
+
+
 def test_notes_are_dated_atomic_append_only_and_can_be_retracted(tmp_path) -> None:
     first = notes.add_note("SU", "Check margin guidance in the Q3 call.", root=tmp_path, now=datetime(2026, 10, 1, tzinfo=UTC))
     second = notes.add_note("SU", "Bought 5 shares.", root=tmp_path, now=datetime(2026, 10, 5, tzinfo=UTC), tags=("trade",))
