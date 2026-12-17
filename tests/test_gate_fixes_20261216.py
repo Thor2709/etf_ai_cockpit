@@ -445,3 +445,18 @@ def test_tail2_rounding_to_whole_millions_is_not_a_quarter_conflict() -> None:
     assert "revenue" not in rounded
     assert q3(90.0)["revenue"] == pytest.approx(90e6)  # 1.1 %, one unit: the reported quarter is taken
     assert "revenue" not in q3(9.0, 1e7)  # values that only look rounded (multiples of 1e7): the 2 % cap still holds
+
+
+# --- tail fix 3: a lower-ranked source's period 5-7 days from a filed period (52/53-week year) is the same period ---------
+
+
+def test_tail3_a_month_end_provider_quarter_beside_a_52_53_week_filed_quarter_is_not_a_second_period() -> None:
+    from etf_cockpit.data import stock_fundamentals as store
+
+    sec = {"instrument_id": "T", "period_end": "2026-07-26", "period_type": "Q", "source": "sec_edgar", "known_at": "2026-08-20",
+           "currency": "USD", "revenue": 9.0e9, "reporting_standard": "us-gaap", "consolidation_scope": "consolidated",
+           "share_class": "all_classes", "period_days": 91}
+    yahoo = {"instrument_id": "T", "period_end": "2026-07-31", "period_type": "Q", "source": "yfinance", "known_at": "2026-11-08",
+             "currency": "USD", "revenue": 9.0e9}
+    periods = store.periods_for("T", pd.DataFrame([sec, yahoo]), ["sec_edgar", "yfinance"])
+    assert sorted({p.period_end.isoformat() for p in periods}) == ["2026-07-26"]
