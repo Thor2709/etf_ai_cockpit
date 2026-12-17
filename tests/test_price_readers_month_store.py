@@ -11,6 +11,7 @@ import pandas as pd
 import pytest
 
 from etf_cockpit.application import feature_observations
+from etf_cockpit.application.derived_cache import FEATURE_WARMUP_DAYS
 from etf_cockpit.application.feature_service import _FEATURE_PRICE_COLUMNS
 from etf_cockpit.data import duckdb_store, import_pipeline
 from etf_cockpit.data.providers import ProviderResult
@@ -223,7 +224,7 @@ def test_feature_vintage_reads_the_rows_of_the_calculation_window_only_and_equal
 
     assert expected is not None and actual is not None
     pd.testing.assert_frame_equal(pd.read_parquet(actual), pd.read_parquet(expected))
-    assert starts == [start]  # the declared window: one year, not the whole history
+    assert starts == [start - timedelta(days=FEATURE_WARMUP_DAYS)]  # declared window plus warm-up, not the whole history
 
 
 def _per_row_admission(frame: pd.DataFrame, cut: datetime) -> pd.Series:
