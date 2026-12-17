@@ -262,6 +262,11 @@ def _claims_outside_parent_equity(period: sm.Period) -> tuple[float | None, str 
     names = ("total_assets", "total_liabilities", "equity_parent")
     end = period.period_end.isoformat()
     missing = [name for name in names if not period.usable(name)]
+    if missing and period.usable("temporary_equity") and period.usable("minority_interest"):
+        # the face of the balance sheet states both claims (a zero when it has no such line; Reg S-X 5-02, ASC 480-10-S99-3A)
+        if len({str(period.values.get(f"__currency_{name}") or period.currency) for name in ("temporary_equity", "minority_interest")}) != 1:
+            return None, f"currency_mismatch: the temporary equity and the non-controlling interest of the {end} balance are not in one currency"
+        return float(period.values["temporary_equity"]) + float(period.values["minority_interest"]), None
     if missing:
         return None, f"missing_balance_totals: the {end} balance has no usable {', '.join(missing)}, so the claims outside parent equity are unknown"
     used = (*names, "minority_interest") if period.usable("minority_interest") else names
@@ -281,6 +286,8 @@ def _claims_outside_parent_equity(period: sm.Period) -> tuple[float | None, str 
 
 def _temporary_equity_is_zero(period: sm.Period) -> bool:
     """True only when the balance proves that no temporary (mezzanine) equity exists."""
+    if period.usable("temporary_equity"):
+        return float(period.values["temporary_equity"]) == 0.0  # stated on the face (a face without the line states zero)
     outside, _ = _claims_outside_parent_equity(period)
     if outside is None:
         return False

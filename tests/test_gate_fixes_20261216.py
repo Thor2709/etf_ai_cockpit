@@ -139,3 +139,159 @@ def test_fix4_filer_without_cover_count_gets_market_cap_from_diluted_shares() ->
     assert _evidence(_without_cover_count((2022, 2023, 2024, 2025)), capped).metrics["market_cap"].value == pytest.approx(500.0)
     wrong = _market(shares_fallback=5.0, shares_fallback_known_at=datetime(2026, 10, 8, tzinfo=timezone.utc), market_cap_provider=250.0)
     assert _evidence(_without_cover_count((2022, 2023, 2024, 2025)), wrong).metrics["market_cap"].value is None
+
+
+# --- fix 5 (T-A01 claims, OD-9): balance-sheet face proof -------------------------------------------------------------
+
+
+def _without_liabilities(years, **face):
+    from tests.test_stock_evidence import _period
+
+    periods = []
+    for year in years:
+        period = _period(year, minority_interest=0.0)
+        values = {k: v for k, v in period.values.items() if k != "total_liabilities"}
+        values.update(face)
+        periods.append(type(period)(period.period_end, "FY", period.known_at, period.currency, period.source, values,
+                                    field_sources=period.field_sources))
+    return periods
+
+
+def test_fix5_face_zeros_prove_the_claims_when_total_liabilities_are_missing() -> None:
+    from tests.test_stock_evidence import _evidence
+
+    proven = _evidence(_without_liabilities((2022, 2023, 2024, 2025), temporary_equity=0.0))
+    ni = 100.0 * 1.1**3
+    assert proven.metrics["earnings_yield"].value == pytest.approx(ni / 500.0)
+    assert proven.metrics["ev"].value == pytest.approx(500.0 + 200.0)  # market cap + net debt; no claim outside parent equity
+    # without the explicit zero temporary equity nothing proves the claims: fail closed as before
+    unproven = _evidence(_without_liabilities((2022, 2023, 2024, 2025)))
+    assert unproven.metrics["earnings_yield"].value is None and unproven.metrics["ev"].value is None
+    # a reported temporary equity is a claim outside parent equity
+    claim = _evidence(_without_liabilities((2022, 2023, 2024, 2025), temporary_equity=40.0))
+    assert claim.metrics["ev"].value == pytest.approx(740.0)
+
+
+def _linkbase(role: str, *concepts: str, prefix: str = "link:") -> bytes:
+    locs = "".join(f'<{prefix}loc xlink:type="locator" xlink:href="abc-20250930.xsd#{c}" xlink:label="l{i}"/>' for i, c in enumerate(concepts))
+    return (f'<?xml version="1.0"?><{prefix}linkbase><{prefix}presentationLink xlink:type="extended" xlink:role="{role}">'
+            f'{locs}</{prefix}presentationLink></{prefix}linkbase>').encode()
+
+
+def _face_oracle(document: bytes) -> tuple[bool, bool, bool, bool]:
+    """The Python regex form of the compiled parser (research sim/face.py, any element prefix)."""
+
+    import re
+
+    text = document.decode("utf-8", "replace")
+    pattern = r'<(?:[\w.-]+:)?presentationLink\b[^>]*?\brole="([^"]+)"[^>]*>(.*?)</(?:[\w.-]+:)?presentationLink>'
+    for role, body in re.findall(pattern, text, re.S):
+        if re.search("balancesheet|financialposition|statementofcondition", role.replace("_", "").lower()) and not re.search(
+                "parenthetical|details|tables|policies", role.lower()):
+            concepts = [c.split("_", 1)[-1] for c in re.findall(r'href="[^"#]*#([^"]+)"', body)]
+            concepts = [c for c in concepts if not c.endswith("Abstract")]
+            return (True, any(re.search("temporaryequity|redeemable|mezzanine", c, re.I) for c in concepts),
+                    any(re.search("preferred", c, re.I) for c in concepts),
+                    any(re.search("minorityinterest|noncontrolling", c, re.I) for c in concepts))
+    return (False, False, False, False)
+
+
+_FACES = [
+    _linkbase("http://abc.com/role/CONSOLIDATEDBALANCESHEETS", "us-gaap_LiabilitiesAndStockholdersEquity", "us-gaap_StockholdersEquity"),
+    _linkbase("http://abc.com/role/Consolidated_Balance_Sheets", "us-gaap_PreferredStockValue", "us-gaap_MinorityInterest", prefix=""),
+    _linkbase("http://abc.com/role/StatementOfFinancialPosition", "us-gaap_RedeemableNoncontrollingInterestEquityCarryingAmount"),
+    _linkbase("http://abc.com/role/BalanceSheetParenthetical", "us-gaap_PreferredStockSharesAuthorized"),
+    _linkbase("http://abc.com/role/IncomeStatement", "us-gaap_Revenues"),
+    _linkbase("http://abc.com/role/BalanceSheet", "us-gaap_TemporaryEquityAbstract", "us-gaap_Assets"),
+    b"<xs:schema><xs:annotation><xs:appinfo>"
+    + _linkbase("http://abc.com/role/StatementOfCondition", "abc_MezzanineCapital")[21:] + b"</xs:appinfo></xs:annotation></xs:schema>",
+]
+
+
+def test_fix5_compiled_face_parser_matches_the_python_oracle() -> None:
+    import etf_kernels
+
+    flags = etf_kernels.balance_sheet_face(_FACES)
+    assert flags == [_face_oracle(document) for document in _FACES]
+    assert flags == [(True, False, False, False), (True, False, True, True), (True, True, False, True), (False, False, False, False),
+                     (False, False, False, False), (True, False, False, False), (True, True, False, False)]
+
+
+def _sec_row(period_end: str, period_type: str = "Q", **values: float) -> dict:
+    return {"instrument_id": "AMD", "period_end": period_end, "period_type": period_type, "fiscal_year": 2026, "currency": "USD",
+            "source": "sec_edgar", "source_ref": "sec_edgar:CIK0000002488", "known_at": "2026-11-04", **values}
+
+
+def test_fix5_face_rows_state_zeros_only_for_unstated_claims() -> None:
+    from etf_cockpit.data.sec_balance_face import FACE_REF, face_rows
+
+    rows = [_sec_row("2026-09-26", preferred_equity=0.0)]
+    [row] = face_rows(rows, "0000002488-26-000050", "Q", "2026-09-26", "2026-11-04", (True, False, False, False))
+    assert row["source_ref"] == FACE_REF + "0000002488-26-000050" and row["currency"] == "USD" and row["known_at"] == "2026-11-04"
+    assert row["temporary_equity"] == 0.0 and row["minority_interest"] == 0.0 and "preferred_equity" not in row  # stated: not overridden
+    assert face_rows(rows, "x", "Q", "2026-09-26", "2026-11-04", (True, True, False, True)) == []  # the face shows both claims
+    assert face_rows(rows, "x", "Q", "2026-09-26", "2026-11-04", (False, False, False, False)) == []  # no face found: no proof
+    assert face_rows(rows, "x", "FY", "2026-09-26", "2026-11-04", (True, False, False, False)) == []  # no stored period to join
+
+
+def test_fix5_refresh_reads_each_filing_once_and_proves_the_claims(tmp_path) -> None:
+    from types import SimpleNamespace
+
+    from etf_cockpit.data import stock_fundamentals as store
+    from etf_cockpit.data.sec_balance_face import refresh_balance_faces
+
+    root = tmp_path
+    (root / "data" / "clean").mkdir(parents=True)
+    rows = [_sec_row(end, known_at=filed, preferred_equity=0.0, equity_parent=900.0, total_assets=2000.0)
+            for end, filed in (("2026-03-28", "2026-05-06"), ("2026-06-27", "2026-08-05"), ("2026-09-26", "2026-11-04"))]
+    store._write(store.store_paths(root)["periods"], pd.DataFrame(rows, columns=store.PERIOD_COLUMNS))
+    submissions = {"filings": {"recent": {
+        "accessionNumber": ["0000002488-26-000050", "0000002488-26-000040", "0000002488-26-000041", "0000002488-26-000030"],
+        "form": ["10-Q", "10-Q", "10-Q/A", "8-K"], "reportDate": ["2026-09-26", "2026-06-27", "2026-06-27", ""],
+        "filingDate": ["2026-11-04", "2026-08-05", "2026-09-01", "2026-07-01"]}}}
+    calls: list[str] = []
+
+    class Provider:
+        def fetch_submissions(self, cik):
+            path = tmp_path / "subs.json"
+            path.write_text(__import__("json").dumps(submissions))
+            return SimpleNamespace(path=path)
+
+        def fetch_filing_index(self, cik, accession):
+            calls.append(accession)
+            return ["abc-20260926.htm", "abc-20260926_pre.xml"]
+
+        def fetch_filing_document(self, url):
+            path = tmp_path / "pre.xml"
+            path.write_bytes(_FACES[0])
+            return SimpleNamespace(path=path)
+
+    assert refresh_balance_faces(Provider(), {"AMD": "2488"}, root=root, since=date(2026, 6, 1)) == 2
+    assert sorted(calls) == ["0000002488-26-000040", "0000002488-26-000050"]  # originals only, since the cutoff
+    assert refresh_balance_faces(Provider(), {"AMD": "2488"}, root=root, since=date(2026, 6, 1)) == 0
+    assert len(calls) == 2  # incremental: a read filing is not fetched again
+    periods = store.periods_for("AMD", store.read_fundamentals(root), ["sec_edgar"])
+    latest = max((p for p in periods if p.period_end == date(2026, 9, 26)), key=lambda p: p.known_at)
+    from etf_cockpit.analysis.stock_evidence import _claims_outside_parent_equity, _temporary_equity_is_zero
+
+    assert _temporary_equity_is_zero(latest) and _claims_outside_parent_equity(latest) == (0.0, None)
+
+
+def test_fix5_provider_reads_a_filing_index_and_admits_a_schema_document(tmp_path) -> None:
+    from etf_cockpit.data.sec_edgar_provider import SecEdgarProvider
+
+    seen: list[str] = []
+
+    def transport(url, _headers):
+        seen.append(url)
+        return b'{"directory": {"item": [{"name": "abc-20260926_pre.xml"}, {"name": "abc-20260926.xsd"}]}}' if url.endswith("index.json") else b"<xs:schema/>"
+
+    provider = SecEdgarProvider("ETF AI Cockpit tests research@company.org", cache_dir=tmp_path, rate_limit_seconds=0, transport=transport)
+    assert provider.fetch_filing_index("2488", "0000002488-26-000050") == ["abc-20260926_pre.xml", "abc-20260926.xsd"]
+    assert seen == ["https://www.sec.gov/Archives/edgar/data/2488/000000248826000050/index.json"]
+    document = provider.fetch_filing_document("https://www.sec.gov/Archives/edgar/data/2488/000000248826000050/abc-20260926.xsd")
+    assert document.path.suffix == ".xsd"
+    with pytest.raises(ValueError):
+        provider.fetch_filing_index("2488", "../x")
+    with pytest.raises(ValueError):
+        provider.fetch_filing_document("https://www.sec.gov/Archives/edgar/data/2488/000000248826000050/abc.htm")

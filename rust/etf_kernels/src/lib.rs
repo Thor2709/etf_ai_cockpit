@@ -10,6 +10,7 @@ use rayon::prelude::*;
 
 mod as_traded;
 mod digest;
+mod face;
 mod momentum;
 mod pit;
 mod returns;
@@ -328,5 +329,6 @@ fn etf_kernels(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(pit::latest_known_per_cutoff, m)?)?;
     m.add_function(wrap_pyfunction!(returns::trailing_price_ratios, m)?)?;
     m.add_function(wrap_pyfunction!(digest::csv_rows, m)?)?;
+    m.add_function(wrap_pyfunction!(face::balance_sheet_face, m)?)?;
     Ok(())
 }
