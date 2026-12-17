@@ -103,3 +103,34 @@ def test_fix3_a_financial_industry_without_a_set_still_fails_closed() -> None:
     from etf_cockpit.analysis.stock_universe import FINANCIAL_SET_NOT_BUILT, financial_route_reason
 
     assert financial_route_reason("Financial Services", "Shell Companies") == FINANCIAL_SET_NOT_BUILT
+
+
+# --- fix 4: filed weighted diluted shares when no usable cover-page count exists -----------------------------------------
+
+
+def _without_cover_count(years):
+    from tests.test_stock_evidence import _period
+
+    periods = []
+    for year in years:
+        period = _period(year)
+        values = {k: v for k, v in period.values.items() if k != "shares_outstanding"}
+        values["shares_diluted"] = 10.0
+        periods.append(type(period)(period.period_end, "FY", period.known_at, period.currency, period.source, values))
+    return periods
+
+
+def test_fix4_filer_without_cover_count_gets_market_cap_from_diluted_shares() -> None:
+    from datetime import datetime, timezone
+
+    from tests.test_stock_evidence import _evidence, _market
+
+    checked = _market(shares_fallback=10.5, shares_fallback_known_at=datetime(2026, 10, 8, tzinfo=timezone.utc))
+    ev = _evidence(_without_cover_count((2022, 2023, 2024, 2025)), checked)
+    assert ev.metrics["market_cap"].value == pytest.approx(500.0)
+    assert "diluted" in str(ev.metrics["market_cap"].source)
+    # the latest diluted count was published more than 400 days before the decision: no market cap
+    assert _evidence(_without_cover_count((2022, 2023, 2024)), checked).metrics["market_cap"].value is None
+    # the provider count disagrees by more than the tolerance: blocked as for a cover count
+    far = _market(shares_fallback=20.0, shares_fallback_known_at=datetime(2026, 10, 8, tzinfo=timezone.utc))
+    assert _evidence(_without_cover_count((2022, 2023, 2024, 2025)), far).metrics["market_cap"].value is None

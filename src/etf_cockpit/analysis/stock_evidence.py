@@ -492,6 +492,14 @@ class _Builder:
         snapshot_known = bool(market.shares_fallback_known_at and market.shares_fallback_known_at <= self.decision_time)
         provider_ok = bool(market.shares_fallback and snapshot_known)
         balance = sm.latest_reported_shares(self.all_periods, self.decision_time)
+        field, source = "shares_outstanding", None
+        if balance is None or sm.share_count_is_stale(balance, self.decision_time, self.stale_days):
+            # no usable cover-page count: the latest filed weighted diluted count, under the same checks (fix 4)
+            diluted = [p for p in self.known if p.period_type in ("Q", "FY") and p.usable("shares_diluted")
+                       and not sm.share_count_is_stale(p, self.decision_time, self.stale_days)]
+            if diluted:
+                balance = max(diluted, key=lambda p: (p.period_end, p.known_at))
+                field, source = "shares_diluted", f"{balance.source} weighted diluted shares"
         if balance is not None:
             if sm.share_count_is_stale(balance, self.decision_time, self.stale_days):
                 self.share_count_reason = f"the filed share count of {balance.period_end.isoformat()} was published more than {self.stale_days} days before the decision time"
@@ -502,7 +510,7 @@ class _Builder:
                 self.share_count_reason = "no provider share count or market cap is known, so the filed shares cannot be cross-checked"
                 self.notes.append(self.share_count_reason + "; market capitalization is unavailable.")
                 return None, None, None
-            filed = balance.values["shares_outstanding"]
+            filed = balance.values[field]
             provider = market.shares_fallback
             if market.splits_evidenced_from is not None and market.price_date is not None:
                 # the filed count is dated by its filing; the price is as traded on the price date: put both on one share basis
@@ -522,7 +530,7 @@ class _Builder:
                 )
                 self.notes.append(self.share_count_reason + "; market capitalization is unavailable.")
                 return None, None, None
-            return filed, balance.source_of("shares_outstanding"), balance.period_end.isoformat()
+            return filed, source or balance.source_of(field), balance.period_end.isoformat()
         return None, None, None
 
     def market_cap(self) -> tuple[float | None, str | None, dict[str, object]]:
