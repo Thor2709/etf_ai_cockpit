@@ -1344,7 +1344,7 @@
     ["calibration_label", "null"]
    ]
   },
-  "data/derived/run_manifests/backtest__s93ac25467ed5.json": {
+  "data/derived/run_manifests/backtest__s915f1ae13196.json": {
    "kind": "json",
    "structure": {
     "dependencies": {
@@ -1397,7 +1397,7 @@
    ],
    "run_id_pattern": "backtest__s<12hex>"
   },
-  "data/derived/run_manifests/features_2026-09-30_p<12hex>_x<12hex>__s93ac25467ed5.json": {
+  "data/derived/run_manifests/features_2026-09-30_p<12hex>_x<12hex>__s915f1ae13196.json": {
    "kind": "json",
    "structure": {
     "dataset_bindings": {
@@ -1462,7 +1462,7 @@
    ],
    "run_id_pattern": "features_2026-09-30_p<12hex>_x<12hex>__s<12hex>"
   },
-  "data/derived/run_manifests/forecast_20260930_<sha256>__s93ac25467ed5.json": {
+  "data/derived/run_manifests/forecast_20260930_<sha256>__s915f1ae13196.json": {
    "kind": "json",
    "structure": {
     "dependencies": {
@@ -2779,10 +2779,10 @@
      "max": null
     }
    },
-   "non_float_digest": "dd88696dd2a9140f3a43e43d6542dc495b0f0656a1d33f9d72ec9a5862663ff4",
+   "non_float_digest": "0f8ec23cbc757a29eaf316039bb6e8d9d45e122f8ef6968d17c71f2b8bc19151",
    "first_rows": [
     {
-     "run_id": "forecast_20260930_<sha256>__s93ac25467ed5",
+     "run_id": "forecast_20260930_<sha256>__s915f1ae13196",
      "model_name": "baseline",
      "model_version": "momentum_shrunk_v1",
      "etf_id": "VWCE",
@@ -2834,7 +2834,7 @@
      "execution_allowed": "<NaN>"
     },
     {
-     "run_id": "forecast_20260930_<sha256>__s93ac25467ed5",
+     "run_id": "forecast_20260930_<sha256>__s915f1ae13196",
      "model_name": "baseline",
      "model_version": "momentum_shrunk_v1",
      "etf_id": "VWCE",
@@ -2886,7 +2886,7 @@
      "execution_allowed": "<NaN>"
     },
     {
-     "run_id": "forecast_20260930_<sha256>__s93ac25467ed5",
+     "run_id": "forecast_20260930_<sha256>__s915f1ae13196",
      "model_name": "baseline",
      "model_version": "momentum_shrunk_v1",
      "etf_id": "VWCE",
@@ -2940,7 +2940,7 @@
    ],
    "last_rows": [
     {
-     "run_id": "forecast_20260930_<sha256>__s93ac25467ed5",
+     "run_id": "forecast_20260930_<sha256>__s915f1ae13196",
      "model_name": "toto",
      "model_version": "toto_2_0_optional",
      "etf_id": "SPOG",
@@ -2992,7 +2992,7 @@
      "execution_allowed": false
     },
     {
-     "run_id": "forecast_20260930_<sha256>__s93ac25467ed5",
+     "run_id": "forecast_20260930_<sha256>__s915f1ae13196",
      "model_name": "toto",
      "model_version": "toto_2_0_optional",
      "etf_id": "SPOG",
@@ -3044,7 +3044,7 @@
      "execution_allowed": false
     },
     {
-     "run_id": "forecast_20260930_<sha256>__s93ac25467ed5",
+     "run_id": "forecast_20260930_<sha256>__s915f1ae13196",
      "model_name": "toto",
      "model_version": "toto_2_0_optional",
      "etf_id": "SPOG",
