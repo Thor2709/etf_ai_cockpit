@@ -74,6 +74,20 @@ def parse_reported_shares(payload: Mapping[str, Any], *, source_ref: str) -> lis
     return rows
 
 
+def _merge_companyfacts(older: Mapping[str, Any], newer: Mapping[str, Any]) -> dict[str, Any]:
+    """The facts of both payloads per taxonomy, concept and unit; the entity fields of the newer one. The parser
+    keeps the earliest filing of each fact, so a fact both report keeps its first known date."""
+
+    facts: dict[str, Any] = {}
+    for payload in (older, newer):
+        for taxonomy, concepts in (payload.get("facts") or {}).items():
+            for concept, body in (concepts or {}).items():
+                target = facts.setdefault(taxonomy, {}).setdefault(concept, {**body, "units": {}})
+                for unit, items in (body.get("units") or {}).items():
+                    target["units"].setdefault(unit, []).extend(items)
+    return {**newer, "facts": facts}
+
+
 def fetch_stock_fundamentals(
     cik: str, config: Mapping[str, Any], *, user_agent: str | None,
     fetch: Callable[..., Any] | None = None, sleep: Callable[[float], None] | None = None,
@@ -85,12 +99,20 @@ def fetch_stock_fundamentals(
     from etf_cockpit.data import stock_sources as src
 
     reported: list[dict[str, Any]] = []
+    number = str(cik).zfill(10)
+    # a filer that moved to a new CIK (holding-company reorganisation) keeps its history on the predecessor CIK
+    predecessors = [str(old).zfill(10) for old in
+                    ((config.get("sources") or {}).get("sec_predecessor_ciks") or {}).get(number, [])]
+
+    def companyfacts(which: str, url: str, agent: str) -> Any:
+        if provider is not None:
+            return json.loads(provider.fetch_companyfacts(which).path.read_bytes())
+        return (fetch or src.http_get_json)(url.replace(f"CIK{number}", f"CIK{which}"), agent)
 
     def capture(url: str, agent: str) -> Any:
-        if provider is not None:
-            payload = json.loads(provider.fetch_companyfacts(cik).path.read_bytes())
-        else:
-            payload = (fetch or src.http_get_json)(url, agent)
+        payload = companyfacts(number, url, agent)
+        for old in predecessors:
+            payload = _merge_companyfacts(companyfacts(old, url, agent), payload)
         reported.extend(parse_reported_shares(payload, source_ref=url))
         return payload
 
