@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import pandas as pd
 
+from etf_cockpit.application.derived_cache import FEATURE_WARMUP_DAYS
 from etf_cockpit.application.feature_service import _FEATURE_PRICE_COLUMNS, FeatureService
 from etf_cockpit.application.reference_context import _benchmark_reference_snapshot_inputs, _reference_context_from_inputs
 from etf_cockpit.core.atomic_io import atomic_write_bytes, parquet_payload, validate_parquet_file
@@ -33,12 +34,12 @@ def record_feature_observations(
     context = _reference_context_from_inputs(
         _benchmark_reference_snapshot_inputs(config, session, None), purpose="comparison", analysis_id=f"backfill:{session.isoformat()}",
     )
-    # compute_features reads only these columns, and with a resolution only the rows from its declared start (the clip
-    # to the calculation window comes before every feature); an empty bounded read falls back to all rows, as before.
+    # compute_features reads only these columns and starts FEATURE_WARMUP_DAYS before the declared window (matching
+    # FeatureService / _feature_window); an empty bounded read falls back to all rows, as before.
     columns, start = ("known_at", *_FEATURE_PRICE_COLUMNS), None
     if context.resolution is not None:
         try:
-            start = date.fromisoformat(context.resolution.declaration.start_date)
+            start = date.fromisoformat(context.resolution.declaration.start_date) - timedelta(days=FEATURE_WARMUP_DAYS)
         except (TypeError, ValueError):
             start = None
     prices = _known_prices(root, known_at, columns, start)
