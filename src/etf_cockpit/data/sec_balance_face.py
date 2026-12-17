@@ -13,6 +13,7 @@ reported value. Its currency and identity come from the stored period row.
 from __future__ import annotations
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from collections.abc import Callable, Mapping, Sequence
 from datetime import date
 from pathlib import Path
@@ -29,6 +30,7 @@ FORMS = ("10-K", "10-Q")
 PERIOD_TYPES = ("FY", "Q")  # a 10-K face is also the balance of the fourth quarter
 CLAIMS = ("temporary_equity", "preferred_equity", "minority_interest")  # flag positions 1, 2, 3
 BATCH = 200  # linkbases held in memory per parse batch
+FETCH_WORKERS = 4  # a request waits ~0.5 s; 4 in flight keep the provider's shared SEC limiter (~8 requests/s) busy
 
 
 def filings(submissions: Mapping[str, Any]) -> list[tuple[str, str, str]]:
@@ -124,22 +126,29 @@ def refresh_balance_faces(
                     if filing[1] in needed and filing[0] not in done)
     added: list[dict[str, Any]] = []
     failed = 0
-    for start in range(0, len(jobs), BATCH):
-        chunk, documents = [], []
-        for job in jobs[start:start + BATCH]:
-            try:
-                document = _linkbase(provider, job[1], job[2])
-            except (SecEdgarError, ValueError):
-                failed += 1  # not marked read: the next run fetches it again
-                continue
-            if document is not None:
-                chunk.append(job)
-                documents.append(document)
-        for (instrument_id, _, accession, report, filed), flags in zip(chunk, etf_kernels.balance_sheet_face(documents)):
-            rows = face_rows(by_id.get_group(instrument_id).to_dict("records"), accession, report, filed, flags)
-            added.extend({**row, "instrument_id": instrument_id} for row in rows)
-        if progress:
-            progress(f"balance faces: {min(start + BATCH, len(jobs))} of {len(jobs)} filings, {failed} failed, {len(added)} rows")
+    def fetch(job: tuple[str, str, str, str, str]) -> bytes | None | Exception:
+        try:
+            return _linkbase(provider, job[1], job[2])
+        except (SecEdgarError, ValueError) as exc:
+            return exc
+
+    pool = ThreadPoolExecutor(max_workers=FETCH_WORKERS)
+    try:
+        for start in range(0, len(jobs), BATCH):
+            chunk, documents = [], []
+            for job, document in zip(jobs[start:start + BATCH], pool.map(fetch, jobs[start:start + BATCH])):
+                if isinstance(document, Exception):
+                    failed += 1  # not marked read: the next run fetches it again
+                elif document is not None:
+                    chunk.append(job)
+                    documents.append(document)
+            for (instrument_id, _, accession, report, filed), flags in zip(chunk, etf_kernels.balance_sheet_face(documents)):
+                rows = face_rows(by_id.get_group(instrument_id).to_dict("records"), accession, report, filed, flags)
+                added.extend({**row, "instrument_id": instrument_id} for row in rows)
+            if progress:
+                progress(f"balance faces: {min(start + BATCH, len(jobs))} of {len(jobs)} filings, {failed} failed, {len(added)} rows")
+    finally:
+        pool.shutdown(cancel_futures=True)
     if not added:
         return 0
     frame, count = stored, 0
