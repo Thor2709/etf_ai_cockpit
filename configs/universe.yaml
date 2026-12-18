@@ -123,7 +123,7 @@ etfs:
     analysis_tier: primary
     data_policy: yfinance_now_multi_provider_later
     region: Italy
-    sector: Financials
+    sector: Banks
     theme: European financials
     role: watchlist
     accumulating:
