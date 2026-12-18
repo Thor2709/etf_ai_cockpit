@@ -58,6 +58,12 @@ def main() -> int:
 
             added = refresh_balance_faces(provider, cik_targets(only_ids=only), since=date.today() - timedelta(days=400), progress=print)
             print(f"balance-sheet face rows added: {added}")
+            from etf_cockpit.data.sec_balance_face import refresh_cover_shares
+            from etf_cockpit.data.stock_fundamentals import load_stock_config
+
+            terms = (load_stock_config().get("sources", {}) or {}).get("share_class_terms") or {}
+            added = refresh_cover_shares(provider, cik_targets(only_ids=only), terms, since=date.today() - timedelta(days=400))
+            print(f"per-class cover share rows added: {added}")
         except Exception as exc:
             print(f"balance-sheet faces not refreshed: {type(exc).__name__}: {str(exc)[:160]}")
     if only is None and chain is None:

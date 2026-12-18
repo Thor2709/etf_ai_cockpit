@@ -193,7 +193,7 @@ def _same(left: object, right: object) -> bool:
 
 
 def _statement_stamp(value: object, source: object) -> datetime | None:
-    if str(source) in {"sec_edgar", "sec_dei"}:
+    if str(source) in {"sec_edgar", "sec_dei", "sec_cover", "sec_cover_units"}:
         text = str(value).strip()
         if len(text) == 10 and as_utc(text) is not None:
             return as_utc(fact_known_at({"filed": text}, {}))

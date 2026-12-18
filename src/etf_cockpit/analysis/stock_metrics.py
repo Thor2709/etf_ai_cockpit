@@ -353,13 +353,14 @@ def latest_balance(periods: Sequence[Period], names: Sequence[str]) -> Period | 
 def latest_reported_shares(periods: Sequence[Period], decision_time: datetime) -> Period | None:
     """Latest reported-share publication known at the decision, then its most recent instant.
 
-    Only explicit reported-share provenance (sec_dei, esef_reported) qualifies; a provider or
+    Only explicit reported-share provenance (sec_dei, esef_reported, sec_cover: the per-class cover counts of an issuer
+    that sources.share_class_terms names) qualifies; a provider or
     statement count never hides it. A derived count or ambiguous latest filing fails closed
     without an older fallback.
     """
     candidates = [p for p in periods if (p.period_type == "SHARES" or "shares_outstanding" in p.values
                                         or "shares_outstanding" in p.value_status)
-                  and p.source_of("shares_outstanding") in ("sec_dei", "esef_reported")
+                  and p.source_of("shares_outstanding") in ("sec_dei", "esef_reported", "sec_cover")
                   and p.known_at <= decision_time and (p.available_at or p.known_at) <= decision_time
                   and p.period_end <= (p.available_at or p.known_at).date()]
     if not candidates:
