@@ -109,7 +109,11 @@ def refresh_sec_evidence(
     root = Path(root or ROOT)
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     cfg = sf.load_stock_config(root)
-    targets = sf.targets_from_universe(universe_rows(config), excluded_sectors=(cfg.get("scope", {}) or {}).get("excluded_sectors", []))
+    targets = sf.targets_from_universe(
+        universe_rows(config),
+        excluded_sectors=(cfg.get("scope", {}) or {}).get("excluded_sectors", []),
+        fundamentals_symbols=(cfg.get("sources", {}) or {}).get("fundamentals_symbols"),
+    )
     if only_ids:
         targets = [t for t in targets if t.instrument_id in only_ids]
     report: dict[str, Any] = {"earnings_rows": 0, "insider_rows": 0, "ten_k_chunks": 0, "reasons": {}}

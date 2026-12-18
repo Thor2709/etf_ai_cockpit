@@ -21,6 +21,17 @@ sources:
   # stays on the old CIK). ExxonMobil Holdings (2026) succeeded Exxon Mobil Corporation.
   sec_predecessor_ciks:
     "0002115436": ["0000034088"]
+  # instrument id -> Yahoo symbol its statements are read from, where the priced listing (e.g. a Stuttgart ISIN quote)
+  # has none. Prices keep the universe symbol; the snapshot carries the home listing's own quote and statement currency.
+  fundamentals_symbols:
+    KBCAB.XD: KBCA.BR
+    ES0105079000.SG: GRE.MC
+    GB0005630420.SG: MER.L
+    GB00BD0NVK62.SG: BOWL.L
+    GB00BMH18Q19.SG: BYIT.L
+    GB00BMH19X50.SG: ALTN.L
+    GB00BN44P254.SG: BCG.L
+    IT0005385213.SG: NWL.MI
   # A run in which more than this share of one source's fetches ends in an error (rate limit, network) exits 1, so the
   # weekly job retries it. A normal SEC run has about 4% (CIKs without companyfacts).
   max_fetch_error_share: 0.10

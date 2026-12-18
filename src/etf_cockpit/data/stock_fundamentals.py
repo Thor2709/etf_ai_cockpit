@@ -1160,8 +1160,13 @@ def _needed_fx(snapshot: Mapping[str, Any], fx_fetch: Callable[..., list[tuple[s
     return rows
 
 
-def targets_from_universe(records: Iterable[Mapping[str, Any]], *, excluded_sectors: Sequence[str]) -> list[StockTarget]:
-    """Stock targets from universe records (dict-like). No ids are listed in code: type and sector decide."""
+def targets_from_universe(
+    records: Iterable[Mapping[str, Any]], *, excluded_sectors: Sequence[str], fundamentals_symbols: Mapping[str, str] | None = None
+) -> list[StockTarget]:
+    """Stock targets from universe records (dict-like). No ids are listed in code: type and sector decide.
+
+    ``fundamentals_symbols`` (config sources.fundamentals_symbols) maps an instrument id to the Yahoo symbol its
+    statements are read from; prices keep the universe symbol."""
 
     blocked = {item.casefold() for item in excluded_sectors}
     targets = []
@@ -1173,7 +1178,7 @@ def targets_from_universe(records: Iterable[Mapping[str, Any]], *, excluded_sect
             continue
         if str(record.get("sector") or "").casefold() in blocked:
             continue
-        symbol = str(record.get("provider_symbol") or record.get("ticker") or "").strip()
+        symbol = str((fundamentals_symbols or {}).get(str(record["id"])) or record.get("provider_symbol") or record.get("ticker") or "").strip()
         if not symbol:
             continue
         targets.append(
