@@ -131,6 +131,10 @@ class SecEdgarUnavailable(SecEdgarError):
     """The SEC endpoint could not be reached after bounded retries."""
 
 
+class SecEdgarNotFound(SecEdgarError):
+    """SEC has no document at this address (HTTP 404, e.g. a filer without XBRL facts): an answer, not retried."""
+
+
 @dataclass(frozen=True)
 class _Response:
     payload: bytes
@@ -634,6 +638,8 @@ class SecEdgarProvider:
                     self._authority_ledger.popitem(last=False)
                 return document
             except (HTTPError, URLError, TimeoutError, OSError, SecEdgarUnavailable) as exc:
+                if isinstance(exc, HTTPError) and exc.code == 404:
+                    raise SecEdgarNotFound("SEC has no document at this address (HTTP 404)") from exc
                 last_error = exc
                 if attempt >= attempt_limit - 1:
                     raise SecEdgarUnavailable(f"SEC request unavailable after {attempt + 1} attempt(s)") from exc

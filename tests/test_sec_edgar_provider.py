@@ -270,3 +270,20 @@ def test_sec_requests_ask_for_gzip_and_every_caller_sees_the_plain_bytes(tmp_pat
     assert len(gzip.compress(plain)) < 1000 < len(plain)
     with pytest.raises(ValueError, match="size cap"):
         provider._get_document("https://www.sec.gov/Archives/edgar/data/789019/x.txt", "text/plain")
+
+
+def test_companyfacts_404_is_no_data_not_a_failed_fetch(tmp_path) -> None:
+    """2026-12-18 owner: a filer without XBRL facts (SEC HTTP 404) is an answer: one request, status not_found."""
+    from urllib.error import HTTPError
+
+    from etf_cockpit.data.sec_edgar_provider import fetch_stock_fundamentals
+
+    calls: list[str] = []
+
+    def transport(url: str, _headers: dict[str, str]):
+        calls.append(url)
+        raise HTTPError(url, 404, "Not Found", {}, None)
+
+    provider = SecEdgarProvider("ETF AI Cockpit tests research@company.org", cache_dir=tmp_path, transport=transport, rate_limit_seconds=0)
+    result = fetch_stock_fundamentals("2127860", {}, user_agent="ETF AI Cockpit tests research@company.org", provider=provider, sleep=lambda _s: None)
+    assert (result.status, len(calls)) == ("not_found", 1)
