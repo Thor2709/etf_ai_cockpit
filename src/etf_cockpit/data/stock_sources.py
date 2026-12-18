@@ -28,6 +28,7 @@ from etf_cockpit.analysis.stock_metrics import (
 from etf_cockpit.core.paths import STATEMENT_FACTS_PATH
 from etf_cockpit.core.values import finite_float_or_none as _number
 from etf_cockpit.data.retrieval_batch import provider_rate_limiter
+from etf_cockpit.data.sec_edgar_provider import SecEdgarNotFound
 from etf_cockpit.data.yfinance_provider import classify_provider_error
 from etf_cockpit.parsers.esef_ixbrl import PER_SHARE_VERIFIED
 
@@ -1133,7 +1134,9 @@ def fetch_edgar(
     try:
         payload = fetch(SEC_COMPANYFACTS_URL.format(cik=str(cik).zfill(10)), user_agent)
     except Exception as exc:
-        result.status = "error"
+        # HTTP 404: SEC has no XBRL facts for this filer, an answer like not_found (owner 2026-12-18), not a failed fetch
+        missing = isinstance(exc, SecEdgarNotFound) or getattr(exc, "code", None) == 404
+        result.status = "not_found" if missing else "error"
         result.reason = f"SEC EDGAR companyfacts request for CIK {cik} failed: {str(exc)[:120]}"
         return result
     # SHARES publications are owned by sec_edgar_provider.parse_reported_shares (accession-level);
