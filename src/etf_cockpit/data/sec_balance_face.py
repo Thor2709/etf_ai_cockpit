@@ -8,6 +8,12 @@ fetches each 10-K / 10-Q filing once (one ``index.json`` and one linkbase), incr
 
 A face row carries only claims that no stored sec_edgar row of the same period states; it never overrides a
 reported value. Its currency and identity come from the stored period row.
+
+Cover counts per share class (2026-12-18): companyfacts drops dimensional facts, so a multi-class or Up-C filer has no
+usable cover count. For the issuers that ``sources.share_class_terms`` names, the latest filing's XBRL instance gives
+one ``dei:EntityCommonStockSharesOutstanding`` per class; ``cover_rows`` weights them into a valuation count
+(``sec_cover``) and, for an Up-C, a count with the unit-tracking voting class for the market-cap cross-check
+(``sec_cover_units``). A class the terms do not name gives no count.
 """
 
 from __future__ import annotations
@@ -22,10 +28,17 @@ from typing import Any
 import etf_kernels
 import pandas as pd
 
+try:  # as the ESEF parser: defusedxml when the parser extras are installed
+    from defusedxml import ElementTree
+except ImportError:  # pragma: no cover
+    from xml.etree import ElementTree  # noqa: S405
+
 from etf_cockpit.data import stock_fundamentals as store
 from etf_cockpit.data.sec_edgar_provider import SecEdgarError
 
 FACE_REF = "sec_face:"
+COVER_REF = "sec_cover:"
+_CLASS_AXIS = "StatementClassOfStockAxis"
 FORMS = ("10-K", "10-Q")
 PERIOD_TYPES = ("FY", "Q")  # a 10-K face is also the balance of the fourth quarter
 CLAIMS = ("temporary_equity", "preferred_equity", "minority_interest")  # flag positions 1, 2, 3
@@ -159,6 +172,97 @@ def refresh_balance_faces(
     if new:
         store._write(paths["periods"], store._concat([stored, pd.DataFrame(new, columns=store.PERIOD_COLUMNS)], store.PERIOD_COLUMNS))
     return len(new)
+
+
+def cover_classes(instance: bytes) -> tuple[str, dict[str, float]] | None:
+    """(instant, class member -> count) of the cover share counts of one XBRL instance; a count without a class is
+    keyed "". None when a count has another dimension, the classes have different instants or a class two values."""
+
+    root = ElementTree.fromstring(instance)
+    contexts: dict[str, tuple[str | None, list[str], bool]] = {}
+    for context in root.iter():
+        if context.tag.endswith("}context"):
+            members = [m for m in context.iter() if m.tag.endswith("}explicitMember")]
+            classes = [str(m.text or "").strip() for m in members if str(m.get("dimension") or "").endswith(_CLASS_AXIS)]
+            instant = next((str(p.text or "").strip() for p in context.iter() if p.tag.endswith("}instant")), None)
+            contexts[str(context.get("id"))] = (instant, classes, len(classes) != len(members))
+    counts: dict[str, float] = {}
+    instants: set[str] = set()
+    for fact in root.iter():
+        if not fact.tag.endswith("}EntityCommonStockSharesOutstanding"):
+            continue
+        instant, classes, other = contexts.get(str(fact.get("contextRef")), (None, [], True))
+        if instant is None or other or len(classes) > 1:
+            return None
+        key, value = (classes[0] if classes else ""), float(str(fact.text or "").strip())
+        if counts.get(key, value) != value:
+            return None
+        counts[key] = value
+        instants.add(instant)
+    return (instants.pop(), counts) if counts and len(instants) == 1 else None
+
+
+def cover_rows(classes: tuple[str, Mapping[str, float]], terms: Mapping[str, object], accession: str, filed: str) -> list[dict[str, Any]]:
+    """SHARES rows of one filing: the valuation count (each class x its factor) and, when a class is "units" (the
+    Up-C voting class that tracks the partnership units), the cross-check count with that class at 1. A class the
+    terms do not name, or an invalid factor, gives no rows."""
+
+    instant, counts = classes
+    if not counts or any(name not in terms for name in counts):
+        return []
+    economic, units = 0.0, 0.0
+    for name, count in counts.items():
+        term = terms[name]
+        if term == "units":
+            units += count
+            continue
+        if isinstance(term, bool) or not isinstance(term, (int, float)) or term < 0:
+            return []
+        economic += count * float(term)
+    if economic <= 0:
+        return []
+    base = {"period_end": instant, "period_type": "SHARES", "fiscal_year": int(instant[:4]), "currency": "",
+            "source_ref": COVER_REF + accession, "known_at": filed, "available_at": filed, "share_class": "all_classes"}
+    rows = [{**base, "source": "sec_cover", "shares_outstanding": economic}]
+    if units:
+        rows.append({**base, "source": "sec_cover_units", "shares_outstanding": economic + units})
+    return rows
+
+
+def refresh_cover_shares(provider: Any, targets: Mapping[str, str], terms: Mapping[str, Mapping[str, object]], *,
+                         root: Path | None = None, since: date) -> int:
+    """Append the cover rows of each not yet read 10-K / 10-Q since ``since`` of the instruments ``terms`` names."""
+
+    paths = store.store_paths(root)
+    stored = store.read_fundamentals(root)
+    done = {ref[len(COVER_REF):] for ref in stored["source_ref"].dropna().astype(str) if ref.startswith(COVER_REF)}
+    new: list[dict[str, Any]] = []
+    for instrument_id, cik in targets.items():
+        if instrument_id not in terms:
+            continue
+        try:
+            submissions = json.loads(provider.fetch_submissions(cik).path.read_bytes())
+            for accession, _report, filed in filings(submissions):
+                if filed < since.isoformat() or accession in done:
+                    continue
+                name = next((n for n in provider.fetch_filing_index(cik, accession) if n.endswith("_htm.xml")), None)
+                if name is None:
+                    continue
+                url = f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/{accession.replace('-', '')}/{name}"
+                classes = cover_classes(provider.fetch_filing_document(url).path.read_bytes())
+                rows = cover_rows(classes, terms[instrument_id], accession, filed) if classes else []
+                new.extend({**row, "instrument_id": instrument_id} for row in rows)
+        except (SecEdgarError, ValueError, ElementTree.ParseError):
+            continue  # this instrument is read again next run
+    appended: list[dict[str, Any]] = []
+    by_id = stored.groupby(stored["instrument_id"].astype(str), sort=False)
+    for instrument_id in dict.fromkeys(row["instrument_id"] for row in new):
+        mine = by_id.get_group(instrument_id) if instrument_id in by_id.groups else stored.iloc[0:0]
+        combined, count = store.append_period_rows(mine, instrument_id, [row for row in new if row["instrument_id"] == instrument_id])
+        appended.extend(combined.iloc[len(combined) - count:].to_dict("records") if count else [])
+    if appended:
+        store._write(paths["periods"], store._concat([stored, pd.DataFrame(appended, columns=store.PERIOD_COLUMNS)], store.PERIOD_COLUMNS))
+    return len(appended)
 
 
 def _linkbase(provider: Any, cik: str, accession: str) -> bytes | None:

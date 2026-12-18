@@ -527,6 +527,7 @@ class _Builder:
         provider_ok = bool(market.shares_fallback and snapshot_known)
         balance = sm.latest_reported_shares(self.all_periods, self.decision_time)
         field, source = "shares_outstanding", None
+        self.cap_check_ratio = 1.0
         if balance is None or sm.share_count_is_stale(balance, self.decision_time, self.stale_days):
             # no usable cover-page count: the latest filed weighted diluted count, under the same checks (fix 4)
             diluted = [p for p in self.known if p.period_type in ("Q", "FY") and p.usable("shares_diluted")
@@ -567,8 +568,15 @@ class _Builder:
                     # the provider count is dated by its snapshot: put it on the same price-date basis
                     provider *= sm.split_factor(market.splits, market.shares_fallback_known_at.date(), market.price_date)
             tolerance = float(self.valuation.get("share_count_tolerance", 0.25))
-            # an all-class diluted count is checked against the provider market cap (market_cap()), not a one-class count
-            cap_checked = field == "shares_diluted" and market.market_cap_provider is not None
+            # an all-class diluted count, or a per-class cover count, is checked against the provider market cap
+            # (market_cap()), not a one-class provider count
+            cap_checked = (field == "shares_diluted" or balance.source == "sec_cover") and market.market_cap_provider is not None
+            if balance.source == "sec_cover":
+                # Up-C: the provider cap counts the partnership units; the filing's unit-tracking class explains it
+                units = [p for p in self.all_periods if p.source == "sec_cover_units" and p.source_ref == balance.source_ref
+                         and p.period_end == balance.period_end and p.has("shares_outstanding")]
+                if units:
+                    self.cap_check_ratio = units[0].values["shares_outstanding"] / balance.values[field]
             if provider_ok and provider and not cap_checked and not (1 / (1 + tolerance) <= filed / provider <= 1 + tolerance):
                 self.share_count_reason = (
                     f"filed shares ({filed:,.0f}) and the provider snapshot ({provider:,.0f}) "
@@ -589,7 +597,8 @@ class _Builder:
         value = sm.market_cap(price, shares)
         if value is None:
             return None, "price and shares must give a positive, finite market capitalization", {}
-        consistent, mismatch = sm.price_shares_consistency(price, shares, self.market.market_cap_provider, tolerance=float(self.valuation.get("share_count_tolerance", 0.25)))
+        check = shares * self.cap_check_ratio  # the Up-C units count of the same filing, else the count itself
+        consistent, mismatch = sm.price_shares_consistency(price, check, self.market.market_cap_provider, tolerance=float(self.valuation.get("share_count_tolerance", 0.25)))
         if consistent is False:
             self.notes.append(f"{mismatch}; market capitalization is unavailable.")
             return None, str(mismatch), {}

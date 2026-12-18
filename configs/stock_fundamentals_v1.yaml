@@ -21,6 +21,19 @@ sources:
   # stays on the old CIK). ExxonMobil Holdings (2026) succeeded Exxon Mobil Corporation.
   sec_predecessor_ciks:
     "0002115436": ["0000034088"]
+  # Multi-class and Up-C issuers: instrument id -> every cover share class of its filings -> weight in traded-class
+  # shares (Berkshire: one Class A = 1,500 Class B; 0 = not common equity). "units" = the Up-C voting class that tracks
+  # the partnership units: counted only to cross-check the provider market cap, never in the valuation count.
+  # A filing with a class not named here gives no count (fail closed). Read from each filing's XBRL instance.
+  share_class_terms:
+    BRK_B: {"us-gaap:CommonClassAMember": 1500, "us-gaap:CommonClassBMember": 1}
+    FOXA: {"us-gaap:CommonClassAMember": 1, "us-gaap:CommonClassBMember": 1}
+    HSY: {"us-gaap:CommonStockMember": 1, "us-gaap:CommonClassBMember": 1}
+    SKYD: {"us-gaap:CommonClassAMember": 1, "us-gaap:CommonClassBMember": 1}
+    ARES: {"us-gaap:CommonClassAMember": 1, "us-gaap:NonvotingCommonStockMember": 1, "us-gaap:CommonClassBMember": 0,
+           "us-gaap:CommonClassCMember": units, "ares:SeriesBMandatoryConvertiblePreferredStockMember": 0}
+    CVNA: {"us-gaap:CommonClassAMember": 1, "us-gaap:CommonClassBMember": units}
+    TKO: {"us-gaap:CommonClassAMember": 1, "us-gaap:CommonClassBMember": units}
   # instrument id -> Yahoo symbol its statements are read from, where the priced listing (e.g. a Stuttgart ISIN quote)
   # has none. Prices keep the universe symbol; the snapshot carries the home listing's own quote and statement currency.
   fundamentals_symbols:
