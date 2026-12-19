@@ -4,7 +4,7 @@ import hashlib
 import json
 import threading
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from io import BytesIO
 from pathlib import Path
 from typing import Literal
@@ -226,8 +226,14 @@ def append_score_run(
     frame = frame.dropna(subset=["instrument_id", "final_combined_score_10"])
     rows_dropped = rows_submitted - len(frame)
     frame["run_id"] = run_id
-    frame["run_started_at"] = created_at
-    frame["run_completed_at"] = created_at
+    # One UTC form in the store ("+00:00"): a reader that infers one format per column must not lose "Z" rows.
+    try:
+        stamp = datetime.fromisoformat(str(created_at).strip().replace("Z", "+00:00"))
+        stamp_text = stamp.astimezone(timezone.utc).isoformat() if stamp.tzinfo is not None else str(created_at)
+    except ValueError:
+        stamp_text = str(created_at)  # kept as given; the readers treat it as unverifiable
+    frame["run_started_at"] = stamp_text
+    frame["run_completed_at"] = stamp_text
     if "legacy_action" not in frame.columns:
         frame["legacy_action"] = frame.get("final_action", "")
     frame["legacy_action"] = frame["legacy_action"].map(_clean_optional_text)
@@ -794,12 +800,12 @@ def latest_sparebank_scores(*, root: Path | None = None, decision_time: object =
         return {}
     native = native.loc[native["formula_version"].eq(formula_version) & native["formula_checksum"].eq(checksum)].copy()
     for column in ("run_started_at", "run_completed_at"):
-        stamps = pd.to_datetime(native[column], errors="coerce", utc=True)
+        stamps = pd.to_datetime(native[column], errors="coerce", utc=True, format="ISO8601")
         native = native.loc[stamps.notna() & (stamps.le(cutoff) if cutoff is not None else True)].copy()
     if "known_at" in native.columns:
-        stamps = pd.to_datetime(native["known_at"], errors="coerce", utc=True)
+        stamps = pd.to_datetime(native["known_at"], errors="coerce", utc=True, format="ISO8601")
         native = native.loc[stamps.notna() & (stamps.le(cutoff) if cutoff is not None else True)].copy()
-    native["_completed"] = pd.to_datetime(native["run_completed_at"], utc=True)
+    native["_completed"] = pd.to_datetime(native["run_completed_at"], utc=True, format="ISO8601")
     latest: dict[str, dict[str, object]] = {}
     for row in native.sort_values(["_completed", "run_id"], kind="stable").drop(columns="_completed").to_dict("records"):
         latest[str(row["instrument_id"])] = row
