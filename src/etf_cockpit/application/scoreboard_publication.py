@@ -533,7 +533,7 @@ def _record_scoreboard_publication_binding(
     required = {"run_id", "run_completed_at", "snapshot_hash"}
     if history.empty or not required.issubset(history.columns):
         raise ValueError("Score history has no verifiable publication identity.")
-    completed = pd.to_datetime(history["run_completed_at"], utc=True, errors="coerce")
+    completed = pd.to_datetime(history["run_completed_at"], utc=True, errors="coerce", format="ISO8601")  # "Z" and "+00:00" rows
     if completed.isna().any():
         raise ValueError("Score history contains an unverifiable completion time.")
     if run_id is not None:
