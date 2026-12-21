@@ -29,6 +29,7 @@ reviewers take priority; promptly release completed children. On a thread-limit
 failure release completed children and retry the exact role once. An unresolved
 residency failure requires preserving the exact checkpoint, not weakening review.
 
+**Do not use AGY (owner 2026-11-30).** The rest of this paragraph describes retained tooling only.
 AGY Scout/Editor are subordinate external capabilities, not V2 roles. Derive
 capability states from `agy_delegate.py`. Scout uses the reviewed read-only
 fresh-project route. Editor uses only a disposable exact-base worktree and
