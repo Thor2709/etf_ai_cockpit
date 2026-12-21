@@ -7,7 +7,7 @@ sector-labelled; missing or vendor-only inputs remain unavailable.
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 import math
 from typing import Literal, Mapping
 
@@ -48,8 +48,13 @@ def build_quality_momentum_frame(
     *,
     as_of_date: date,
     sector_by_instrument: Mapping[str, str] | None = None,
+    decision_time: datetime | None = None,
 ) -> pd.DataFrame:
-    """Build deterministic, sector-neutral scores using only known evidence."""
+    """Build deterministic, sector-neutral scores using only known evidence.
+
+    A filing made available during ``as_of_date`` counts only when its time is at or before ``decision_time``
+    (a naive time is UTC); without ``decision_time`` it is not known. A date without a time (midnight UTC) counts.
+    """
 
     signal_date = pd.Timestamp(as_of_date).date()
     sectors = {str(key): str(value).strip() for key, value in (sector_by_instrument or {}).items() if str(value).strip()}
@@ -57,7 +62,7 @@ def build_quality_momentum_frame(
     ids = sorted(price_frame["instrument_id"].unique()) if not price_frame.empty else []
     if not ids:
         return _empty_frame(signal_date, "unavailable_missing_adjusted_prices")
-    fundamental_rows = _latest_rows(fundamentals, signal_date)
+    fundamental_rows = _latest_rows(fundamentals, signal_date, decision_time)
     records: list[dict[str, object]] = []
     histories = dict(tuple(price_frame.groupby("instrument_id", sort=False)))  # each id's rows, in frame order
     no_rows = price_frame.iloc[0:0]
@@ -90,8 +95,8 @@ def build_quality_momentum_frame(
         record["source_id"] = str(row.get("source_id", "unavailable"))
         record["source_authority"] = str(row.get("source_authority", row.get("source", "unavailable"))).casefold()
         record["sector"] = sectors.get(instrument_id) or _text(row.get("sector")) or _text(row.get("sector_id"))
-        execution_allowed = bool(row.get("execution_allowed", row.get("executable_authority", False)))
-        assessment = assess_fundamental_row(row, today=signal_date)
+        execution_allowed = _flag(row.get("execution_allowed", row.get("executable_authority", False)))
+        assessment = assess_fundamental_row(_assessable(row, signal_date), today=signal_date)
         if row.get("__availability_missing"):
             record["reason"] = "unavailable_missing_official_availability_timestamp"
         elif execution_allowed:
@@ -175,7 +180,9 @@ def _normalise_prices(prices: pd.DataFrame, signal_date: date) -> pd.DataFrame:
     return frame.sort_values(["instrument_id", "date"]).drop_duplicates(["instrument_id", "date"], keep="last")
 
 
-def _latest_rows(fundamentals: pd.DataFrame, signal_date: date) -> dict[str, dict[str, object]]:
+def _latest_rows(
+    fundamentals: pd.DataFrame, signal_date: date, decision_time: datetime | None = None
+) -> dict[str, dict[str, object]]:
     if not isinstance(fundamentals, pd.DataFrame) or fundamentals.empty:
         return {}
     frame = fundamentals.copy()
@@ -191,15 +198,23 @@ def _latest_rows(fundamentals: pd.DataFrame, signal_date: date) -> dict[str, dic
     frame["instrument_id"] = frame["instrument_id"].astype(str)
     # Each row takes its own first parseable timestamp in priority order: a row that only carries a lower-priority
     # column (e.g. filing_date while available_at is empty) is still dated, never marked unknown frame-wide.
-    frame["__availability_date"] = pd.Series(pd.NaT, index=frame.index, dtype="object")
+    availability = pd.Series(pd.NaT, index=frame.index, dtype="datetime64[ns, UTC]")
     for column in ("available_at", "availability_date", "published_at", "publication_date", "filing_date"):
         if column not in frame.columns:
             continue
-        parsed = pd.to_datetime(frame[column], errors="coerce", utc=True).dt.date
-        frame["__availability_date"] = frame["__availability_date"].where(frame["__availability_date"].notna(), parsed)
-    frame["__availability_known"] = frame["__availability_date"].notna() & (
-        frame["__availability_date"] <= signal_date
-    )
+        parsed = pd.to_datetime(frame[column], errors="coerce", utc=True)
+        availability = availability.where(availability.notna(), parsed)
+    frame["__availability_date"] = availability.dt.date
+    # Known: before the signal date, a date without a time (midnight UTC) on it, or a time on it at or before the decision time.
+    day_start = pd.Timestamp(signal_date, tz="UTC")
+    known_by_decision = availability < day_start + pd.Timedelta(days=1)
+    if decision_time is None:
+        known_by_decision &= availability <= day_start
+    else:
+        cutoff = pd.Timestamp(decision_time)
+        cutoff = cutoff.tz_localize("UTC") if cutoff.tzinfo is None else cutoff.tz_convert("UTC")
+        known_by_decision &= (availability <= day_start) | (availability <= cutoff)
+    frame["__availability_known"] = availability.notna() & known_by_decision
     known = frame.loc[frame["__availability_known"]].copy()
     rows: dict[str, dict[str, object]] = {}
     if not known.empty:
@@ -245,6 +260,21 @@ def _text(value: object) -> str | None:
         pass
     text = str(value or "").strip()
     return text or None
+
+
+def _flag(value: object) -> bool:
+    """True only for ``True`` and the texts "true" and "1" (case ignored); "false", "0", "no" and None are false."""
+
+    return value is True or str(value).strip().casefold() in {"true", "1"}
+
+
+def _assessable(row: Mapping[str, object], signal_date: date) -> Mapping[str, object]:
+    """`_latest_rows` has settled availability; a known time on the signal date must not fail the midnight test of the assessment."""
+
+    stamp = pd.to_datetime(row.get("available_at"), errors="coerce", utc=True)
+    if pd.notna(stamp) and stamp.date() == signal_date:
+        return {**row, "available_at": signal_date.isoformat()}
+    return row
 
 
 def _availability_value(row: Mapping[str, object]) -> object:

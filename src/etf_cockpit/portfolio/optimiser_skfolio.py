@@ -5,6 +5,9 @@ without the ``quant`` extra.  This module never imports ``optimiser``: the
 caller passes plain values and maps :class:`SkfolioUnavailable` to its own
 unavailable state.  A constraint a method cannot honour is a reason code,
 never a silent drop or rescale.
+
+Risk objectives only.  None targets a lower confidence bound of the mean excess
+return over a benchmark; that claim is tested by the inference protocol S-02.
 """
 
 from __future__ import annotations

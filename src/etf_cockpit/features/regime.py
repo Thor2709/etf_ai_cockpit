@@ -783,7 +783,7 @@ def _clip_to_reference_window(
     if not all(isinstance(value, str) and value for value in (start, end, decision_time)):
         return pd.DataFrame()
     return clip_to_decision_window(
-        prices,
+        prices[[name for name in ("etf_id", "date", "adjusted_close") if name in prices.columns]],  # all the callers read
         start_date=start,
         end_date=end,
         decision_time=decision_time,

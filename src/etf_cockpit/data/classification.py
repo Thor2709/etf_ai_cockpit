@@ -568,7 +568,7 @@ def sector_adapter_route(
     else:
         return AdapterRoute(
             allowed=True,
-            adapter_id=f"sector:{context.sector}",
+            adapter_id=f"sector:{str(context.sector).strip().casefold()}",
             reason_code="SECTOR_ADAPTER_ALLOWED",
             confidence=confidence,
             context_version=context.version_id,

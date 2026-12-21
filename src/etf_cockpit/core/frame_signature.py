@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 
 import pandas as pd
 
@@ -38,3 +39,21 @@ def columns_key(frame: pd.DataFrame, columns: tuple[str, ...]) -> tuple[object, 
             return None
         parts.append((column, str(values.dtype), kind, signature))
     return tuple(parts)
+
+
+def json_records_sha256(frame: pd.DataFrame, *, allow_nan: bool = True, chunk_rows: int = 50_000) -> str:
+    """SHA-256 of ``json.dumps(frame.to_dict(orient="records"), sort_keys=True, separators=(",", ":"), default=str)``.
+
+    The same bytes, made in row chunks: the whole list of record dicts and the whole text never exist at once (for
+    2,000,000 rows they were about 1.5 GB). ``allow_nan=False`` is passed on to ``json.dumps`` (it raises ``ValueError``).
+    """
+
+    digest = hashlib.sha256(b"[")
+    for start in range(0, len(frame), chunk_rows):
+        text = json.dumps(
+            frame.iloc[start:start + chunk_rows].to_dict(orient="records"),
+            sort_keys=True, separators=(",", ":"), allow_nan=allow_nan, default=str,
+        )
+        digest.update((b"," if start else b"") + text[1:-1].encode("utf-8"))
+    digest.update(b"]")
+    return digest.hexdigest()

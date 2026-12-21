@@ -434,3 +434,33 @@ def test_the_script_prints_json_and_exits_zero_only_on_available_or_skipped(monk
         monkeypatch.setattr(morning_fill, "run_morning_fill", lambda root, status=status: {"status": status})
         assert module.main(["--root", str(tmp_path)]) == code
         assert json.loads(capsys.readouterr().out)["status"] == status
+
+
+def test_the_job_json_records_fill_time_and_bar_known_at_per_instrument(monkeypatch, tmp_path: Path, job) -> None:
+    _ready(monkeypatch, tmp_path)
+    expected_fill = datetime(2026, 10, 15, 15, 20, tzinfo=timezone.utc)
+
+    available = job.module.run_morning_fill(tmp_path, now=JOB_AT)
+    assert available["status"] == "available"
+    assert available["fill_time"] == expected_fill.isoformat()
+    assert available["bar_known_at"] == {inst: JOB_AT.isoformat() for inst in ("AAA", "BBB", "VWCE")}
+    assert all(datetime.fromisoformat(ts) <= datetime.fromisoformat(available["fill_time"]) for ts in available["bar_known_at"].values())
+
+    clock = iter([JOB_AT, expected_fill])
+    monkeypatch.setattr(job.module, "_now", lambda: next(clock))
+    failed = job.module.run_morning_fill(tmp_path)
+    assert (failed["status"], failed["reason"]) == ("failed", "observed_after_fill_time")
+    assert failed["fill_time"] == expected_fill.isoformat()
+    assert failed["bar_known_at"] == {inst: expected_fill.isoformat() for inst in ("AAA", "BBB", "VWCE")}
+
+    passed = job.module.run_morning_fill(tmp_path, now=expected_fill)
+    assert (passed["status"], passed["reason"]) == ("skipped", "fill_time_passed")
+    assert passed["fill_time"] == expected_fill.isoformat()
+    assert passed["bar_known_at"] == {}
+
+    disabled = SimpleNamespace(controls=SimpleNamespace(paper=SimpleNamespace(enabled=False)))
+    monkeypatch.setattr(job.module, "load_settings_bundle", lambda root: disabled)
+    skipped = job.module.run_morning_fill(tmp_path, now=JOB_AT)
+    assert (skipped["status"], skipped["reason"]) == ("skipped", "paper_disabled")
+    assert skipped["fill_time"] is None
+    assert skipped["bar_known_at"] == {}

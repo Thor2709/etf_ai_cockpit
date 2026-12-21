@@ -121,6 +121,7 @@ def run_stress_scenario(
     instrument_rows: list[dict[str, object]] = []
     factor_totals: dict[str, float] = {}
     missing: list[str] = []
+    fx_unverified: list[str] = []
     assumed_unhedged = False
     for row in frame.to_dict("records"):
         instrument_id = str(row["instrument_id"])
@@ -139,8 +140,13 @@ def run_stress_scenario(
             # A factor beta for a shock carries that shock for this holding; the asset-class default would count it twice.
             factor_shocks = {_scenario_factor_name(factor, scenario.shocks) for factor in exposures.get(instrument_id, {})}
             common_components = {name: value for name, value in _common_shock_components(scenario.shocks, row, base).items() if name not in factor_shocks}
-            shock = math.fsum(common_components.values())
+            # Local shocks add; the currency shock compounds on them (the cross term is the residual component).
+            shock = math.fsum(value for name, value in common_components.items() if name != "fx")
+            if "fx" in common_components:
+                shock = (1.0 + shock) * (1.0 + common_components["fx"]) - 1.0
             components = dict(common_components)
+            if _fx_unverified(scenario.shocks, row) and "fx" not in factor_shocks:
+                fx_unverified.append(instrument_id)
             source = "hypothetical_explicit_shock"
             assumed_unhedged = assumed_unhedged or ("fx" in applicable and _hedge_ratio(row) is None)
         applied_factor = False
@@ -157,7 +163,7 @@ def run_stress_scenario(
         if scenario.historical_date:
             covered = bool(components)
         else:
-            covered = bool(applicable) or applied_factor
+            covered = any(name != "liquidity" for name in applicable) or applied_factor
         if not covered:
             missing.append(instrument_id)
         residual_return = shock - math.fsum(components.values())
@@ -177,8 +183,11 @@ def run_stress_scenario(
     if assumed_unhedged:
         limitations.append("Currency hedge status is not supplied for some foreign-currency exposure; it is stressed as unhedged.")
     limitations.extend(history_warnings)
+    limitations.extend(f"fx_exposure_unverified:{instrument_id}" for instrument_id in sorted(fx_unverified))
     status = "unavailable" if len(missing) == len(instrument_rows) else "partial" if missing else "available"
     coverage = {"status": status, "instrument_count": len(instrument_rows), "covered_instruments": len(instrument_rows) - len(missing), "missing_instruments": sorted(missing), "factor_coverage": len(exposures)}
+    if fx_unverified:
+        coverage["fx_exposure_unverified"] = sorted(fx_unverified)
     return StressResult(scenario, status, total, tuple(instrument_rows), factor_rows, coverage, tuple(limitations))
 
 
@@ -252,7 +261,7 @@ def _allocation(frame: pd.DataFrame | None) -> pd.DataFrame:
     if identifier is None or weight is None:
         return pd.DataFrame(columns=["instrument_id", "weight"])
     selected = ["instrument_id", "weight"]
-    for optional in ("asset_class", "currency", "currency_hedged", "hedge_ratio"):
+    for optional in ("asset_class", "currency", "currency_hedged", "hedge_ratio", "fx_exposure_share"):
         if optional in result.columns:
             selected.append(optional)
     result = result.rename(columns={identifier: "instrument_id", weight: "weight"})[selected].copy()
@@ -360,15 +369,27 @@ def _applicable_shocks(shocks: Mapping[str, float], row: Mapping[str, object], b
         if asset_class in {"fx", "currency"}:
             applicable["fx"] = shocks["fx"]
         else:
-            currency = str(row.get("currency") or "").strip().upper()
+            # A fund carries its look-through share of non-base currency; absent, it is unknown, not zero.
+            share = _finite(row.get("fx_exposure_share"))
+            if share is not None and not 0.0 <= share <= 1.0:
+                raise StressScenarioError("fx_exposure_share must be between 0 and 1.")
+            if share is None and asset_class != "etf":
+                currency = str(row.get("currency") or "").strip().upper()
+                share = 1.0 if currency and base_currency and currency != base_currency else 0.0
             unhedged = 1.0 - (_hedge_ratio(row) or 0.0)
-            if currency and base_currency and currency != base_currency and unhedged > 0:
-                applicable["fx"] = shocks["fx"] * unhedged
+            if share is not None and share * unhedged > 0:
+                applicable["fx"] = shocks["fx"] * share * unhedged
     if asset_class in {"commodity", "commodities"} and "commodity" in shocks:
         applicable["commodity"] = shocks["commodity"]
     if "liquidity" in shocks:
         applicable["liquidity"] = shocks["liquidity"]
     return applicable
+
+
+def _fx_unverified(shocks: Mapping[str, float], row: Mapping[str, object]) -> bool:
+    """A fund under a currency shock without its look-through currency share."""
+
+    return "fx" in shocks and str(row.get("asset_class", "equity")).casefold() == "etf" and _finite(row.get("fx_exposure_share")) is None
 
 
 def _common_shock_components(shocks: Mapping[str, float], row: Mapping[str, object], base_currency: str = "EUR") -> dict[str, float]:

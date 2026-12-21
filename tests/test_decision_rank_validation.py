@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
+import hashlib
 import json
 import math
 import os
@@ -12,6 +13,7 @@ import sys
 import numpy as np
 import pandas as pd
 
+from etf_cockpit.analysis.decision import rank_validation as rv
 from etf_cockpit.analysis.decision.rank_validation import (
     RankReplayReport,
     RankValidationReport,
@@ -82,8 +84,36 @@ def test_rank_validation_pairs_only_dates_with_complete_comparator_coverage() ->
     assert metrics["investable_long_only"]["same_universe_dates_costs"] is None
 
 
+def _window_cash_rows(prices, times, holding, net_return=0.0001):
+    """A cash table bound to the window of each decision time: entry after the execution delay, exit ``holding`` later."""
+
+    from etf_cockpit.analysis.decision.rank_validation import _window_sessions
+
+    sessions = sorted(set(pd.to_datetime(prices["date"]).dt.date))
+    delay = load_rank_validation_policy().execution_delay_sessions
+    rows = []
+    for text in times:
+        entry, target = _window_sessions(sessions, pd.Timestamp(text), delay, holding)
+        rows.append({
+            "decision_date": text[:10], "net_return": net_return, "forward_window_start": entry.isoformat(),
+            "forward_window_end": target.isoformat(), "currency": "EUR", "comparator_id": "cash",
+            "return_basis": "simple_total_return",
+        })
+    return pd.DataFrame(rows)
+
+
+def _comparator_rows(decision_day, net_return, comparator_id):
+    """One comparator row bound to the window of the fixture: entry 2024-01-01, exit two sessions later."""
+
+    return pd.DataFrame([{
+        "decision_date": decision_day.isoformat(), "net_return": net_return,
+        "forward_window_start": "2024-01-01", "forward_window_end": "2024-01-03",
+        "currency": "EUR", "comparator_id": comparator_id, "return_basis": "simple_total_return",
+    }])
+
+
 def _pit_inputs(policy=None):
-    cutoff = datetime(2024, 1, 1, 23, 59, 59, tzinfo=timezone.utc)
+    cutoff = datetime(2023, 12, 31, 23, 59, 59, tzinfo=timezone.utc)  # entry: the close of the next session, 2024-01-01
     decision_time = cutoff.isoformat().replace("+00:00", "Z")
     decision_day = cutoff.date()
     prior = cutoff - timedelta(days=1)
@@ -160,6 +190,16 @@ def _pit_inputs(policy=None):
         }
     )
     price_rows.extend(
+        {
+            "instrument_id": instrument,
+            "date": date(2024, 1, 1),
+            "known_at": datetime(2024, 1, 1, 23, 59, tzinfo=timezone.utc),
+            "adjusted_close": 100.0,
+            "delisted": False,
+        }
+        for instrument in ("DELISTED", "SURVIVOR")
+    )
+    price_rows.extend(
         [
             {
                 "instrument_id": "DELISTED",
@@ -167,6 +207,7 @@ def _pit_inputs(policy=None):
                 "known_at": datetime(2024, 1, 2, 23, 59, tzinfo=timezone.utc),
                 "adjusted_close": 40.0,
                 "delisted": True,
+                "delisting_return": -1.0,  # T-K16 (AUD-026.a): only a reported total loss is a verified payoff
             },
             {
                 "instrument_id": "SURVIVOR",
@@ -189,12 +230,8 @@ def _pit_inputs(policy=None):
         "memberships": pd.DataFrame(membership_rows),
         "prices": pd.DataFrame(price_rows),
         "costs": pd.DataFrame(cost_rows),
-        "benchmark_returns": pd.DataFrame(
-            [{"decision_date": decision_day.isoformat(), "net_return": 0.001}]
-        ),
-        "cash_returns": pd.DataFrame(
-            [{"decision_date": decision_day.isoformat(), "net_return": 0.0001}]
-        ),
+        "benchmark_returns": _comparator_rows(decision_day, 0.001, "bench"),
+        "cash_returns": _comparator_rows(decision_day, 0.0001, "cash"),
         "decision_times": [decision_time],
         "policy": policy or _policy(),
     }
@@ -214,9 +251,9 @@ def _replay(inputs):
 
 
 def _promotion_record():
-    return {
-        "schema_version": 1,
-        "record_id": "rankpromo_test",
+    # T-E14 (IT-048): a record is valid only at schema_version 2 with the record_id of its other fields.
+    body = {
+        "schema_version": 2,
         "validation_id": "rankval_test",
         "selected_rank": "balanced_challenger",
         "status": "promoted",
@@ -227,6 +264,12 @@ def _promotion_record():
         "rank_authority": True,
         "execution_allowed": False,
     }
+    return _sealed(body)
+
+
+def _sealed(body):
+    digest = hashlib.sha256(rv._canonical_json(body)).hexdigest()
+    return {**body, "record_id": "rankpromo_" + digest[:20]}
 
 
 def test_pit_replay_excludes_post_decision_data_and_keeps_delisted_members() -> None:
@@ -239,8 +282,9 @@ def test_pit_replay_excludes_post_decision_data_and_keeps_delisted_members() -> 
         replay.rows["ranker"].eq("QV") & replay.rows["instrument_id"].eq("DELISTED")
     ].iloc[0]
     assert delisted["score"] == 0.45
-    assert delisted["forward_status"] == "available_delisted_terminal_price"
-    assert delisted["net_return"] == -0.601
+    # T-K16 (AUD-026.a): the strict payoff rule holds for every caller; the terminal price (40) is no payoff
+    assert delisted["forward_status"] == "available_delisting_return"
+    assert delisted["net_return"] == -1.0  # a total loss net of costs
     assert "ADDED_LATER" not in set(replay.rows["instrument_id"])
 
     inputs["memberships"].loc[:, "snapshot_complete"] = False
@@ -266,31 +310,38 @@ def test_conflicting_latest_rank_evidence_is_insufficient_in_any_input_order() -
 
 
 def test_total_loss_delisting_is_minus_one_net_of_costs() -> None:
-    for use_explicit_return in (True, False):
-        inputs = _pit_inputs()
-        terminal = inputs["prices"]["instrument_id"].eq("DELISTED") & inputs["prices"]["date"].eq(
-            date(2024, 1, 2)
-        )
-        if use_explicit_return:
-            inputs["prices"].loc[terminal, "adjusted_close"] = float("nan")
-            inputs["prices"].loc[terminal, "delisting_return"] = -1.0
-        else:
-            inputs["prices"].loc[terminal, "adjusted_close"] = 0.0
+    inputs = _pit_inputs()
+    terminal = inputs["prices"]["instrument_id"].eq("DELISTED") & inputs["prices"]["date"].eq(date(2024, 1, 2))
+    inputs["prices"].loc[terminal, "adjusted_close"] = float("nan")
+    inputs["prices"].loc[terminal, "delisting_return"] = -1.0
 
-        replay = _replay(inputs)
-        total_loss = replay.rows.loc[
-            replay.rows["ranker"].eq("QV") & replay.rows["instrument_id"].eq("DELISTED")
-        ].iloc[0]
-        assert total_loss["forward_status"].startswith("available_delisted") or (
-            total_loss["forward_status"] == "available_delisting_return"
-        )
-        assert total_loss["gross_return"] == -1.0
-        assert total_loss["net_return"] == -1.0
+    replay = _replay(inputs)
+    total_loss = replay.rows.loc[
+        replay.rows["ranker"].eq("QV") & replay.rows["instrument_id"].eq("DELISTED")
+    ].iloc[0]
+    assert total_loss["forward_status"] == "available_delisting_return"
+    assert total_loss["gross_return"] == -1.0
+    assert total_loss["net_return"] == -1.0
+
+
+def test_a_terminal_price_without_a_reported_return_is_no_verified_payoff() -> None:
+    # T-K16 (AUD-026.a): a delisted close of 0.0 without a reported return was the second case of the test above
+    inputs = _pit_inputs()
+    terminal = inputs["prices"]["instrument_id"].eq("DELISTED") & inputs["prices"]["date"].eq(date(2024, 1, 2))
+    inputs["prices"].loc[terminal, "adjusted_close"] = 0.0
+    inputs["prices"].loc[terminal, "delisting_return"] = float("nan")
+
+    replay = _replay(inputs)
+    delisted = replay.rows.loc[replay.rows["ranker"].eq("QV") & replay.rows["instrument_id"].eq("DELISTED")].iloc[0]
+    assert replay.status == "insufficient_evidence"
+    assert delisted["forward_status"] == "delisting_terminal_payoff_unverified" and pd.isna(delisted["net_return"])
 
 
 def test_rank_ic_and_top_minus_bottom_spread_use_net_forward_returns() -> None:
+    # T-E08 (IT-015): a t value needs at least 9 values after the stride; 12 decisions with a 1-session holding period
+    # (was 4 decisions at 2 sessions).
     rows = []
-    for day_number in range(4):
+    for day_number in range(12):
         decision_time = datetime(2024, 1, day_number + 1, tzinfo=timezone.utc).isoformat()
         for instrument_number in range(20):
             score = float(instrument_number)
@@ -309,7 +360,7 @@ def test_rank_ic_and_top_minus_bottom_spread_use_net_forward_returns() -> None:
             )
 
     metrics = rank_validation_metrics(
-        pd.DataFrame(rows), "balanced_challenger", policy=_policy()
+        pd.DataFrame(rows), "balanced_challenger", policy=replace(_policy(), holding_period_sessions=1)
     )
     assert metrics["rank_ic_mean"] == 1.0
     assert metrics["top_minus_bottom_mean"] > 0.0
@@ -395,9 +446,11 @@ def test_rank_ic_does_not_load_scipy_stats_in_a_fresh_interpreter() -> None:
 
 
 def test_promotion_rejects_challenger_below_t_haircut() -> None:
-    dates = [f"2024-01-{day:02d}T23:59:59Z" for day in range(1, 7)]
+    # T-E06 (IT-045): QV replaces v3 only with a positive paired bound, so the holdout has 12 periods with
+    # a ranker-specific wiggle around each mean (a constant difference has no variance and no bound).
+    dates = [f"2024-01-{day:02d}T23:59:59Z" for day in range(1, 13)]
 
-    def metrics(mean, ic_t, spread_t):
+    def metrics(mean, ic_t, spread_t, phase=0.0):
         return {
             "status": "available",
             "net_return_mean": mean,
@@ -407,10 +460,10 @@ def test_promotion_rejects_challenger_below_t_haircut() -> None:
             "per_decision": [
                 {
                     "decision_time": item,
-                    "top_net_return": mean,
+                    "top_net_return": mean + 0.002 * math.sin(index + phase),
                     "top_minus_bottom": 0.01,
                 }
-                for item in dates
+                for index, item in enumerate(dates)
             ],
         }
 
@@ -423,10 +476,10 @@ def test_promotion_rejects_challenger_below_t_haircut() -> None:
             "balanced_challenger": metrics(0.02, 4.0, 4.0),
         },
         holdout={
-            "QV": metrics(0.02, 2.0, 2.0),
-            "QVM": metrics(0.025, 2.0, 2.0),
-            "v3": metrics(0.01, 2.0, 2.0),
-            "balanced_challenger": metrics(0.04, 2.99, 2.5),
+            "QV": metrics(0.02, 2.0, 2.0, 1.0),
+            "QVM": metrics(0.025, 2.0, 2.0, 2.0),
+            "v3": metrics(0.01, 2.0, 2.0, 3.0),
+            "balanced_challenger": metrics(0.04, 2.99, 2.5, 4.0),
         },
         holdout_decision_times=tuple(dates),
         walk_forward_splits=pd.DataFrame(),
@@ -476,9 +529,10 @@ def test_holdout_is_untouched_by_challenger_selection() -> None:
 
 
 def test_promotion_requires_the_development_selected_challenger() -> None:
-    dates = [f"2024-02-{day:02d}T23:59:59Z" for day in range(1, 5)]
+    # T-E06 (IT-045): 12 holdout periods with a ranker-specific wiggle, so that QV beats v3 on a paired bound.
+    dates = [f"2024-02-{day:02d}T23:59:59Z" for day in range(1, 13)]
 
-    def metrics(mean):
+    def metrics(mean, phase=0.0):
         return {
             "status": "available",
             "net_return_mean": mean,
@@ -486,8 +540,8 @@ def test_promotion_requires_the_development_selected_challenger() -> None:
             "rank_ic_t": 10.0,
             "top_minus_bottom_t": 10.0,
             "per_decision": [
-                {"decision_time": item, "top_net_return": mean, "top_minus_bottom": 0.1}
-                for item in dates
+                {"decision_time": item, "top_net_return": mean + 0.001 * math.sin(index + phase), "top_minus_bottom": 0.1}
+                for index, item in enumerate(dates)
             ],
         }
 
@@ -501,10 +555,10 @@ def test_promotion_requires_the_development_selected_challenger() -> None:
             "other_challenger": metrics(0.015),
         },
         holdout={
-            "QV": metrics(0.01),
-            "QVM": metrics(0.02),
-            "v3": metrics(0.005),
-            "other_challenger": metrics(0.2),
+            "QV": metrics(0.01, 1.0),
+            "QVM": metrics(0.02, 2.0),
+            "v3": metrics(0.005, 3.0),
+            "other_challenger": metrics(0.2, 4.0),
         },
         holdout_decision_times=tuple(dates),
         walk_forward_splits=pd.DataFrame(),
@@ -706,13 +760,14 @@ def test_default_off_keeps_all_consumers_on_v3() -> None:
         assert route["rank_score"] == 0.3
         assert route["cutover_active"] is False
 
-    fallback = dict(promotion)
+    fallback = {key: value for key, value in promotion.items() if key != "record_id"}
     fallback.update(
         status="stay_on_v3",
         selected_rank="v3",
         rank_authority=False,
         reason="QV failed against v3 on holdout",
     )
+    fallback = _sealed(fallback)  # T-E14 (IT-048): the record_id follows the changed fields
     recorded = route_consumer_rank(
         "instrument_detail",
         {"v3": 0.3, "QV": 0.2},
@@ -770,7 +825,9 @@ def test_shadow_quality_value_challengers_use_known_versions_and_leave_v3_untouc
     from etf_cockpit.analysis.decision.rank_validation import attach_fundamental_evidence, window_decision_times
 
     monkeypatch.setattr(service, "load_rank_validation_policy", lambda: replace(_policy(), holding_period_sessions=20))
-    days = [day.date().isoformat() for day in pd.bdate_range("2023-01-02", periods=520)]
+    # T-A03 (VAL-04): split evidence starts at the first stored bar, so one bar before the FY2022 year-end keeps the
+    # dilution of FY2022 -> FY2023 evidenced (the 520 later sessions are unchanged).
+    days = [day.date().isoformat() for day in pd.bdate_range("2022-12-30", periods=521)]
     prices = pd.DataFrame([
         {
             "instrument_id": f"I{i}", "date": day, "known_at": f"{day}T23:59:59Z", "currency": "EUR",
@@ -780,7 +837,7 @@ def test_shadow_quality_value_challengers_use_known_versions_and_leave_v3_untouc
         for t, day in enumerate(days)
         for close in [100.0 * math.exp(0.0004 * (i + 1) * t + 0.03 * math.sin(t / (4.0 + i)))]
     ])
-    times, _ = window_decision_times(prices, 1, step_sessions=20, holding_period_sessions=20)
+    times, _ = window_decision_times(prices, 1, step_sessions=20, holding_period_sessions=20, execution_delay_sessions=1)
     prices.to_parquet(tmp_path / "prices.parquet")
     pd.DataFrame([
         {"instrument_id": f"I{i}", "valid_from": "2022-01-01", "valid_to": None, "known_at": f"{day}T00:00:00Z",
@@ -791,7 +848,7 @@ def test_shadow_quality_value_challengers_use_known_versions_and_leave_v3_untouc
         {"instrument_id": f"I{i}", "known_at": "2023-01-01T00:00:00Z", "round_trip_cost_bps": 10.0, "cost_model_id": COST_MODEL_ID}
         for i in range(6)
     ]).to_csv(tmp_path / "costs.csv", index=False)
-    pd.DataFrame([{"decision_date": text[:10], "net_return": 0.0001} for text in times]).to_csv(tmp_path / "cash.csv", index=False)
+    _window_cash_rows(prices, times, 20).to_csv(tmp_path / "cash.csv", index=False)
     pd.DataFrame([
         {"instrument_id": f"I{i}", "effective_at": "2023-01-01", "known_at": "2023-01-01T00:00:00Z",
          "quality_score": 0.1 * i, "value_score": 0.5 - 0.05 * i, "v3_score": 0.3 + 0.07 * ((i * 5) % 6)}
@@ -818,9 +875,12 @@ def test_shadow_quality_value_challengers_use_known_versions_and_leave_v3_untouc
     shadow = shadowed["shadow_quality_value"]
     for part in ("development", "holdout"):  # out-of-sample dates only: walk-forward test folds and the terminal holdout
         assert set(shadow[part]) == names
-        for name in names:
-            assert math.isfinite(shadow[part][name]["rank_ic_mean"]), (part, name, shadow[part][name])
-            assert math.isfinite(shadow[part][name]["top_minus_bottom_mean"]), (part, name)
+    for name in names:
+        assert math.isfinite(shadow["development"][name]["rank_ic_mean"]), name
+        assert math.isfinite(shadow["development"][name]["top_minus_bottom_mean"]), name
+        # T-E05b (IT-046): a challenger that was not selected on development has a sealed holdout (was: metrics)
+        assert shadow["holdout"][name]["status"] == "sealed" and shadow["holdout"][name]["reason"] == "holdout_not_released", name
+        assert "rank_ic_mean" not in shadow["holdout"][name], name
     assert set(shadow["holdout_decision_times"]) <= set(times)
     assert shadow["valuation_basis"]["shareholder_yield"].startswith("filing_version_price")  # FINAL-08: the vintage is stated
     assert plain["shadow_quality_value"]["status"] == "unavailable"  # empty period store: stated, never filled

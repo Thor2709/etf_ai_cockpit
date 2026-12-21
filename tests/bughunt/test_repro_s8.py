@@ -113,8 +113,10 @@ def test_s8_06_prices_import_updates_analysis_store(tmp_path):
     service.register(preview)
     service.commit(preview.preview_id)
     analysis_path = tmp_path / "data/validated/prices/prices_daily.parquet"
-    assert analysis_path.exists()
-    assert pd.read_parquet(analysis_path)["adjusted_close"].iloc[0] == 200
+    from etf_cockpit.data.duckdb_store import load_prices, price_store_exists  # the month store replaced the single file
+
+    assert price_store_exists(analysis_path)
+    assert load_prices(analysis_path)["adjusted_close"].iloc[0] == 200
 
 
 def test_s8_07_absolute_xlsx_sheet_target():

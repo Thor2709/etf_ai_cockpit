@@ -616,6 +616,20 @@ def test_valid_bulk_bootstrap_is_explicitly_unavailable_without_price_writes(tmp
     assert payload["execution_allowed"] is False
 
 
+def test_onboarding_preflights_the_price_month_store_destination(tmp_path, monkeypatch) -> None:
+    seen: list[tuple[tuple[object, str], ...]] = []
+    original = onboarding_profile._preflight_onboarding_destinations
+    monkeypatch.setattr(
+        onboarding_profile, "_preflight_onboarding_destinations", lambda paths: seen.append(tuple(paths)) or original(paths)
+    )
+    profile = OnboardingProfile("EUR", "Europe", ("etf",), "medium", "3M", storage_location="project_local")
+
+    complete_onboarding(profile, tmp_path)
+
+    prices = next(path for path, field in seen[0] if field == "canonical prices")
+    assert prices.parts[-4:] == ("data", "validated", "prices", "prices_daily")
+
+
 @pytest.mark.parametrize("location", ("selected", "../escape", "https://example.test/data", r"\\server\share"))
 def test_storage_location_rejects_traversal_uri_and_unc(tmp_path, location: str) -> None:
     with pytest.raises(ValueError, match="storage_location"):

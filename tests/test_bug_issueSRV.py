@@ -32,12 +32,16 @@ def _period(year: int, **overrides: float) -> sm.Period:
         "dividends_paid": 30.0,
         "equity_parent": 900.0 + 100.0 * (year - 2022),
         "minority_interest": 30.0,
+        "preferred_equity": 0.0,  # reported zero: an unreported claim is unknown (REAUDIT-001)
         "ib_debt": 300.0,
         "lease_liabilities": 50.0,
         "cash_sti": 150.0,
         "shares_outstanding": 10.0,
     }
     values.update(overrides)
+    # a complete balance: assets - liabilities - parent equity = minority interest (A-01 fixture rule)
+    values.setdefault("total_liabilities", 1000.0)
+    values.setdefault("total_assets", 1000.0 + values["equity_parent"] + values["minority_interest"])
     known_at = datetime.fromisoformat(f"{year + 1}-02-15").replace(tzinfo=UTC)
     return sm.Period(date(year, 12, 31), "FY", known_at, "EUR", "sec_edgar", values,
                      field_sources={"shares_outstanding": "sec_dei"})
@@ -186,3 +190,15 @@ def test_universe_build_scores_inputs_inside_the_sector_cohort(monkeypatch: pyte
     # #SHR: 4 annual observations are shrunk (w = 4 / 8) toward the cohort median, so the bottom stock is pulled off 0.0
     assert top.score == 10.0 and bottom.score is not None and 0.0 <= bottom.score < 5.0
     assert bottom.shrunk_value is not None and bottom.raw_value is not None and bottom.shrunk_value > bottom.raw_value
+
+
+def test_an_unreported_minority_interest_is_not_read_as_reported() -> None:
+    # Batch review A5 (2026-12-11): a stored NaN minority interest was described as reported. Unknown NCI still blocks
+    # parent income (the rule of _without_nci_income, ROIC and the store), so the reason names it as not known.
+    periods = [_period(y, minority_interest=float("nan"), total_assets=2000.0) for y in (2022, 2023, 2024, 2025)]
+    for period in periods:
+        del period.values["net_income_parent"]
+    market = MarketInputs(price=50.0, price_currency="EUR", price_date=date(2026, 10, 8))
+    evidence = build_stock_evidence("T", periods, DECISION, market, None, CONFIG)
+    assert evidence.metrics["net_income"].status == sm.UNAVAILABLE
+    assert "non-controlling interests are reported or not known" in str(evidence.metrics["net_income"].reason)

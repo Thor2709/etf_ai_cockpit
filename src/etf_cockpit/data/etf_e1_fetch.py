@@ -17,6 +17,7 @@ from urllib.parse import urlencode, urljoin, urlsplit
 import pandas as pd
 
 from etf_cockpit.core.http_fetch import get_checked
+from etf_cockpit.core.values import in_rotation_week
 from etf_cockpit.data.fund_adapters import fetch_etf_economics_sources
 from etf_cockpit.data.fund_documents import read_document_registry
 from etf_cockpit.data.providers import ProviderResult
@@ -29,6 +30,8 @@ _ISSUER_DOCUMENTS = {
 _ISSUER_HOSTS = ("vanguard.com", "ishares.com", "blackrock.com", "etf.dws.com", "xtrackers.com", "ssga.com", "amundietf.com", "amundi.com", "api.fundinfo.com")
 _MAX_BYTES = 8 * 1024 * 1024
 _CONTEXT_FIELD = "etf_e1_context_v1"
+_CHAIN_DAYS = 28  # the issuer and public-page chain runs at most once per 28 days per curated ETF (lever W2)
+_PROFILE_WEEKS = 13  # Yahoo fund family and category (quoteSummary only) are read again at least once per 13 weeks
 
 
 def _public_url(isin: str) -> str:
@@ -241,8 +244,39 @@ def decode_e1_reference_context(frame: pd.DataFrame) -> pd.DataFrame:
     return result
 
 
-def fetch_etf_e1_reference_data(config, provider, *, http_get=None, now=None, registry=None, checkpoint=None):
+def curated_etf_ids(universe_yaml):
+    """The ETF ids of the curated list (configs/universe.yaml); None without that file (then every ETF counts)."""
+    import yaml
+
+    try:
+        rows = (yaml.safe_load(universe_yaml.read_text(encoding="utf-8")) or {}).get("etfs") or []
+    except FileNotFoundError:
+        return None
+    return {str(row["id"]) for row in rows if isinstance(row, dict) and row.get("id") and str(row.get("instrument_type")).casefold() == "etf"}
+
+
+def _stored_contexts(stored):
+    """The stored E1 source rows (the context of each envelope) per instrument."""
+    contexts = {}
+    if stored is None or "field_name" not in stored or "value" not in stored:
+        return contexts
+    for value in stored.loc[stored["field_name"].eq(_CONTEXT_FIELD), "value"]:
+        try:
+            context = json.loads(value)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(context, dict) and context.get("instrument_id"):
+            contexts.setdefault(str(context["instrument_id"]), []).append(context)
+    return contexts
+
+
+def fetch_etf_e1_reference_data(config, provider, *, http_get=None, now=None, registry=None, checkpoint=None, stored=None, curated=None):
     """Issuer -> public -> yfinance readers; a failed source never aborts refresh.
+
+    ``stored``: the stored etf_metadata rows. With them the issuer and public-page chain of an ETF runs only when it is
+    in ``curated`` (None: every ETF) and its newest stored chain row is 28 days old or older; otherwise its stored
+    chain rows are published again unchanged. The stored Yahoo fund family and category (an answer: a stored row without
+    a family is asked again) are reused outside the ETF's 13-week rotation week, so they need no quoteSummary request.
 
     ``checkpoint`` is called before each instrument so a user cancellation stops the network
     acquisition promptly (it raises the workflow's cancellation error)."""
@@ -261,11 +295,20 @@ def fetch_etf_e1_reference_data(config, provider, *, http_get=None, now=None, re
     # dataset is published, so the stored holdings stay as they are and age out by their vintage.
     metadata_rows = []
     vendor_results = {}
+    contexts = _stored_contexts(stored)
+    unfetched = 0  # ETFs outside the curated list without stored issuer or public-page rows: no issuer data
+    today = (now or datetime.now(timezone.utc)).date()
+    # the stored Yahoo family and category; a stored row without a family is no answer, so it is asked again on every run
+    profiles = {instrument_id: {"provider": row.get("provider"), "category": row.get("category")}
+                for instrument_id, rows in contexts.items() for row in rows
+                if row.get("source_authority") == "yfinance" and row.get("provider")}
+    ask = {instrument_id for instrument_id in profiles if in_rotation_week(instrument_id, today, _PROFILE_WEEKS)}
 
     def vendor_result(dataset):
         if dataset not in vendor_results:
             try:
-                vendor_results[dataset] = getattr(provider, "fetch_" + dataset)([])
+                fetch = getattr(provider, "fetch_" + dataset)
+                vendor_results[dataset] = fetch([], profiles=profiles, ask=ask) if dataset == "etf_metadata" and profiles else fetch([])
             except Exception as exc:
                 vendor_results[dataset] = ProviderResult("yfinance", dataset, "unavailable", type(exc).__name__)
         return vendor_results[dataset]
@@ -276,11 +319,18 @@ def fetch_etf_e1_reference_data(config, provider, *, http_get=None, now=None, re
         if checkpoint is not None:
             checkpoint()
         cache = {}
+        chain_rows = [row for row in contexts.get(instrument.id, []) if row.get("source_authority") in {"issuer_document", "public_page"}]
+        last = max((pd.Timestamp(row["known_at"]) for row in chain_rows if row.get("known_at")), default=None)
+        uncurated = curated is not None and instrument.id not in curated
+        chain_due = not uncurated and (last is None or pd.Timestamp(acquired) - last >= pd.Timedelta(days=_CHAIN_DAYS))
+        unfetched += uncurated and not chain_rows
         def profile():
             if "body" not in cache:
                 cache["body"] = get(_public_url(instrument.isin), timeout=10)
             return cache["body"]
         def issuer_reader(_instrument_id):
+            if not chain_due:
+                return [row for row in chain_rows if row["source_authority"] == "issuer_document"]
             bindings = []
             if not registry.empty:
                 for binding in registry.to_dict("records"):
@@ -310,6 +360,8 @@ def fetch_etf_e1_reference_data(config, provider, *, http_get=None, now=None, re
                 raise ValueError("; ".join(errors) if errors else "issuer_source_binding_missing")
             return rows
         def public_reader(_instrument_id):
+            if not chain_due:
+                return [row for row in chain_rows if row["source_authority"] == "public_page"]
             body = profile()
             return _public_records(body, instrument, observed_time(), _public_url(instrument.isin))
         def vendor_reader(_instrument_id):
@@ -331,6 +383,9 @@ def fetch_etf_e1_reference_data(config, provider, *, http_get=None, now=None, re
             for row in source_rows:
                 row["source_failures"] = result["failure_details"]
                 metadata_rows.append(_envelope(row, instrument.id))
+
+    if unfetched:
+        messages.append(f"{unfetched} ETFs outside the curated list have no issuer data: not fetched")
 
     # Retain the existing non-ETF vendor reference rows as part of the same
     # publication, without changing stock acquisition or contracts.

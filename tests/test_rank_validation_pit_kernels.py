@@ -222,7 +222,8 @@ def _replay_frames(names: int = 6, sessions: int = 30) -> dict[str, object]:
     decisions = days[5:20:3]
     prices = pd.DataFrame([
         {"instrument_id": f"I{item}", "date": day, "known_at": f"{day.isoformat()}T23:59:59Z",
-         "adjusted_close": 100.0 + item + 3.0 * math.sin(index / (2.0 + item)), "delisted": item == 5 and index == 16}
+         "adjusted_close": 100.0 + item + 3.0 * math.sin(index / (2.0 + item)), "delisted": item == 5 and index == 16,
+         "delisting_return": -1.0 if item == 5 and index == 16 else math.nan}  # T-K16 (AUD-026.a): a verified payoff
         for item in range(names) for index, day in enumerate(days)
     ])
     memberships = pd.DataFrame([
@@ -233,7 +234,12 @@ def _replay_frames(names: int = 6, sessions: int = 30) -> dict[str, object]:
     costs = pd.DataFrame([{"instrument_id": f"I{item}", "known_at": "2023-12-01T00:00:00Z", "round_trip_cost_bps": 10.0 + item,
                            "cost_model_id": COST_MODEL_ID} for item in range(names)])
     texts = [f"{day.isoformat()}T23:59:59Z" for day in decisions]
-    comparator = pd.DataFrame([{"decision_date": day.isoformat(), "net_return": 0.001} for day in decisions])
+    comparator = pd.DataFrame([  # bound to the window of the stock returns: entry one session later, exit 3 sessions after that
+        {"decision_date": day.isoformat(), "net_return": 0.001, "forward_window_start": days[days.index(day) + 1].isoformat(),
+         "forward_window_end": days[days.index(day) + 4].isoformat(), "currency": "EUR", "comparator_id": "bench",
+         "return_basis": "simple_total_return"}
+        for day in decisions
+    ])
 
     def evidence(shift: float) -> pd.DataFrame:
         return pd.DataFrame([

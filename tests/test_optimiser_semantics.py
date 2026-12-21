@@ -178,7 +178,9 @@ def test_comparison_reports_references_costs_and_weight_stability() -> None:
     assert table.loc["core_sleeve", "max_weight"] == pytest.approx(0.8)
     available = table[table["status"] == "success"]
     assert (available["cost_bps"] == 25.0).all()
-    assert np.allclose(available["validation_return_net_ann"], available["validation_return_ann"] - available["turnover"] * 25.0 / 10_000.0)
+    # T-D17 (CONSOL-038): the cost is charged once, at the trade, on the buy-and-hold log return per year.
+    cost_per_year = 252.0 / available["validation_observations"].astype(float) * np.log(1.0 - available["turnover"].astype(float) * 25.0 / 10_000.0)
+    assert np.allclose(available["validation_return_net_ann"].astype(float), available["validation_return_ann"].astype(float) + cost_per_year)
     stable = table.loc["minimum_variance"]
     assert stable["weight_stability_status"] == "available" and 0.0 <= stable["weight_stability_mean_shift"] <= 1.0
     missing = PortfolioOptimiser(data).compare(("equal_weight",), core_id="VWCE").set_index("method")
@@ -263,7 +265,9 @@ def test_skfolio_hrp_unsupported_constraints_fail_before_the_package_is_imported
 ) -> None:
     # A blocked package proves the reason is decided before any import of skfolio.
     monkeypatch.setitem(sys.modules, "skfolio", None)
-    solution = PortfolioOptimiser(_returns(rows=120, assets=3)).solve("sk_hrp", constraints=constraints)
+    # T-L07a (AUD-033.b): a turnover limit needs the holdings, so the call passes them; the unsupported-constraint reason still comes first.
+    holdings = {"E0": 1 / 3, "E1": 1 / 3, "E2": 1 / 3}
+    solution = PortfolioOptimiser(_returns(rows=120, assets=3)).solve("sk_hrp", constraints=constraints, current_weights=holdings)
     assert solution.status == "unavailable" and solution.weights.empty and not solution.feasible
     assert solution.diagnostics["reason_code"] == f"constraint_unsupported:{name}"
     assert solution.execution_allowed is False

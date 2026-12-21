@@ -110,7 +110,7 @@ def test_feature_output_is_published_only_after_settings_bound_manifest_reservat
     monkeypatch.setattr(backtest_service, "ensure_run_manifest", lambda run_id, _dependencies, *, settings_identity: events.append(("manifest", f"{run_id}:{settings_identity['settings_revision'][:8]}")))
     monkeypatch.setattr(feature_service, "ensure_run_manifest", lambda run_id, _dependencies, *, settings_identity, **_kw: events.append(("manifest", f"{run_id}:{settings_identity['settings_revision'][:8]}")))
     monkeypatch.setattr(forecast_service, "ensure_run_manifest", lambda run_id, _dependencies, *, settings_identity: events.append(("manifest", f"{run_id}:{settings_identity['settings_revision'][:8]}")))
-    monkeypatch.setattr(feature_service, "compute_features", lambda _frame, benchmark_etf_id=None: pd.DataFrame({"value": [1]}))
+    monkeypatch.setattr(feature_service, "compute_features", lambda _frame, benchmark_etf_id=None, start=None: pd.DataFrame({"value": [1]}))
     monkeypatch.setattr(feature_service, "write_features", lambda _frame, **_kwargs: events.append(("output", "features")))
 
     FeatureService(load_config()).compute_features(prices=_bound_feature_prices())
@@ -131,7 +131,7 @@ def test_feature_service_does_not_use_first_enabled_instrument_as_benchmark(monk
     monkeypatch.setattr(backtest_service, "ensure_run_manifest", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(feature_service, "ensure_run_manifest", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(forecast_service, "ensure_run_manifest", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(feature_service, "compute_features", lambda _frame, benchmark_etf_id=None: captured.append(benchmark_etf_id) or pd.DataFrame({"value": [1]}))
+    monkeypatch.setattr(feature_service, "compute_features", lambda _frame, benchmark_etf_id=None, start=None: captured.append(benchmark_etf_id) or pd.DataFrame({"value": [1]}))
     monkeypatch.setattr(feature_service, "write_features", lambda _frame, **_kwargs: None)
 
     config = load_config()
@@ -154,7 +154,7 @@ def test_feature_service_uses_explicit_canonical_benchmark_data_id(monkeypatch) 
     monkeypatch.setattr(backtest_service, "ensure_run_manifest", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(feature_service, "ensure_run_manifest", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(forecast_service, "ensure_run_manifest", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(feature_service, "compute_features", lambda _frame, benchmark_etf_id=None: captured.append(benchmark_etf_id) or pd.DataFrame({"value": [1]}))
+    monkeypatch.setattr(feature_service, "compute_features", lambda _frame, benchmark_etf_id=None, start=None: captured.append(benchmark_etf_id) or pd.DataFrame({"value": [1]}))
     monkeypatch.setattr(feature_service, "write_features", lambda _frame, **_kwargs: None)
     prices = pd.DataFrame({
         "date": ["2024-02-01"],
@@ -326,7 +326,7 @@ def test_feature_run_threads_one_identity_when_settings_change_between_id_and_ma
     monkeypatch.setattr(backtest_service, "ensure_run_manifest", reserve)
     monkeypatch.setattr(feature_service, "ensure_run_manifest", reserve)
     monkeypatch.setattr(forecast_service, "ensure_run_manifest", reserve)
-    monkeypatch.setattr(feature_service, "compute_features", lambda _frame, benchmark_etf_id=None: pd.DataFrame({"value": [1]}))
+    monkeypatch.setattr(feature_service, "compute_features", lambda _frame, benchmark_etf_id=None, start=None: pd.DataFrame({"value": [1]}))
     monkeypatch.setattr(feature_service, "write_features", lambda _frame, **_kwargs: None)
 
     FeatureService(load_config()).compute_features(prices=_bound_feature_prices())

@@ -73,6 +73,7 @@ class CostOfCapitalLedger:
     basis: str = "scenario"
     conflicts: tuple[str, ...] = field(default_factory=tuple)
     wacc_build: Mapping[str, object] | None = None
+    adjusted_beta: float | None = None
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -83,6 +84,7 @@ class CostOfCapitalLedger:
             "risk_free_source": self.risk_free_source,
             "equity_risk_premium_source": self.equity_risk_premium_source,
             "cost_of_equity": self.cost_of_equity,
+            "adjusted_beta": self.adjusted_beta,
             "wacc": self.wacc,
             "basis": self.basis,
             "conflicts": list(self.conflicts),
@@ -92,12 +94,20 @@ class CostOfCapitalLedger:
         }
 
 
+def capm_cost_of_equity(risk_free: float, premium: float, beta: float) -> tuple[float, float]:
+    """CAPM cost of equity on the Blume-adjusted beta: (cost of equity, adjusted beta)."""
+
+    adjusted_beta = _BLUME_WEIGHT * beta + (1.0 - _BLUME_WEIGHT)
+    return risk_free + adjusted_beta * premium, adjusted_beta
+
+
 def compute_wacc(inputs: Mapping[str, object]) -> dict[str, object]:
     """Market-weighted WACC with a Blume-adjusted CAPM cost of equity and an after-tax cost of debt.
 
     The cost of debt is a proxy (``interest_expense / average_debt``, not the marginal forward rate) unless ``cost_of_debt``
-    is supplied. Debt enters at book value as the market-value proxy. Financials, zero or negative debt and capitalised
-    interest give ``not_meaningful``; a missing or mismatched input gives ``unavailable``. Never filled or zero-filled.
+    is supplied. Debt enters at book value as the market-value proxy. Financials, negative debt and capitalised
+    interest give ``not_meaningful``; a missing or mismatched input gives ``unavailable``. Explicit zero debt gives the
+    cost of equity as the WACC; missing debt is never zero-filled.
     """
 
     def result(status: str, reason: str, **fields: object) -> dict[str, object]:
@@ -106,16 +116,28 @@ def compute_wacc(inputs: Mapping[str, object]) -> dict[str, object]:
     if inputs.get("financial") or str(inputs.get("sector") or "").strip().casefold() in _SPECIAL_SECTORS:
         return result("not_meaningful", "WACC is not meaningful for financial institutions.")
     debt = _float(inputs.get("debt"))
-    if debt is None or debt <= 0 or inputs.get("capitalised_interest"):
-        return result("not_meaningful", "WACC is not meaningful with zero or negative debt or capitalised interest.")
+    if debt is None:
+        return result("unavailable", "Debt is required (report zero explicitly when none exists).")
+    if debt < 0 or inputs.get("capitalised_interest"):
+        return result("not_meaningful", "WACC is not meaningful with negative debt or capitalised interest.")
     rate_currency = str(inputs.get("rate_currency") or "").strip().upper()
     if not rate_currency or rate_currency != str(inputs.get("valuation_currency") or "").strip().upper():
         return result("unavailable", "Risk-free rate and equity premium must be in the valuation currency.")
     cash_flow_currency = inputs.get("cash_flow_currency")  # supplied only by a DCF caller: the WACC must be in the cash-flow currency
     if cash_flow_currency is not None and rate_currency != str(cash_flow_currency).strip().upper():
         return result("unavailable", "WACC currency does not match the currency of the DCF cash flows (currency mismatch).")
-    tax_source = str(inputs.get("tax_rate_source") or "").strip()
     risk_free, premium, beta = (_float(inputs.get(name)) for name in ("risk_free_rate", "equity_risk_premium", "beta"))
+    if debt == 0:  # explicit zero debt: the WACC is the cost of equity; tax, interest and average debt are not needed
+        market_cap = _float(inputs.get("market_cap"))
+        if None in (risk_free, premium, beta, market_cap) or market_cap <= 0:  # type: ignore[operator]
+            return result("unavailable", "Risk-free rate, premium, beta and a positive market cap are required.")
+        assert risk_free is not None and premium is not None and beta is not None
+        cost_of_equity, adjusted_beta = capm_cost_of_equity(risk_free, premium, beta)
+        return result(
+            "available", "", wacc=cost_of_equity, cost_of_equity=cost_of_equity, adjusted_beta=adjusted_beta, cost_of_debt=None,
+            cost_of_debt_status="not_required", weight_equity=1.0, weight_debt=0.0, tax_rate=None,
+        )
+    tax_source = str(inputs.get("tax_rate_source") or "").strip()
     market_cap, tax = _float(inputs.get("market_cap")), _float(inputs.get("tax_rate"))
     if not tax_source or None in (risk_free, premium, beta, market_cap, tax) or market_cap <= 0 or not 0.0 <= tax < 1.0:  # type: ignore[operator]
         return result("unavailable", "Risk-free rate, premium, beta, market cap, a sourced tax rate in [0, 1) and debt are required.")
@@ -129,8 +151,7 @@ def compute_wacc(inputs: Mapping[str, object]) -> dict[str, object]:
         if interest is None or average_debt is None or interest < 0 or average_debt <= 0:
             return result("unavailable", "Interest expense and a positive average debt (or a cost_of_debt override) are required.")
         cost_of_debt, cost_of_debt_status = interest / average_debt, "proxy"
-    adjusted_beta = _BLUME_WEIGHT * beta + (1.0 - _BLUME_WEIGHT)
-    cost_of_equity = risk_free + adjusted_beta * premium
+    cost_of_equity, adjusted_beta = capm_cost_of_equity(risk_free, premium, beta)
     weight_equity = market_cap / (market_cap + debt)
     return result(
         "available", "", wacc=weight_equity * cost_of_equity + (1.0 - weight_equity) * cost_of_debt * (1.0 - tax),
@@ -155,6 +176,7 @@ def build_cost_of_capital_ledger(assumptions: Mapping[str, object] | None) -> Co
     present = {name: value for name, value in wacc_values.items() if value is not None}
     conflicts: list[str] = []
     wacc = None
+    adjusted_beta = None
     if present:
         if len({round(value, 12) for value in present.values()}) > 1:
             conflicts.append("wacc aliases disagree: " + ", ".join(f"{name}={value}" for name, value in sorted(present.items())))
@@ -178,9 +200,10 @@ def build_cost_of_capital_ledger(assumptions: Mapping[str, object] | None) -> Co
             else:
                 risk_free, premium, beta = (_float(inputs[name]) for name in capm)
                 cost_of_equity = built_equity
+                adjusted_beta = _float(wacc_build.get("adjusted_beta"))
                 wacc = _float(wacc_build["wacc"])
     if cost_of_equity is None and None not in (risk_free, premium, beta):
-        cost_of_equity = risk_free + beta * premium
+        cost_of_equity, adjusted_beta = capm_cost_of_equity(risk_free, premium, beta)  # type: ignore[arg-type]
     observed = (
         None not in (risk_free, premium, beta)
         and all(sources.values())
@@ -198,24 +221,28 @@ def build_cost_of_capital_ledger(assumptions: Mapping[str, object] | None) -> Co
         basis="observed" if observed else "scenario",
         conflicts=tuple(conflicts),
         wacc_build=wacc_build,
+        adjusted_beta=adjusted_beta,
     )
 
 
 def cost_of_capital_sensitivity_grid(
     ledger: CostOfCapitalLedger, steps: tuple[float, ...] = (-0.01, 0.0, 0.01)
 ) -> dict[str, object]:
-    """k_e / WACC grid around the ledger rates; shown whenever the ledger is only a scenario."""
+    """k_e / WACC grid around the ledger rates; a named source is provenance, not precision, so it is always shown.
 
-    if ledger.basis == "observed":
-        return {"status": "not_required", "reason": "Cost-of-capital inputs are observed and sourced.", "cells": [], "execution_allowed": False}
+    Cells with a non-positive cost of equity or WACC are dropped.
+    """
+
     if ledger.cost_of_equity is None or ledger.wacc is None:
         return {"status": "unavailable", "reason": "Both a cost of equity and a WACC are required for the k_e/WACC grid.", "cells": [], "execution_allowed": False}
     cells = [
         {"cost_of_equity": ledger.cost_of_equity + ke_step, "wacc": ledger.wacc + wacc_step}
         for ke_step in steps
         for wacc_step in steps
+        if ledger.cost_of_equity + ke_step > 0 and ledger.wacc + wacc_step > 0
     ]
-    return {"status": "available", "label": "scenario", "cells": cells, "execution_allowed": False}
+    label = "scenario" if ledger.basis == "scenario" else "sourced_inputs_sensitivity"
+    return {"status": "available", "label": label, "cells": cells, "execution_allowed": False}
 
 
 def capital_efficiency_analysis(
@@ -331,7 +358,7 @@ def capital_efficiency_analysis(
             "period_comparability": period_comparability,
         },
         "profitability_basis": profitability_basis,
-        "sector_relative": _peer_context(peer_frame, tax, reported),
+        "sector_relative": _peer_context(peer_frame, tax, reported, instrument_id, as_known_at),
         "business_quality_proxies": _quality_proxies(frame, reported["history"]),
         "proxy_authority": "descriptive_only",
         "authority_constraints": {
@@ -417,6 +444,7 @@ def _period_records(
         if str(item[0][0]).casefold() in {"annual", "fy", "year"}
     ]
     selected = annual or grouped
+    non_annual = not annual
     # Canonical normalisation keys balance-sheet instants and flow durations differently, but a
     # flow period and the balance facts at its period end form one period: ROIC needs both.
     instants_at_end: dict[str, list[tuple[str, pd.DataFrame]]] = {}
@@ -486,6 +514,11 @@ def _period_records(
                 "sales_to_capital": _divide(values["revenue"], invested_capital),
                 "asset_turns": _divide(values["revenue"], values["assets"]),
             }
+            | (
+                {"roic": None, "sales_to_capital": None, "asset_turns": None, "period_basis": "non_annual_period"}
+                if non_annual
+                else {}
+            )
         )
     return records
 
@@ -558,24 +591,28 @@ def _period_comparability(
                 & frame["period_end"].astype(str).eq(str(item.get("period_end")))
             ]
             rows = frame.loc[rows.index.union(balance_rows.index)]
-        currencies = {
-            str(value).strip().upper()
-            for value in rows.get("currency", pd.Series(dtype="object")).tolist()
-            if _metadata_text(value)
-        }
+        currencies = set()
         scopes = set()
+        row_without_currency = row_without_scope = False
         for record in rows.to_dict("records"):
+            currency = _metadata_text(record.get("currency"))
             scope = _metadata_text(record.get("consolidation_scope")) or _metadata_text(record.get("accounting_scope"))
+            if currency:
+                currencies.add(str(currency).strip().upper())
+            else:
+                row_without_currency = True
             if scope:
                 scopes.add(scope)
+            else:
+                row_without_scope = True
         reason = ""
         if rows.empty:
             reason = "period_facts_missing"
-        elif not currencies:
+        elif not currencies or row_without_currency:
             reason = "currency_missing"
         elif len(currencies) > 1:
             reason = "currency_mismatch_within_period"
-        elif not scopes:
+        elif not scopes or row_without_scope:
             reason = "accounting_scope_missing"
         elif len(scopes) > 1:
             reason = "accounting_scope_mismatch_within_period"
@@ -1094,6 +1131,7 @@ def _adjusted_history(
     adjusted = []
     for index, period in enumerate(reported):
         capitalised_expense = amortisation = intangible_asset = 0.0
+        history_incomplete = False
         for metric, years_key, rate_key in (
             (
                 "research_and_development",
@@ -1109,6 +1147,7 @@ def _adjusted_history(
             life, rate = int(assumptions[years_key]), float(assumptions[rate_key])
             if rate == 0.0:
                 continue
+            history_incomplete = history_incomplete or index < life  # fewer than `life` earlier years: the amortisation lacks cohorts
             current = _float(period.get(metric))
             if current is None:
                 raise ValueError(f"intangible_input_unavailable: missing disclosed {metric}")
@@ -1140,6 +1179,26 @@ def _adjusted_history(
             if adjusted_income is None or tax_rate is None
             else adjusted_income * (1.0 - tax_rate)
         )
+        if history_incomplete:
+            adjusted.append(
+                period
+                | {
+                    "reported_operating_income": reported_income,
+                    "capitalised_expense": capitalised_expense,
+                    "amortisation": amortisation,
+                    "adjusted_operating_income": None,
+                    "operating_income": None,
+                    "intangible_asset": None,
+                    "reported_invested_capital": reported_capital,
+                    "adjusted_invested_capital": None,
+                    "invested_capital": None,
+                    "nopat": None,
+                    "roic": None,
+                    "sales_to_capital": None,
+                    "adjustment_status": "intangible_history_incomplete",
+                }
+            )
+            continue
         adjusted.append(
             period
             | {
@@ -1238,6 +1297,8 @@ def _peer_context(
     peer_frame: pd.DataFrame | None,
     tax_rate: float | None,
     reported: Mapping[str, object],
+    instrument_id: str | None = None,
+    as_known_at: str | date | None = None,
 ) -> dict[str, object]:
     if peer_frame is None or peer_frame.empty or "instrument_id" not in peer_frame:
         return {
@@ -1247,8 +1308,12 @@ def _peer_context(
             "peer_count": 0,
         }
     peer_values = {name: [] for name in ("roic", "sales_to_capital", "asset_turns")}
-    for _, group in peer_frame.groupby("instrument_id", sort=True):
-        periods = _period_records(_canonical_frame(group, None, None), tax_rate)
+    peer_count = 0
+    for peer_id, group in peer_frame.groupby("instrument_id", sort=True):
+        if instrument_id and str(peer_id) == str(instrument_id):
+            continue  # the target is not its own peer
+        peer_count += 1
+        periods = _period_records(_canonical_frame(group, None, as_known_at), tax_rate)
         if periods:
             for name in peer_values:
                 value = _float(periods[-1].get(name))
@@ -1266,7 +1331,7 @@ def _peer_context(
     return {
         "status": "available" if percentiles else "unavailable",
         "percentiles": percentiles,
-        "peer_count": int(peer_frame["instrument_id"].nunique()),
+        "peer_count": peer_count,
         "authority": "descriptive_only",
     }
 
@@ -1328,8 +1393,16 @@ def _latest(frame: pd.DataFrame) -> dict[str, float]:
 
 
 def _reported_tax_rate(frame: pd.DataFrame) -> float | None:
-    latest = _latest(frame)
-    return _divide(latest.get("tax_expense"), latest.get("income_before_tax"))
+    """Tax expense over pretax income of the newest period that reports both."""
+
+    if frame.empty or not {"canonical_metric", "period_end"} <= set(frame.columns):
+        return None
+    ends = frame["period_end"].astype(str)
+    for end in sorted(ends.unique(), reverse=True):
+        latest = _latest(frame[ends.eq(end)])
+        if "tax_expense" in latest and "income_before_tax" in latest:
+            return _divide(latest["tax_expense"], latest["income_before_tax"])
+    return None
 
 
 def _source_ids(frame: pd.DataFrame, metric: str) -> tuple[str, ...]:

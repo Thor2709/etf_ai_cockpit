@@ -1,0 +1,14 @@
+schema_version: 1
+version: s01-value-quality-v1.0.0
+eligibility:
+  pe_percentile_max: 0.40      # cheapest 40 % of the members that have a positive trailing P/E
+  quality_score_min: 5.0       # the middle label boundary of the shipped score (label_boundaries 4.0, 5.0, 6.5, 8.0)
+  minimum_eligible: 10         # twice the largest N; fewer eligible members: no portfolio on that date
+  sector_basis: point_in_time  # H-05: latest_label = the latest stored label for every date (labelled look-ahead)
+selection:
+  top_n: [3, 5]                # equal weight
+holding_period_sessions: [21, 63]
+benchmarks: [VWCE, VUSA]       # all-world and S&P 500 (Vanguard S&P 500 UCITS ETF, EUR, configs/universe.yaml:729)
+forward_leg:
+  mode: prospective_only       # H-02
+  max_consensus_age_days: 45

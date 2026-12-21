@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 import hashlib
 import json
 import math
@@ -237,8 +237,13 @@ class LocalTrainingRegistry:
             raise TypeError("internal evaluation evidence cannot be supplied by callers")
         for name in ("holdout_use_recorded", "holdout_reused", "prior_trial_scores", "external_trial_count"):
             options.pop(name, None)
+        # Callable[[report], bool] | None. With a gate, the final test is read only when the gate accepts the
+        # development report (no final-test value in it); None keeps the unconditional first inspection.
+        holdout_gate = options.pop("holdout_gate", None)
         spec = options.get("spec") or ValidationSpec()
-        arrays = {str(key): np.asarray(value, dtype=float) for key, value in scores.items()}
+        if any(not isinstance(key, str) for key in scores):
+            raise ValueError("trial ids must be strings")
+        arrays = {key: np.asarray(value, dtype=float) for key, value in scores.items()}
         if not arrays or any(values.ndim != 1 or not len(values) or not np.isfinite(values).all() for values in arrays.values()):
             raise ValueError("trial scores must be finite nonempty one-dimensional series")
         if len({len(values) for values in arrays.values()}) != 1:
@@ -288,7 +293,22 @@ class LocalTrainingRegistry:
             reused, holdout_reason = self._holdout_use_state(store, run, holdout_id, holdout_dates)
             audit = None
             # Unavailable family cannot authorize a first holdout inspection.
-            if not reason and not holdout_reason and holdout_id and candidate in arrays and comparators and candidate not in comparators and all(item in arrays for item in comparators):
+            first_inspection = bool(
+                not reason and not holdout_reason and holdout_id and candidate in arrays and comparators
+                and candidate not in comparators and all(item in arrays for item in comparators)
+            )
+            evaluation = dict(
+                prior_trial_scores=prior, external_trial_count=max(0, retained_count - len(prior)),
+                _family_verified=not reason, _family_reason=reason or "", _family_detail=family_detail,
+                _evaluation_id=evaluation_id,
+            )
+            if first_inspection and holdout_gate is not None:
+                development = _evaluate_trials(  # pure: no final-test value in it
+                    arrays, **options, **evaluation, holdout_use_recorded=False, holdout_reused=False, _holdout_reason="",
+                )
+                if not holdout_gate(development):
+                    first_inspection, holdout_reason = False, "development_gate_not_passed"
+            if first_inspection:
                 audit = self._append_holdout_use(
                     store, connection, run, holdout_id, candidate, comparators,
                     candidate_fingerprint=_hash_payload([candidate, arrays[candidate].tolist(), (options.get("parameters") or {}).get(candidate, {})]),
@@ -300,11 +320,7 @@ class LocalTrainingRegistry:
             if audit is not None:
                 reused = bool(audit["reused"])
         return _evaluate_trials(
-            arrays, **options, prior_trial_scores=prior,
-            external_trial_count=max(0, retained_count - len(prior)),
-            holdout_use_recorded=audit is not None, holdout_reused=reused,
-            _family_verified=not reason, _family_reason=reason or "", _family_detail=family_detail,
-            _evaluation_id=evaluation_id,
+            arrays, **options, **evaluation, holdout_use_recorded=audit is not None, holdout_reused=reused,
             _holdout_reason=holdout_reason,
         )
 
@@ -445,13 +461,28 @@ class LocalTrainingRegistry:
         store.put_in_transaction(connection, _ENTITY_VALIDATION_HOLDOUT_USE, payload["use_id"], payload, immutable=True)
         return payload
 
-    def record_validation_holdout_use(self, holdout_id: str, *, run_id: str, candidate_id: str, comparator_ids: Sequence[str]) -> dict[str, object]:
-        """Append a conservative use declaration; declarations are never scoring tokens."""
+    def record_validation_holdout_use(
+        self, holdout_id: str, *, run_id: str, candidate_id: str, comparator_ids: Sequence[str],
+        holdout_dates: Sequence[object],
+    ) -> dict[str, object]:
+        """Append a conservative use declaration; declarations are never scoring tokens.
+
+        The window is required: a use without its dates blocks every later holdout (``holdout_window_history_unverifiable``).
+        """
+        try:
+            dates = sorted({date.fromisoformat(str(value)).isoformat() for value in holdout_dates})  # the form _holdout_use_state verifies
+        except ValueError as exc:
+            raise TrainingRegistryError(f"holdout_dates must be ISO dates: {exc}") from exc
+        if not dates:
+            raise TrainingRegistryError("holdout_dates are required: a holdout use without its window blocks later holdouts")
         with TransactionalStore(self.root) as store, store.transaction() as connection:
             run = store.get(_ENTITY_RUN, run_id)
             if run is None:
                 raise TrainingRegistryError(f"unknown run: {run_id}")
-            return self._append_holdout_use(store, connection, run.payload, holdout_id, candidate_id, comparator_ids)
+            return self._append_holdout_use(
+                store, connection, run.payload, holdout_id, candidate_id, comparator_ids,
+                holdout_dates=dates, holdout_fingerprint=_hash_payload(dates),
+            )
 
     def list_validation_holdout_uses(self, holdout_id: str | None = None) -> tuple[dict[str, object], ...]:
         return tuple(sorted(

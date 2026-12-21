@@ -9,9 +9,11 @@ from pathlib import Path
 
 
 def require_cached_inputs(*paths: Path) -> None:
-    """Require real cached inputs before a loader can initialise sample data."""
+    """Require real cached inputs before a loader can initialise sample data (a file, or a price month store)."""
+    from etf_cockpit.data.duckdb_store import price_store_exists
+
     for path in paths:
-        if not path.is_file():
+        if not price_store_exists(path):
             raise ValueError(f"Cached input unavailable: {path}. Import or refresh real data first.")
 
 

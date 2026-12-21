@@ -256,3 +256,51 @@ def test_feature_vintage_ignores_fx_ingested_after_its_known_at(tmp_path: Path) 
 
     # The late 2.0 rate is unseen; the session keeps the last known 0.9 rate, so the EUR return is the local return.
     assert vintage.loc["AAA", "return_1d_log"] == pytest.approx(np.log(closes[-1] / closes[-2]))
+
+
+def test_feature_vintage_reads_warmup_window_before_declared_start(monkeypatch, tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from etf_cockpit.application import feature_observations
+    from etf_cockpit.application.derived_cache import FEATURE_WARMUP_DAYS
+
+    days = pd.bdate_range("2025-07-01", periods=300)
+    session = days[-1].date()
+    declared_start = session - timedelta(days=60)
+    known_at = _at(days[-1], "21:40:00")
+    prices = pd.concat([
+        _bars("AAA", days, np.linspace(10.0, 20.0, len(days))),
+        _bars("VWCE", days, np.linspace(100.0, 140.0, len(days))),
+    ], ignore_index=True)
+    fx = pd.DataFrame({
+        "as_of_date": days.date, "base_currency": "USD", "quote_currency": "EUR", "rate": 0.9,
+        "source": "fixture", "ingested_at": [_iso(_at(day, "17:00:00")) for day in days],
+    })
+    full_root, bounded_root = tmp_path / "full", tmp_path / "bounded"
+    for root in (full_root, bounded_root):
+        _write(root, PRICES, prices)
+        _write(root, FX, fx)
+    declaration = SimpleNamespace(
+        start_date=declared_start.isoformat(), end_date=session.isoformat(),
+        decision_time=f"{session.isoformat()}T23:59:59+00:00",
+    )
+    context = SimpleNamespace(resolution=SimpleNamespace(declaration=declaration), projection={}, identity={})
+    monkeypatch.setattr(feature_observations, "_reference_context_from_inputs", lambda *_args, **_kwargs: context)
+    real_known_prices = feature_observations._known_prices
+    with monkeypatch.context() as patch:
+        patch.setattr(feature_observations, "_known_prices", lambda root, at, columns=None, start=None: real_known_prices(root, at, columns, None))
+        expected = feature_observations.record_feature_observations(full_root, session, known_at)
+    starts: list[object] = []
+
+    def spy_known_prices(root, at, columns=None, start=None):
+        starts.append(start)
+        return real_known_prices(root, at, columns, start)
+
+    monkeypatch.setattr(feature_observations, "_known_prices", spy_known_prices)
+    actual = feature_observations.record_feature_observations(bounded_root, session, known_at)
+
+    assert expected is not None and actual is not None
+    assert starts == [declared_start - timedelta(days=FEATURE_WARMUP_DAYS)]
+    actual_frame = pd.read_parquet(actual)
+    pd.testing.assert_frame_equal(actual_frame, pd.read_parquet(expected))
+    assert actual_frame.set_index("instrument_id").loc["AAA", ["sma_200", "momentum_180d"]].notna().all()

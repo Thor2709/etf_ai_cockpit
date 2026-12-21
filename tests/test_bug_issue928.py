@@ -11,13 +11,12 @@ import pytest
 
 from etf_cockpit.application.validation import evaluate_registered_trials
 from etf_cockpit.data.local_storage import TransactionalStore
-from etf_cockpit.features.training_centre import LocalTrainingRegistry, TrainingRegistryError
+from etf_cockpit.features.training_centre import _ENTITY_RUN, LocalTrainingRegistry, TrainingRegistryError
 from etf_cockpit.validation.optimisation import OptimisationLedger, TrialRecord
 from etf_cockpit.validation.protocol import (
     ValidationSpec,
     _deflated_sharpe,
     _false_discovery_rate,
-    _paired_block_bootstrap,
     _pbo_probability,
     build_walk_forward_splits,
     evaluate_trials,
@@ -218,19 +217,6 @@ def test_minimum_split_rejects_fewer_than_two_post_purge_training_rows() -> None
         build_walk_forward_splits(17, spec, strict_label_purge=True)
 
 
-def test_paired_bootstrap_block_covers_the_label_horizon() -> None:
-    rng = np.random.default_rng(3)
-    noise = np.convolve(rng.normal(size=120), np.ones(8) / 8, mode="same")
-    short = _paired_block_bootstrap(noise, _spec(block_size=2, horizon=1, bootstrap_repetitions=400), paired_with="baseline")
-    long_horizon = _paired_block_bootstrap(noise, _spec(block_size=2, horizon=8, bootstrap_repetitions=400), paired_with="baseline")
-    capped = _paired_block_bootstrap(noise[:6], _spec(block_size=2, horizon=8), paired_with="baseline")
-
-    assert short["block_size"] == 2
-    assert long_horizon["block_size"] == 8  # effective block = max(block_size, horizon)
-    assert capped["block_size"] == 3  # but at least two blocks must still fit (n // 2)
-    assert (long_horizon["upper_95"] - long_horizon["lower_5"]) >= (short["upper_95"] - short["lower_5"])
-
-
 def test_periods_per_year_keeps_pre_change_spec_fingerprints() -> None:
     legacy_payload = {
         "n_splits": 5, "test_size": 20, "horizon": 1, "embargo": 0, "final_test_size": 20,
@@ -296,11 +282,14 @@ def test_prior_validation_trials_join_the_multiple_testing_family(tmp_path) -> N
 def test_holdout_use_audit_is_append_only_and_detects_reuse(tmp_path) -> None:
     registry = _run(tmp_path, "validation-run-1")
     _run(tmp_path, "validation-run-2")
+    window = ["2026-01-05", "2026-01-06"]  # T-L04c (AUD-030.g): a holdout use carries its window
     first = registry.record_validation_holdout_use(
-        "holdout-928", run_id="validation-run-1", candidate_id="candidate", comparator_ids=("baseline",)
+        "holdout-928", run_id="validation-run-1", candidate_id="candidate", comparator_ids=("baseline",),
+        holdout_dates=window,
     )
     second = registry.record_validation_holdout_use(
-        "holdout-928", run_id="validation-run-2", candidate_id="candidate", comparator_ids=("baseline",)
+        "holdout-928", run_id="validation-run-2", candidate_id="candidate", comparator_ids=("baseline",),
+        holdout_dates=window,
     )
 
     assert first["reused"] is False
@@ -313,30 +302,34 @@ def test_holdout_use_audit_is_append_only_and_detects_reuse(tmp_path) -> None:
 
 def test_issue928_1_chronological_clusters_and_paired_block_reference() -> None:
     # Reversing complete date clusters preserves chronological folds and paired evidence.
-    dates = np.repeat(np.arange(20), 2)
-    scores = {"baseline": np.sin(dates), "candidate": np.sin(dates) + 0.025}
-    spec = _spec(n_splits=2, test_size=2, final_test_size=2, block_size=1)
+    # The paired difference alternates 0.035, 0.015 over 12 validation dates: mean 0.025, deviations of
+    # 0.01, lag-1 autocorrelation below zero (variance factor 1), standard error sqrt(12e-4 / 11 / 12),
+    # 11 degrees of freedom and t(.95, 11) = 1.795885 (validation-protocol.v2, rule E-0).
+    dates = np.repeat(np.arange(30), 2)
+    scores = {"baseline": np.sin(dates), "candidate": np.sin(dates) + 0.025 + 0.01 * (-1.0) ** dates}
+    spec = _spec(n_splits=4, test_size=3, final_test_size=3, block_size=1)
     ascending = evaluate_trials(scores, spec=spec, date_labels=dates)
     reversed_report = evaluate_trials({key: value[::-1] for key, value in scores.items()}, spec=spec, date_labels=dates[::-1])
     assert reversed_report.uncertainty == ascending.uncertainty
     assert ascending.uncertainty["mean"] == pytest.approx(0.025)
-    assert ascending.uncertainty["lower_5"] == pytest.approx(0.025)
-    assert ascending.uncertainty["p_value"] == pytest.approx(1 / 101)
-    assert ascending.uncertainty["observations"] == 4
+    assert ascending.uncertainty["lower_5"] == pytest.approx(0.025 - 1.795885 * (12e-4 / 11 / 12) ** 0.5, abs=1e-6)
+    assert ascending.uncertainty["p_value"] < 1e-4
+    assert ascending.uncertainty["observations"] == 12
 
 
 def test_issue928_2_published_method_numeric_references() -> None:
     # These DSR/CSCV oracles are hand-derived from the named methods, not
     # reproduced published worked examples or independent implementations.
-    # DSR: symmetric returns give SR=0, skew=0, Pearson kurtosis=1.36,
-    # estimator variance=1/3; two trial SRs (-1,+1) give variance=2.
-    # Bailey/Lopez de Prado expected-max formula => probability below.
-    values = np.array([-2., -1., 1., 2.])
-    assert _deflated_sharpe(values, 2, 12, [-1., 1.]) == pytest.approx(0.10148500228858098)
-    assert _deflated_sharpe(values, 2, 252, [-1., 1.]) == pytest.approx(0.10148500228858098)
+    # DSR: the minimum is 9 non-overlapping labels (T-E03a), so the four-value hand derivation became
+    # the oracle fixture of area E (series B and the Sharpe ratios of A, B, D, from oracles/E/e_exact.rs).
+    values = np.array([0.030, 0.012, 0.025, 0.018, 0.004, 0.022, 0.035, 0.009, 0.027, 0.001, 0.031, 0.016])
+    trial_sharpes = [0.359133940826, 1.738076869776, 0.174317928887]
+    assert _deflated_sharpe(values, 3, 12, trial_sharpes) == pytest.approx(0.990224695675, abs=1e-9)
+    assert _deflated_sharpe(values, 3, 252, trial_sharpes) == pytest.approx(0.990224695675, abs=1e-9)
+    assert _deflated_sharpe(values[:8], 3, 12, trial_sharpes) is None
     # CSCV: six complementary 2-of-4 splits; OOS relative winner ranks
     # (1/4, 3/8, 5/8, 5/8, 3/8, 1/4) have four non-positive logits.
-    probability, reason = _pbo_probability({
+    probability, reason, _basis = _pbo_probability({  # T-L02 (AUD-028.b): a third value, the split basis
         "a": np.array([3., 2., 1., 0.]), "b": np.array([0., 1., 2., 3.]), "c": np.ones(4),
     })
     assert probability == pytest.approx(2 / 3)
@@ -418,7 +411,7 @@ def test_issue928_8_single_trial_and_too_small_inference_guards(tmp_path) -> Non
                        spec=_spec(n_splits=1, test_size=1, final_test_size=1, periods_per_year=12))
     assert tiny.deflated_sharpe is tiny.false_discovery_rate is tiny.probability_of_backtest_overfitting is None
     assert tiny.uncertainty["status"] == "unavailable"
-    assert tiny.uncertainty["reason"] == "at_least_two_finite_paired_dates_required"
+    assert tiny.uncertainty["reason"] == "at_least_9_observations_required"
     assert _false_discovery_rate([]) is None
     assert _false_discovery_rate([float("nan")]) is None
     assert _deflated_sharpe(np.array([1., 2.]), 2, 12, [0., 1.]) is None
@@ -482,7 +475,12 @@ def test_issue928_pass2_holdout_dates_survive_cross_experiment_dataset_revisions
     # Unknown historic declarations cannot certify a new dataset/window either.
     historic_root = tmp_path / "legacy-audit"
     historic = _run(historic_root, "declaration")
-    historic.record_validation_holdout_use("legacy", run_id="declaration", candidate_id="candidate", comparator_ids=("baseline",))
+    # T-L04c (AUD-030.g): the API no longer writes a use without its window; the legacy row (no dates) is written
+    # directly, as old code wrote it. The assertions below are unchanged.
+    with TransactionalStore(historic_root) as store, store.transaction() as connection:
+        historic._append_holdout_use(
+            store, connection, store.get(_ENTITY_RUN, "declaration").payload, "legacy", "candidate", ("baseline",),
+        )
     other = historic.create_experiment("another-experiment")
     historic.create_run(str(other["experiment_id"]), run_id="new-data", dataset_hash="e" * 64,
                         feature_hash="b" * 64, code_hash="c" * 64, environment_hash="d" * 64)

@@ -360,7 +360,7 @@ Generated with `python scripts/generate_data_dictionary.py`. Regenerate after a 
 | configs/data_providers.yaml | providers | — |
 | configs/data_readiness_v1.yaml | decision_cadence_sessions, etf_count_asset_types, etf_policy_asset_types, execution_allowed, fresh_statuses, gate_results_column, max_gap_ids_listed, max_gate_wiring_failures, max_stale_business_days, min_family_complete_share, min_index_member_coverage, min_price_coverage_share, min_scoreable_etfs, min_scoreable_stocks, policy_version, schema_version, stock_count_asset_types, stock_like_asset_types | policy_version=data-readiness-v1; schema_version=1 |
 | configs/data_source_policy.yaml | mandatory_tiers, policy_version, quota_failure, schema_version, sources | policy_version="2026-07-17"; schema_version="data-source-policy.v1" |
-| configs/decision_cutover_v1.yaml | monitoring, rankers, replay, schema_version, validation, version | schema_version=1; version=decision-cutover-v1.0.0 |
+| configs/decision_cutover_v1.yaml | monitoring, rankers, replay, schema_version, validation, version | schema_version=1; version=decision-cutover-v1.1.0 |
 | configs/decision_domains_v1.yaml | critical_evidence, etf_decision_graph, hash_scheme, metrics, rank_cutover, schema_version, stock_decision, version | schema_version=1; version=decision-domains-v1.0.0 |
 | configs/decision_opportunity_v1.yaml | absolute_merit, labels, minimum_exposure_peer_sector_share, minimum_peer_support, minimum_universe_support, schema_version, timing, version | schema_version=1; version=opportunity-v1.1.0 |
 | configs/document_model_weights.yaml | schema_version, weights | schema_version="document-model-weights.v1" |
@@ -406,6 +406,7 @@ Generated with `python scripts/generate_data_dictionary.py`. Regenerate after a 
 | configs/strategy_templates_v1.yaml | default_enabled, execution_allowed, registry_version, rejected_strategy_types, schema_version, templates | registry_version="strategy_templates.v1"; schema_version="1.0" |
 | configs/supply_chain_intake.yaml | components, dependency_lock, policy, registry_version, review_status, schema_version, signature, third_party_notices | registry_version="2026-11-19.1"; schema_version="supply-chain-intake.v1" |
 | configs/supply_chain_policy.yaml | advisory_intake_exceptions, approved_mitigations, critical_vulnerabilities, dependency_cooldown_days, dependency_lock, emergency_patch_window_hours, end_of_life_policy, missing_license_metadata, parser_dependency_lock, policy_version, schema_version, secret_scan, signature_algorithm, signing_key_env, unclassified_vulnerabilities, update_mode, vulnerability_tool | policy_version="2026-07-17"; schema_version="1.0" |
+| configs/target_strategy_s01_v1.yaml | benchmarks, eligibility, forward_leg, holding_period_sessions, schema_version, selection, version | schema_version=1; version=s01-value-quality-v1.0.0 |
 | configs/top_n_selection_v1.yaml | bootstrap_count, bootstrap_seed, maximum_top_n, minimum_effective_support, minimum_raw_support, schema_version, tie_break, top_n, utility_name, version, weights | schema_version=top_n_selection.v1; version=top_n_selection_v1 |
 | configs/tuning_v1.yaml | defaults, parameters, schema_version, version | schema_version=1; version=tuning-v1 |
 | configs/ui_acceptance.yaml | controls, version | version=3 |

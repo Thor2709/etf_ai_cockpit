@@ -12,6 +12,7 @@ import re
 from types import SimpleNamespace
 from typing import Iterable, Literal
 
+import numpy as np
 import pandas as pd
 import yaml
 
@@ -1757,14 +1758,16 @@ def build_universe_simple_scores(
             signal_cutoffs.setdefault(str(signal.etf_id), _parse_date(signal.signal_date))
         default_cutoff = max((day for day in signal_cutoffs.values() if day is not None), default=None)
         dates = pd.to_datetime(prices["date"], errors="coerce", utc=True)
-        cutoffs = prices["etf_id"].astype(str).map(lambda key: signal_cutoffs.get(key, default_cutoff))
-        known = dates.notna() & pd.Series(
-            [day is not None and (cutoff is None or day <= cutoff) for day, cutoff in zip(dates.dt.date, cutoffs)],
-            index=prices.index,
-        )
+        # Each row's UTC date against its id's cutoff as datetime64[D]: one lookup per id, no date object per row.
+        codes, ids = pd.factorize(prices["etf_id"].astype(str))
+        limits = np.array([signal_cutoffs.get(key, default_cutoff) or np.datetime64("NaT") for key in ids], dtype="datetime64[D]")[codes]
+        days = dates.dt.tz_convert(None).to_numpy(dtype="datetime64[D]")
+        if (np.isnat(days) & ~np.isnat(limits)).any():  # as the per-row comparison of NaT with a date failed
+            raise TypeError("Cannot compare NaT with datetime.date object")
+        known = dates.notna() & pd.Series(np.isnat(limits) | (days <= limits), index=prices.index)
         if stock_decision_time is not None:
             known &= dates <= pd.to_datetime(stock_decision_time, utc=True)
-        prices = with_as_traded_factors(prices).loc[known].copy()
+        prices = with_as_traded_factors(prices).take(known.to_numpy().nonzero()[0])  # .loc[known].copy() without its second copy
     latest_prices = _latest_price_lookup(prices)
     price_quality = _price_quality_lookup(prices)
     liquidity = _price_liquidity_lookup(
@@ -3500,6 +3503,7 @@ def _corwin_schultz_spread(high: pd.Series, low: pd.Series, *, min_pairs: int) -
 
     Negative pair estimates are floored at zero (the published convention); a non-positive or inverted high/low pair is skipped.
     A mean of zero (every pair floored: a flat or non-noisy window) is an unidentified estimate, not a zero spread: None.
+    There is no overnight adjustment: close-to-open gaps between the two days stay in the high/low ranges (AUD-020.e).
     """
 
     root2 = 2.0 ** 0.5
@@ -4799,7 +4803,8 @@ def _backtest_trust_lookup(
     quality = str(row.get("backtest_quality") or "low")
     wf_periods = int(_safe_float(row.get("n_walk_forward_periods")) or 0)
     pbo = _safe_float(row.get("pbo_probability_backtest_overfitting"))
-    sensitivity = str(row.get("parameter_sensitivity_status") or "unknown")
+    # T-E03b (IT-052): a results file written before the rename has the old column (the same quantity)
+    sensitivity = str(row.get("subperiod_cost_stability_status") or row.get("parameter_sensitivity_status") or "unknown")
     base_score = _backtest_quality_score(quality, wf_periods, pbo, sensitivity)
     signal_counts: dict[str, int] = {}
     if signal_path.exists() and _cache_revision_matches(signal_path, universe_revision):
@@ -4958,17 +4963,15 @@ def _candidate_quality_why(row: pd.Series) -> str:
 
 
 def _candidate_revision_why(row: pd.Series) -> str:
-    if _safe_float(row.get("analyst_revision_score_10")) is None:
-        return "No usable yfinance analyst revision data is present in the latest candidate report, so this low-authority component is excluded."
-    return "Analyst/revision score uses available Yahoo estimate or recommendation context and remains low-authority."
+    return "No usable yfinance analyst revision data is present in the latest candidate report, so this low-authority component is excluded."
 
 
 def _latest_price_lookup(prices: pd.DataFrame) -> dict[str, dict[str, object]]:
     if prices.empty or not {"etf_id", "date"}.issubset(prices.columns):
         return {}
-    frame = prices.copy()
+    price_column = "adjusted_close" if "adjusted_close" in prices else "close"
+    frame = prices[[name for name in ("etf_id", "date", price_column) if name in prices.columns]].copy()  # the columns read below
     frame["date"] = pd.to_datetime(frame["date"], errors="coerce")
-    price_column = "adjusted_close" if "adjusted_close" in frame else "close"
     rows = (
         frame.dropna(subset=["date"])
         .sort_values(["etf_id", "date"])
@@ -4987,7 +4990,7 @@ def _latest_price_lookup(prices: pd.DataFrame) -> dict[str, dict[str, object]]:
 def _price_quality_lookup(prices: pd.DataFrame) -> dict[str, dict[str, object]]:
     if prices.empty or not {"etf_id", "date"}.issubset(prices.columns):
         return {}
-    frame = prices.copy()
+    frame = prices[[name for name in ("etf_id", "date", "adjusted_close", "is_adjusted") if name in prices.columns]].copy()  # the columns read below
     frame["date"] = pd.to_datetime(frame["date"], errors="coerce")
     if "adjusted_close" not in frame:
         frame["adjusted_close"] = pd.NA
@@ -5034,7 +5037,7 @@ def _price_liquidity_lookup(
 
     if prices.empty or not {"etf_id", "date", "close", "volume"}.issubset(prices.columns):
         return {}
-    frame = prices.copy()
+    frame = prices[[name for name in ("etf_id", "date", "close", "high", "low", "volume", "currency") if name in prices.columns]].copy()  # the columns read below
     frame["date"] = pd.to_datetime(frame["date"], errors="coerce")
     for column in ("close", "high", "low", "volume"):
         if column not in frame:

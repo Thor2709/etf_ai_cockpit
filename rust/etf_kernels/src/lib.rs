@@ -10,6 +10,7 @@ use rayon::prelude::*;
 
 mod as_traded;
 mod digest;
+mod face;
 mod momentum;
 mod pit;
 mod returns;
@@ -296,7 +297,7 @@ fn nancorr<'py>(py: Python<'py>, matrix: PyReadonlyArray2<'py, f64>, min_periods
                                 return f64::NAN;
                             }
                             let divisor = (ssqdmx * ssqdmy).sqrt();
-                            if divisor != 0.0 { covxy / divisor } else { f64::NAN }
+                            if divisor != 0.0 { (covxy / divisor).clamp(-1.0, 1.0) } else { f64::NAN }  // T-K06a (AUD-016.a): rounding can leave 1.0000000000000002
                         })
                         .collect()
                 })
@@ -328,5 +329,6 @@ fn etf_kernels(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(pit::latest_known_per_cutoff, m)?)?;
     m.add_function(wrap_pyfunction!(returns::trailing_price_ratios, m)?)?;
     m.add_function(wrap_pyfunction!(digest::csv_rows, m)?)?;
+    m.add_function(wrap_pyfunction!(face::balance_sheet_face, m)?)?;
     Ok(())
 }

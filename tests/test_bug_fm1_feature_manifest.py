@@ -60,7 +60,7 @@ def _wire_feature_service(monkeypatch, root: Path, settings: dict[str, object], 
 
     monkeypatch.setattr(feature_service, "current_settings_identity", lambda: settings)
     monkeypatch.setattr(feature_service, "ensure_run_manifest", manifest)
-    monkeypatch.setattr(feature_service, "compute_features", lambda _frame, benchmark_etf_id=None: pd.DataFrame({"value": [1]}))
+    monkeypatch.setattr(feature_service, "compute_features", lambda _frame, benchmark_etf_id=None, start=None: pd.DataFrame({"value": [1]}))
     monkeypatch.setattr(feature_service, "write_features", lambda _frame, **_kwargs: None)
 
 

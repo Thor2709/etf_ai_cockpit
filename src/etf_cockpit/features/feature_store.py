@@ -194,12 +194,11 @@ class LocalFeatureStore:
             source["__available_at"] = _available_timestamps(source["available_at"])
         else:
             source["__available_at"] = source["__feature_time"]
-        tie_columns = sorted({item.source_column for item in definitions})
         entities = sorted(source[entity_column].dropna().astype(str).unique())
         rows: list[dict[str, object]] = []
         definition_hash = self.definition_hash(definitions)
         for entity in entities:
-            entity_rows = source[source[entity_column].astype(str) == entity].sort_values(["__feature_time", "__available_at", *tie_columns], kind="stable")
+            entity_rows = source[source[entity_column].astype(str) == entity].sort_values(["__feature_time", "__available_at"], kind="stable")
             for decision in decisions:
                 output: dict[str, object] = {entity_column: entity, "decision_time": _decision_key(decision), "inference_mode": mode}
                 selected_times: list[pd.Timestamp] = []
@@ -219,9 +218,12 @@ class LocalFeatureStore:
                         continue
                     selected = candidates.iloc[-1]
                     raw = selected[definition.source_column]
-                    if pd.isna(raw):
+                    # One (feature_time, available_at) stamp with two values is a conflict, not a choice (NaN counts as a value).
+                    same_stamp = candidates[(candidates["__feature_time"] == selected["__feature_time"]) & (candidates["__available_at"] == selected["__available_at"])]
+                    conflict = same_stamp[definition.source_column].nunique(dropna=False) > 1
+                    if conflict or pd.isna(raw):
                         if definition.missing_policy == "reject":
-                            raise FeatureStoreError(f"feature {definition.feature_id} is NaN for {entity} at {decision.date()}")
+                            raise FeatureStoreError(f"feature {definition.feature_id} is {'ambiguous (two values at one stamp)' if conflict else 'NaN'} for {entity} at {decision.date()}")
                         output[definition.feature_id] = 0.0 if definition.missing_policy == "zero" else None
                         output[f"missing_{definition.feature_id}"] = True
                     else:
@@ -274,65 +276,67 @@ class LocalFeatureStore:
         availability_column = next((name for name in ("available_at", "known_at") if name in source.columns), None)
         if availability_column is not None:
             source["__known"] = _available_timestamps(source[availability_column])
+        # The horizon counts sessions of the union calendar of all instruments and the benchmark (T-D02 rule).
+        calendar = source["__date"].dropna() if benchmark is None else pd.concat([source["__date"].dropna(), benchmark["__date"]])
+        sessions = pd.DatetimeIndex(sorted(set(calendar)))
         for entity, group in source.groupby(entity_column, sort=True):
             group = group.dropna(subset=["__date"])
-            if availability_column is not None:
-                # Latest known revision wins; price only breaks an exact known_at tie deterministically.
-                ordered = group.sort_values(["__date", "__known", "__price"], kind="stable", na_position="first")
-            else:
-                ordered = group.sort_values(["__date", "__price"], kind="stable")  # no known_at: equal-date revisions resolve by price, not input order
-            # One row per date: a duplicate revision must not shift the positional horizon indexing.
-            group = ordered.drop_duplicates("__date", keep="last").reset_index(drop=True)
-            valid_prices = group["__price"].between(0.0, math.inf, inclusive="neither")
+            # One price per date by one rule: last known wins, a NaN winner is a withdrawal, a same-stamp conflict is no value.
+            resolved = _resolve_dates(group)
+            if resolved.empty:
+                continue
+            dates = pd.DatetimeIndex(resolved["__date"])
+            valid_prices = resolved["__price"].between(0.0, math.inf, inclusive="neither")
             if availability_column is not None:
                 # The decision-time price must have been KNOWN at the decision; later outcomes are not filtered.
-                origin_rows = ordered.dropna(subset=["__known"])
+                origin_rows = group.dropna(subset=["__known"])
             for decision in decisions:
                 if availability_column is not None:
                     known_rows = origin_rows[(origin_rows["__date"] <= decision) & (origin_rows["__known"] <= decision)]
                     if known_rows.empty:
                         continue
                     origin_date = known_rows["__date"].max()
-                    current_row = known_rows[known_rows["__date"] == origin_date].iloc[-1]
-                    matches = group.index[group["__date"] == origin_date]
-                    current_position = int(matches[-1])
+                    current_row = _resolve_dates(known_rows[known_rows["__date"] == origin_date]).iloc[0]
                 else:
-                    current = group[group["__date"] <= decision].tail(1)
+                    current = resolved[resolved["__date"] <= decision].tail(1)
                     if current.empty:
                         continue
                     current_row = current.iloc[0]
-                    current_position = int(current.index[-1])
+                    origin_date = current_row["__date"]
+                current_position = int(dates.get_loc(origin_date))
                 current_price = float(current_row["__price"])
                 output: dict[str, object] = {entity_column: str(entity), "decision_time": decision.date().isoformat()}
                 for definition in definitions:
-                    target_position = current_position + definition.horizon_days
-                    future = group.iloc[target_position : target_position + 1]
-                    end_cutoff = future.iloc[0]["__date"] if not future.empty else decision + pd.Timedelta(days=definition.horizon_days)
+                    session_position = int(sessions.get_loc(origin_date)) + definition.horizon_days
+                    # A target session beyond the calendar has not matured; a session without a bar of the instrument has no target.
+                    target_position = int(dates.get_indexer([sessions[session_position]])[0]) if session_position < len(sessions) else -1
+                    if bool(current_row["__ambiguous"]) or (target_position >= 0 and bool(resolved["__ambiguous"].iloc[target_position])):
+                        output[f"{definition.target_id}__reason"] = "ambiguous_price_vintage"
                     if (
-                        future.empty
+                        target_position < 0
                         or not 0.0 < current_price < math.inf
                         or not valid_prices.iloc[current_position + 1 : target_position + 1].all()
                     ):
                         output[definition.target_id] = None
                         output[f"{definition.target_id}__end_time"] = None
                         continue
-                    end_row = future.iloc[0]
+                    end_row = resolved.iloc[target_position]
                     end_price = float(end_row["__price"])
                     value = end_price / current_price - 1.0
                     if definition.kind == "excess_return":
                         if benchmark is None:
                             raise FeatureStoreError("excess-return targets require benchmark prices")
-                        benchmark_value = _forward_benchmark_return(benchmark, decision, end_cutoff)
+                        benchmark_value = _forward_benchmark_return(benchmark, decision, end_row["__date"], origin_date)
                         value = None if benchmark_value is None else value - benchmark_value
                     elif definition.kind in {"drawdown", "tail"}:
-                        future_values = group.iloc[current_position + 1 : target_position + 1]["__price"]
+                        future_values = resolved.iloc[current_position + 1 : target_position + 1]["__price"]
                         if future_values.empty:
                             value = None
                         else:
                             value = float(future_values.min()) / current_price - 1.0
                     elif definition.kind == "max_drawdown":
                         # peak-to-trough within the window; the origin close is the first peak
-                        window = group.iloc[current_position : target_position + 1]["__price"]
+                        window = resolved.iloc[current_position : target_position + 1]["__price"]
                         value = float((window / window.cummax() - 1.0).min())
                     elif definition.kind == "event":
                         value = bool(value >= float(definition.event_threshold or 0.0))
@@ -573,31 +577,55 @@ def _prepare_benchmark(frame: pd.DataFrame, date_column: str, price_column: str)
     result["__date"] = _timestamps(result[date_column])
     result["__price"] = pd.to_numeric(result[price_column], errors="coerce")
     availability = next((name for name in ("available_at", "known_at") if name in result.columns), None)
-    keys = ["__date", "__price"]
     if availability is not None:
         # Revision protection (as for instrument origins): keep when each close was learned.
         result["__known"] = _available_timestamps(result[availability])
-        keys = ["__date", "__known", "__price"]
-    result = result.dropna(subset=["__date", "__price"])
-    # Deterministic order: the last row per date is the latest known revision (price only breaks an exact tie).
-    return result.sort_values(keys, kind="stable", na_position="first")
+    # A NaN close stays: it is a withdrawal of an older price, not a missing row.
+    return result.dropna(subset=["__date"])
 
 
-def _forward_benchmark_return(frame: pd.DataFrame, start: pd.Timestamp, end: pd.Timestamp) -> float | None:
-    origins = frame[frame["__date"] <= start]
+def _resolve_dates(rows: pd.DataFrame) -> pd.DataFrame:
+    """One price per date; the rule of the instrument path, the benchmark path and ``materialise``.
+
+    The rows with the latest ``__known`` of a date win (no stamp counts as the earliest). A NaN winner is a
+    withdrawal: no value. Two different values with that stamp (NaN counts as a value) are
+    ``ambiguous_price_vintage``: no value.
+    """
+
+    rows = rows.dropna(subset=["__date"])
+    if "__known" in rows.columns:
+        stamp = rows["__known"].fillna(pd.Timestamp.min)
+        rows = rows[stamp.eq(stamp.groupby(rows["__date"]).transform("max"))]
+    grouped = rows.groupby("__date")["__price"]
+    ambiguous = grouped.nunique(dropna=False).gt(1)
+    return pd.DataFrame({"__price": grouped.last().where(~ambiguous), "__ambiguous": ambiguous}).reset_index()
+
+
+def _forward_benchmark_return(
+    frame: pd.DataFrame, start: pd.Timestamp, end: pd.Timestamp, origin_date: pd.Timestamp | None = None
+) -> float | None:
+    """Benchmark return from the origin bar to the bar of ``end``; ``start`` is the decision.
+
+    Without ``origin_date`` the origin is the last bar at or before ``start``. A caller that holds the instrument's
+    origin day passes it, so that both returns run over one interval. A missing bar on either day gives None.
+    """
+
+    origins = frame[frame["__date"] <= start] if origin_date is None else frame[frame["__date"].eq(origin_date)]
     if "__known" in frame.columns:
         # The origin close must have been KNOWN at the decision; a later revision cannot change the denominator.
         origins = origins[origins["__known"] <= start]
-    left = origins.tail(1)
+    if origin_date is None and not origins.empty:
+        origins = origins[origins["__date"].eq(origins["__date"].max())]
     # Excess returns require a benchmark close on the target's own end date; a nearby shorter
     # horizon is not comparable with the instrument return.
-    right = frame[frame["__date"].eq(end)]
-    if "__known" in frame.columns and not right.empty:
-        # the outcome is the latest revision of the end close; two prices in that revision are a conflict, not a choice
-        right = right[right["__known"].eq(right["__known"].max())]
-    if left.empty or right.empty or right["__price"].nunique() != 1 or not float(left.iloc[0]["__price"]) > 0:
+    left = _resolve_dates(origins)
+    right = _resolve_dates(frame[frame["__date"].eq(end)])
+    if left.empty or right.empty:
         return None
-    return float(right.iloc[-1]["__price"]) / float(left.iloc[0]["__price"]) - 1.0
+    start_price, end_price = float(left["__price"].iloc[0]), float(right["__price"].iloc[0])
+    if not (math.isfinite(start_price) and start_price > 0 and math.isfinite(end_price)):
+        return None
+    return end_price / start_price - 1.0
 
 
 __all__ = [

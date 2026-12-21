@@ -18,7 +18,7 @@ from etf_cockpit.backtest.engine import (
     BacktestDataUnavailableError,
     SURVIVORSHIP_CONDITIONAL,
     SURVIVORSHIP_FULL,
-    _parameter_sensitivity_status,
+    _subperiod_cost_stability_status,
     ai_added_value_vs_baseline,
     overall_quality_label,
     run_backtest,
@@ -32,7 +32,8 @@ from etf_cockpit.portfolio.costs import estimate_execution_cost, estimate_rebala
 from etf_cockpit.signals.canonical_scoring import load_score_policy
 
 END = pd.Timestamp("2026-06-26").date()
-PIT_EVIDENCE = {"status": "point_in_time_verified", "source_id": "membership-fixture"}
+PIT_EVIDENCE = {"status": "point_in_time_verified", "source_id": "membership-fixture", "dataset_sha256": "a" * 64,
+    "coverage_start": "1900-01-01", "coverage_end": "2999-12-31", "includes_delisted": True}
 
 
 @pytest.fixture(scope="module")
@@ -99,10 +100,10 @@ def test_s18_n001_cost_stress_replays_costs_at_their_trade_dates() -> None:
     final = float(equity["s"].iloc[-1])
     assert final - 700.0 > float(equity["s"].iloc[0])  # the aggregate shortcut would call it stable
     assert final - 700.0 * final / float(equity["s"].iloc[0]) < float(equity["s"].iloc[0])
-    assert _parameter_sensitivity_status(equity, trades, ["s"])["s"] == "mixed"
+    assert _subperiod_cost_stability_status(equity, trades, ["s"])["s"] == "mixed"
     # The same cost late in the window barely compounds and survives the stress.
     late = [{"strategy": "s", "date": index[-1].date(), "cost_eur": 700.0}]
-    assert _parameter_sensitivity_status(equity, late, ["s"])["s"] == "stable"
+    assert _subperiod_cost_stability_status(equity, late, ["s"])["s"] == "stable"
 
 
 def test_s18_n002_cost_model_identity_is_the_configured_version(config, prices) -> None:
@@ -124,7 +125,11 @@ def test_metrics_never_bridge_an_invalid_equity_gap(label) -> None:
     assert metrics["sharpe"] > 0.0
     # Only adjacent valid pairs count; a series that never has two adjacent pairs has no annualised figure.
     sparse = pd.Series([100.0, float("nan"), 110.0, float("nan"), 120.0], index=index[:5])
-    assert performance_metrics(sparse)["volatility"] == 0.0
+    # T-D04 (G-07, D-14): no adjacent pairs is unavailable (None with a reason), never 0.0.
+    sparse_metrics = performance_metrics(sparse)
+    assert sparse_metrics["volatility"] is None
+    assert sparse_metrics["sharpe"] is None
+    assert sparse_metrics["unavailable_reason"] == "fewer_than_two_adjacent_returns"
 
 
 def test_s24_n001_negative_calmar_baseline_is_not_beaten_by_a_worse_signal() -> None:

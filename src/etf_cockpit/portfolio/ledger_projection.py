@@ -325,11 +325,18 @@ def _convert_cash(
                 rate,
                 tuple(sorted({item.observation_id for item in selected})),
                 tuple(sorted(selected_sources)),
-                max((item.valid_at for item in selected), default=None),
-                max((item.known_at for item in selected), default=None),
+                _latest_instant(item.valid_at for item in selected),
+                _latest_instant(item.known_at for item in selected),
             )
         )
     return tuple(converted)
+
+
+def _latest_instant(values) -> str | None:
+    """The value of the latest instant: time stamps compare as instants (offsets), not as text; None entries are left out."""
+
+    stamped = [(_instant(value, "observation time"), value) for value in values if value is not None]
+    return max(stamped, key=lambda pair: pair[0])[1] if stamped else None
 
 
 def _trial_balance_row(account_id: str, currency: str, debits: Decimal, credits: Decimal) -> TrialBalanceRow:

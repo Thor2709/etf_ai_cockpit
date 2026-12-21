@@ -5,7 +5,7 @@ import hashlib
 from io import BytesIO
 from dataclasses import dataclass
 from collections.abc import Sequence
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from math import log, sqrt
 from pathlib import Path
 
@@ -22,6 +22,10 @@ from etf_cockpit.data.yfinance_provider import YFinanceProvider
 
 
 CANDIDATE_PRICE_SNAPSHOT_PATH = FORECASTS_DIR / "yfinance_candidate_prices_current.csv"
+_HISTORICAL_FUNDAMENTALS_LIMITATION = "not point-in-time: live vendor fields are not joined to a historical price date"
+_FORWARD_TO_TRAILING_EPS_NOTE = (
+    "equals implied EPS growth + 1 only if both P/Es use the same price, share basis and earnings definition (not verified)"
+)
 
 
 @dataclass(frozen=True)
@@ -273,8 +277,12 @@ def refresh_candidate_analysis(
         )
     else:
         write_candidate_price_snapshot(data.prices, price_binding, publish_guard=publish_guard)
-    fundamentals = fetch_candidate_fundamentals(data.candidates)
+    live = as_of_date is None or as_of_date >= date.today() - timedelta(days=3)
+    fundamentals = fetch_candidate_fundamentals(data.candidates) if live else None
     report = analyse_candidate_prices(data.candidates, data.prices, fundamentals=fundamentals)
+    if not live:
+        report["fundamental_available"] = False
+        report["fundamental_limitations"] = _HISTORICAL_FUNDAMENTALS_LIMITATION
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     with publication_scope(publish_guard):
         REPORTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -463,6 +471,7 @@ def _analyse_one_candidate(instrument_id: str, meta: dict[str, object], group: p
         "fundamental_missing_fields": str(meta.get("fundamental_missing_fields", "")),
         "fundamental_source": str(meta.get("fundamental_source", "yfinance")),
         "fundamental_limitations": str(meta.get("fundamental_limitations", "Yahoo/yfinance fundamentals are unofficial vendor evidence and may be incomplete.")),
+        **_forward_diagnostic_columns(meta),
         "technical_score": score,
         "advisory_status": _status_from_score(score, flags),
         "blocked_by": ", ".join(flags),
@@ -574,6 +583,7 @@ def _missing_candidate_row(instrument_id: str, meta: dict[str, object], reason: 
         "fundamental_missing_fields": str(meta.get("fundamental_missing_fields", "")),
         "fundamental_source": str(meta.get("fundamental_source", "yfinance")),
         "fundamental_limitations": str(meta.get("fundamental_limitations", "Yahoo/yfinance fundamentals are unofficial vendor evidence and may be incomplete.")),
+        **_forward_diagnostic_columns(meta),
         "technical_score": None,
         "advisory_status": "manual_review",
         "blocked_by": "missing_price_data",
@@ -650,14 +660,20 @@ def _fundamental_row(instrument_id: str, yahoo_symbol: str, info: dict[str, obje
     recommendation_mean = _safe_float(info.get("recommendationMean"))
     earnings_yield = (1.0 / trailing_pe) if trailing_pe and trailing_pe > 0 else None
     fcf_yield = (free_cashflow / market_cap) if free_cashflow is not None and market_cap and market_cap > 0 else None
-    value_score = _value_score_10(trailing_pe=trailing_pe, forward_pe=forward_pe, price_to_book=price_to_book, fcf_yield=fcf_yield)
+    forward_to_trailing = (
+        trailing_pe / forward_pe if trailing_pe is not None and forward_pe is not None and trailing_pe > 0 and forward_pe > 0 else None
+    )
+    value_score = _value_score_10(
+        trailing_pe=trailing_pe, forward_pe=forward_pe, price_to_book=price_to_book, fcf_yield=fcf_yield,
+        profit_margin=profit_margin,
+    )
     quality_score = _quality_score_10(
         roe=roe,
         operating_margin=operating_margin,
         profit_margin=profit_margin,
         debt_to_equity=debt_to_equity,
+        price_to_book=price_to_book,
     )
-    analyst_score = _analyst_score_10(recommendation_mean)
     required_fields = {
         "trailing_pe": trailing_pe,
         "forward_pe": forward_pe,
@@ -694,12 +710,25 @@ def _fundamental_row(instrument_id: str, yahoo_symbol: str, info: dict[str, obje
         "recommendation_mean": recommendation_mean,
         "value_score_10": value_score,
         "quality_score_10": quality_score,
-        "analyst_revision_score_10": analyst_score,
+        "analyst_revision_score_10": None,  # a recommendation level is not a revision
         "fundamental_available": bool(len(missing_fields) < len(required_fields)),
         "fundamental_missing_fields": "|".join(missing_fields),
         "fundamental_source": "yfinance",
         "fundamental_limitations": "Yahoo/yfinance fundamentals are unofficial vendor evidence; missing fields stay N/A and do not count as bad values.",
         "fundamental_warnings": ", ".join(warnings),
+        "fundamental_known_at": datetime.now(timezone.utc).isoformat(),
+        "forward_to_trailing_eps_ratio": forward_to_trailing,
+        "forward_to_trailing_eps_note": _FORWARD_TO_TRAILING_EPS_NOTE if forward_to_trailing is not None else None,
+    }
+
+
+def _forward_diagnostic_columns(meta: dict[str, object]) -> dict[str, object]:
+    known_at = meta.get("fundamental_known_at")
+    note = meta.get("forward_to_trailing_eps_note")
+    return {
+        "fundamental_known_at": known_at if isinstance(known_at, str) and known_at else None,
+        "forward_to_trailing_eps_ratio": _safe_float(meta.get("forward_to_trailing_eps_ratio")),
+        "forward_to_trailing_eps_note": note if isinstance(note, str) and note else None,
     }
 
 
@@ -709,14 +738,18 @@ def _value_score_10(
     forward_pe: float | None,
     price_to_book: float | None,
     fcf_yield: float | None,
+    profit_margin: float | None = None,
 ) -> float | None:
+    # An adverse known fact scores 0.0; a missing value stays missing.
     scores: list[float] = []
-    if trailing_pe is not None and trailing_pe > 0:
-        scores.append(_lower_is_better_score(trailing_pe, good=12.0, bad=45.0))
-    if forward_pe is not None and forward_pe > 0:
-        scores.append(_lower_is_better_score(forward_pe, good=10.0, bad=40.0))
-    if price_to_book is not None and price_to_book > 0:
-        scores.append(_lower_is_better_score(price_to_book, good=1.5, bad=10.0))
+    if trailing_pe is not None:
+        scores.append(_lower_is_better_score(trailing_pe, good=12.0, bad=45.0) if trailing_pe > 0 else 0.0)
+    elif profit_margin is not None and profit_margin < 0:
+        scores.append(0.0)  # known loss; Yahoo gives no P/E for it
+    if forward_pe is not None:
+        scores.append(_lower_is_better_score(forward_pe, good=10.0, bad=40.0) if forward_pe > 0 else 0.0)
+    if price_to_book is not None:
+        scores.append(_lower_is_better_score(price_to_book, good=1.5, bad=10.0) if price_to_book > 0 else 0.0)
     if fcf_yield is not None:
         scores.append(_higher_is_better_score(fcf_yield, good=0.08, bad=-0.02))
     return _mean_score(scores)
@@ -728,24 +761,26 @@ def _quality_score_10(
     operating_margin: float | None,
     profit_margin: float | None,
     debt_to_equity: float | None,
+    price_to_book: float | None = None,
 ) -> float | None:
     scores: list[float] = []
+    loss = profit_margin is not None and profit_margin < 0
+    negative_equity = (price_to_book is not None and price_to_book <= 0) or (debt_to_equity is not None and debt_to_equity < 0)
     if roe is not None:
-        scores.append(_higher_is_better_score(roe, good=0.18, bad=-0.05))
+        if roe > 0 and (loss or negative_equity):
+            scores.append(0.0)  # positive ratio of two negative legs, or of a profit on negative equity
+        elif roe > 0 and profit_margin is None and price_to_book is None:
+            pass  # the sign of the legs cannot be verified: not scored
+        else:
+            scores.append(_higher_is_better_score(roe, good=0.18, bad=-0.05))
     if operating_margin is not None:
         scores.append(_higher_is_better_score(operating_margin, good=0.20, bad=0.0))
     if profit_margin is not None:
         scores.append(_higher_is_better_score(profit_margin, good=0.12, bad=-0.05))
-    if debt_to_equity is not None and debt_to_equity >= 0:
+    if debt_to_equity is not None:
         # Yahoo reports this as a percentage for many equities.
-        scores.append(_lower_is_better_score(debt_to_equity, good=40.0, bad=250.0))
+        scores.append(_lower_is_better_score(debt_to_equity, good=40.0, bad=250.0) if debt_to_equity >= 0 else 0.0)
     return _mean_score(scores)
-
-
-def _analyst_score_10(recommendation_mean: float | None) -> float | None:
-    if recommendation_mean is None or recommendation_mean <= 0:
-        return None
-    return round(max(0.0, min(10.0, 10.0 * (5.0 - recommendation_mean) / 4.0)), 1)
 
 
 def _higher_is_better_score(value: float, *, good: float, bad: float) -> float:

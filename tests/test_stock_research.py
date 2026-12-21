@@ -122,8 +122,19 @@ def test_intangible_adjustment_is_separate_transparent_and_exportable() -> None:
 
     assert result["reported"]["metrics"]["roic"]["value"] == 20.25 / 86.0
     assert result["adjusted"]["status"] == "available"
-    assert result["adjusted"]["latest_bridge"]["intangible_asset"] > 0
-    assert result["adjusted"]["latest_bridge"]["adjusted_operating_income"] > 27.0
+    # three years of history against a life of 3: the amortisation lacks cohorts, so the adjusted figures are withheld (T-J10a)
+    assert result["adjusted"]["latest_bridge"]["intangible_asset"] is None
+    assert result["adjusted"]["latest_bridge"]["adjusted_operating_income"] is None
+    assert result["adjusted"]["latest_bridge"]["reported_operating_income"] == 27.0
+    assert result["adjusted"]["history"][-1]["adjustment_status"] == "intangible_history_incomplete"
+    shorter = capital_efficiency_analysis(
+        frame,
+        instrument_id="ACME",
+        tax_rate=0.25,
+        intangible_assumptions={"enabled": True, "research_years": 2, "advertising_years": 1, "research_capitalisation_rate": 1.0, "advertising_capitalisation_rate": 0.5},
+    )
+    assert shorter["adjusted"]["latest_bridge"]["intangible_asset"] > 0
+    assert shorter["adjusted"]["latest_bridge"]["adjusted_operating_income"] > 27.0
     assert result["adjusted"]["assumptions"]["research_years"] == 3
     assert len(result["assumption_sensitivity"]) >= 3
     assert all(item["execution_allowed"] is False for item in result["assumption_sensitivity"])

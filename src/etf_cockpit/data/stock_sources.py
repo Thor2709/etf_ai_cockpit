@@ -28,6 +28,7 @@ from etf_cockpit.analysis.stock_metrics import (
 from etf_cockpit.core.paths import STATEMENT_FACTS_PATH
 from etf_cockpit.core.values import finite_float_or_none as _number
 from etf_cockpit.data.retrieval_batch import provider_rate_limiter
+from etf_cockpit.data.sec_edgar_provider import SecEdgarNotFound
 from etf_cockpit.data.yfinance_provider import classify_provider_error
 from etf_cockpit.parsers.esef_ixbrl import PER_SHARE_VERIFIED
 
@@ -121,6 +122,14 @@ def _statement_rows(
         total_debt = values.pop("total_debt", None)
         lease = values.get("lease_liabilities")
         derived: dict[str, str] = {}
+        total_equity_row, common_equity_row = values.pop("stockholders_equity_row", None), values.pop("common_equity_row", None)
+        if "preferred_equity" not in values and total_equity_row is not None and common_equity_row is not None:
+            difference = total_equity_row - common_equity_row
+            if abs(difference) <= 1e-9 * abs(total_equity_row):
+                difference = 0.0  # float noise of the provider values
+            if difference >= 0:
+                values["preferred_equity"] = difference
+                derived["preferred_equity"] = "derived"
         if total_debt is not None:
             gross_debt = total_debt - (lease or 0.0)
             if gross_debt >= 0:
@@ -143,18 +152,29 @@ def _statement_rows(
     return rows
 
 
+_NO_FINANCIAL_CURRENCY = "financialCurrency is unavailable; statement values cannot be assigned a reporting currency"
+
+
 def fetch_yfinance(
     symbol: str,
     config: Mapping[str, Any],
     *,
     now: datetime,
     ticker_factory: Callable[[str], Any] | None = None,
+    quotes: Mapping[str, Mapping[str, Any] | None] | None = None,
+    with_statements: bool = True,
 ) -> FetchResult:
-    """Annual and quarterly statements plus profile and analyst snapshot for one Yahoo symbol."""
+    """Annual and quarterly statements plus profile and analyst snapshot for one Yahoo symbol.
+
+    ``quotes``: the run's batched v7 quote answer (``fetch_yahoo_quotes``); a symbol in it makes no quote request of its
+    own. ``with_statements=False``: no statement request; the result has no rows and the status of the profile part of
+    the full fetch (so ``unavailable`` without financialCurrency).
+    """
 
     labels = {**IDENTITY_YF_LABELS, **(config.get("yfinance_labels", {}) or {})}
     if ticker_factory is None:
-        ticker_factory = functools.partial(YahooTicker, labels={label for names in labels.values() for label in names})
+        quote = quotes[symbol] if quotes is not None and symbol in quotes else ...
+        ticker_factory = functools.partial(YahooTicker, labels={label for names in labels.values() for label in names}, quote=quote)
     known_at = now.astimezone(timezone.utc).isoformat()
     ref = f"yfinance:{symbol}"
     result = FetchResult("yfinance")
@@ -192,6 +212,15 @@ def fetch_yfinance(
         result.snapshot = snapshot
         return result
 
+    if not with_statements:  # no new period can exist yet (stock_fundamentals.statements_due): profile and analyst only
+        if financial_currency:
+            snapshot.update(_analyst_fields(ticker))
+        else:  # the stored statements would come again: as below, they cannot be assigned a currency
+            result.status, result.reason = "unavailable", _NO_FINANCIAL_CURRENCY
+            snapshot.update(status=result.status, reason=result.reason)
+        result.snapshot = snapshot
+        return result
+
     statement_errors: dict[str, str] = {}
 
     def frame(name: str) -> pd.DataFrame:
@@ -221,7 +250,7 @@ def fetch_yfinance(
     if result.rows and not financial_currency:
         result.rows = []
         result.status = "unavailable"
-        result.reason = "financialCurrency is unavailable; statement values cannot be assigned a reporting currency"
+        result.reason = _NO_FINANCIAL_CURRENCY
         snapshot.update(status=result.status, reason=result.reason)
         result.snapshot = snapshot
         return result
@@ -241,6 +270,21 @@ def fetch_yfinance(
         snapshot["reason"] = result.reason
     result.snapshot = snapshot
     return result
+
+
+def fetch_yahoo_quotes(symbols: Sequence[str]) -> dict[str, Mapping[str, Any] | None]:
+    """The v7 quote records of ``symbols`` in batches of 500 on the paced session (``yfinance_provider._quote_records``),
+    with the locale of the per-stock request. A symbol of a failed batch, and a symbol without a record under its own
+    symbol (Yahoo answers some under another symbol, which the per-stock request keeps), is left out: ``fetch_yfinance``
+    then sends its own quote request, so the batch never blanks its stocks."""
+
+    from yfinance.config import YfConfig
+
+    from etf_cockpit.data.yfinance_provider import _new_session, _quote_records
+
+    locale = {"lang": YfConfig.locale.lang, "region": YfConfig.locale.region}
+    records = _quote_records(_new_session(), list(dict.fromkeys(symbols)), locale)
+    return {symbol: record for symbol, record in records.items() if record is not None}
 
 
 def _yahoo_json(url: str, params: Mapping[str, Any]) -> Any:
@@ -273,9 +317,12 @@ class YahooTicker:
     yfinance's default ``hide_exceptions``.
     """
 
-    def __init__(self, symbol: str, *, labels: set[str]) -> None:
+    def __init__(self, symbol: str, *, labels: set[str], quote: Mapping[str, Any] | None | Any = ...) -> None:
+        """``quote``: this symbol's record of a batched v7 quote, or None when the batch answered without one (as a
+        quote request without a record or with an HTTP error); the default ``...`` sends the quote request here."""
         self.symbol = symbol
         self._labels = labels
+        self._quote = quote
         self._summary: Any = None
         self._series: Any = None
 
@@ -296,7 +343,10 @@ class YahooTicker:
         modules = "financialData,quoteType,defaultKeyStatistics,assetProfile,summaryDetail,earningsTrend"
         self._summary = self._get(f"{_BASE_URL_}/v10/finance/quoteSummary/{self.symbol}", {
             "modules": modules, "corsDomain": "finance.yahoo.com", "formatted": "false", "symbol": self.symbol, **locale})
-        quote = self._get(f"{_QUERY1_URL_}/v7/finance/quote?", {"symbols": self.symbol, "formatted": "false", **locale})
+        if self._quote is ...:
+            quote = self._get(f"{_QUERY1_URL_}/v7/finance/quote?", {"symbols": self.symbol, "formatted": "false", **locale})
+        else:  # the same answer shape as the request above, so the merge below is unchanged
+            quote = None if self._quote is None else {"quoteResponse": {"result": [dict(self._quote)], "error": None}}
         result = dict(self._summary or {})
         if quote is not None:
             result.update(quote)
@@ -338,9 +388,11 @@ class YahooTicker:
             raise AttributeError(name)
         from yfinance.exceptions import YFRateLimitError
 
+        from etf_cockpit.data.yfinance_provider import YahooRateLimited
+
         try:
             return self._statement(*_YAHOO_STATEMENTS[name])
-        except YFRateLimitError:  # a failed fetch, not an empty table: the refresh counts it and retries
+        except (YFRateLimitError, YahooRateLimited):  # a failed fetch, not an empty table: the refresh counts it and retries
             raise
         except Exception:  # yfinance: a failed statement table is an empty table
             return pd.DataFrame()
@@ -467,7 +519,8 @@ def _days(start: str, end: str) -> int:
     return (date.fromisoformat(end) - date.fromisoformat(start)).days
 
 
-_PER_SHARE_UNIT = {"eps_diluted": re.compile(r"^[A-Z]{3}/shares$"), "shares_diluted": re.compile(r"^shares$")}
+_PER_SHARE_UNIT = {"eps_diluted": re.compile(r"^[A-Z]{3}/shares$"), "shares_diluted": re.compile(r"^shares$"),
+                   "eps_basic": re.compile(r"^[A-Z]{3}/shares$"), "shares_basic": re.compile(r"^shares$")}
 # us-gaap debt part -> the narrower parts it already holds, from the taxonomy definitions ("lease obligation" is the finance lease)
 _DEBT_PART_COVERS = {
     "LongTermDebtAndCapitalLeaseObligations": {"LongTermDebtNoncurrent"},
@@ -513,6 +566,18 @@ def _line_items_join_existing_rows(parse: Callable[..., list[dict[str, Any]]]) -
     return parse_with_line_items
 
 
+PARENT_FROM_CONSOLIDATED = "ProfitLoss-NetIncomeLossAttributableToNoncontrollingInterest"
+
+
+def _quarter_tolerance(pool: Sequence[float]) -> float:
+    """0.5 %, or the filer's rounding (1.5 reporting units: a power of ten every value is a multiple of), at most 2 %."""
+    largest = max(abs(item) for item in pool)
+    unit = 1.0
+    while unit < 1e9 and all(item % (unit * 10) == 0 for item in pool):
+        unit *= 10
+    return max(0.005 * largest, min(1.5 * unit, 0.02 * largest))
+
+
 @_line_items_join_existing_rows
 def parse_edgar_companyfacts(payload: Mapping[str, Any], config: Mapping[str, Any], *, source_ref: str,
                             preselected_vintage: bool = False) -> list[dict[str, Any]]:
@@ -534,7 +599,8 @@ def parse_edgar_companyfacts(payload: Mapping[str, Any], config: Mapping[str, An
     # Exclude late comparative-only facts: retaining them would postpone every
     # original value on a row because the storage contract has one known_at.
     max_lag = int((config.get("sec_edgar_rules", {}) or {}).get("max_original_filing_lag_days", 120))
-    filing_ends: dict[tuple[str, str], str] = {}
+    duration_ends: dict[tuple[str, str], str] = {}
+    instant_ends: dict[tuple[str, str], str] = {}
     # A filing's end comes from the existing concepts only, so a line-item or lease-inclusive debt tag never moves it.
     for concept_name in {name for key, names in concepts.items() if key not in LINE_ITEM_FIELDS for name in names} - _LEASE_DEBT_TAGS:
         for unit, facts in (gaap.get(concept_name, {}).get("units", {}) or {}).items():
@@ -544,7 +610,10 @@ def parse_edgar_companyfacts(payload: Mapping[str, Any], config: Mapping[str, An
                 end, filed = _valid_filed(fact.get("end")), _valid_filed(fact.get("filed"))
                 if end and filed and end <= filed:
                     key = (filed, str(fact.get("accn") or ""))
-                    filing_ends[key] = max(end, filing_ends.get(key, end))
+                    ends = duration_ends if fact.get("start") else instant_ends
+                    ends[key] = max(end, ends.get(key, end))
+    # The filing end comes from the duration facts; an instant fact dated after the year end (a subsequent event) cannot move it.
+    filing_ends = {**instant_ends, **duration_ends}
 
     def original(end: str, filed: str, fact: Mapping[str, Any]) -> bool:
         if preselected_vintage:
@@ -634,6 +703,17 @@ def parse_edgar_companyfacts(payload: Mapping[str, Any], config: Mapping[str, An
             flow_cumulative["capex_extra"] = extra
         else:
             flow_cumulative[name] = collect_flow(name, names)
+    # A filer that tags only consolidated profit and the non-controlling share: parent income is their difference
+    # (us-gaap calculation identity), taken only from one filing in one unit.
+    consolidated = collect_flow("_consolidated_income", ["ProfitLoss"])
+    nci_income = collect_flow("_nci_income", ["NetIncomeLossAttributableToNoncontrollingInterest"])
+    for key, (total, filed, unit) in consolidated.items():
+        share = nci_income.get(key)
+        if key in flow_cumulative["net_income_parent"] or share is None or total is None or share[0] is None:
+            continue
+        if share[1] == filed and share[2] == unit:
+            flow_cumulative["net_income_parent"][key] = (total - share[0], filed, unit)
+            selected_flow_concepts[("net_income_parent", *key)] = PARENT_FROM_CONSOLIDATED
 
     # ----- cumulative chains -> discrete quarters and fiscal years -------------------------
     rows: dict[tuple[str, str], dict[str, Any]] = {}
@@ -741,7 +821,7 @@ def parse_edgar_companyfacts(payload: Mapping[str, Any], config: Mapping[str, An
         direct = [candidate for candidate in candidates if candidate["kind"] == "direct"]
         inferred = [candidate for candidate in candidates if candidate["kind"] == "inferred"]
         pool = [float(candidate["value"]) for candidate in candidates]
-        if max(pool) - min(pool) > 0.005 * max(abs(item) for item in pool):
+        if max(pool) - min(pool) > _quarter_tolerance(pool):
             # a reported quarter and its cumulative difference (or two chains) disagree: neither is guessed;
             # the tolerance is purely relative, so the verdict never depends on the monetary scale of the filing
             statuses[(end, "Q")][name] = "conflicted"
@@ -756,6 +836,7 @@ def parse_edgar_companyfacts(payload: Mapping[str, Any], config: Mapping[str, An
     # ----- balance sheet items ---------------------------------------------------------------
     equity = collect_instant(concepts.get("equity_parent", []))
     minority = collect_instant(concepts.get("minority_interest", []))
+    temporary = collect_instant(concepts.get("temporary_equity", []))
     total_assets = collect_instant(concepts.get("total_assets", []))
     total_liabilities = collect_instant(concepts.get("total_liabilities", []))
     cash = collect_instant(concepts.get("cash", []))
@@ -766,6 +847,22 @@ def parse_edgar_companyfacts(payload: Mapping[str, Any], config: Mapping[str, An
     lease_parts = {name: collect_instant([name]) for name in concepts.get("lease_parts", [])}
     shares = collect_instant(concepts.get("shares_outstanding", []), shares=True)
     line_items = {name: collect_instant(concepts.get(name, [])) for name in LINE_ITEM_BALANCE_FIELDS}
+    zero_rules = (config.get("sec_edgar_rules", {}) or {}).get("preferred_zero_evidence", {}) or {}
+    mapped_preferred = set(concepts.get("preferred_equity", []))  # empty in the parse without line items: nothing is derived there
+    preferred_counts = [collect_instant([name], shares=True) for name in zero_rules.get("share_counts", [])] if mapped_preferred else []
+    equity_parts = {key: collect_instant(names) for key, names in (zero_rules.get("equity_components", {}) or {}).items()} if mapped_preferred else {}
+
+    def other_preferred_amount(end: str) -> bool:
+        """A non-zero currency amount at this instant under a PreferredStock* tag other than the mapped value concept."""
+        for name, concept in gaap.items():
+            if not name.startswith("PreferredStock") or name in mapped_preferred:
+                continue
+            for _, fact in _unit_values(concept, shares=False):
+                filed = _valid_filed(fact.get("filed"))
+                if fact.get("end") == end and "start" not in fact and filed and original(end, filed, fact) and _number(fact.get("val")) != 0:
+                    return True
+        return False
+
     # Per-share items take only a fact whose own interval is the row's (its start date is the one behind the row's period_days),
     # earliest filing first; a year-to-date fact is never differenced, so a quarter reported only year to date stays unavailable.
     per_share: dict[tuple[str, str, str], tuple[float, str, str]] = {}
@@ -801,15 +898,41 @@ def parse_edgar_companyfacts(payload: Mapping[str, Any], config: Mapping[str, An
                 return None
             return value, filed, unit
 
-        for name, series in (("equity_parent", equity), ("minority_interest", minority), ("total_assets", total_assets), ("total_liabilities", total_liabilities), ("shares_outstanding", shares), *line_items.items()):
+        for name, series in (("equity_parent", equity), ("minority_interest", minority), ("temporary_equity", temporary), ("total_assets", total_assets), ("total_liabilities", total_liabilities), ("shares_outstanding", shares), *line_items.items()):
             item = pick(series, name)
             if item is not None:
                 entry[name] = item[0]
                 entry[f"{name}_currency"] = item[2]
                 entry["_filed"].append(item[1])
+        if entry.get("temporary_equity", 0.0) < 0:
+            for key in ("temporary_equity", "temporary_equity_currency"):  # a negative amount is not stored
+                entry.pop(key)
+        if mapped_preferred and "equity_parent" in entry and "preferred_equity" not in statuses[(end, ptype)]:
+            equity_value, equity_filed, equity_unit = equity[end]
+            counts = [series[end] for series in preferred_counts if end in series]
+            if entry.get("preferred_equity") == 0.0 and any(item[0] is None or item[0] > 0 for item in counts):
+                # a carrying value of zero while preferred shares are issued: the two facts conflict, the claim is unknown
+                entry.pop("preferred_equity")
+                statuses[(end, ptype)]["preferred_equity"] = "conflicted"
+            elif "preferred_equity" not in entry and not other_preferred_amount(end):
+                def same_filing(item: tuple[float | None, str, str]) -> bool:
+                    return item[0] is not None and item[1] == equity_filed
+
+                if counts:
+                    zero = all(same_filing(item) and item[0] == 0 for item in counts)
+                else:
+                    parts = {key: series[end] for key, series in equity_parts.items() if end in series}
+                    zero = ("common" in parts and "retained" in parts
+                            and all(same_filing(item) and item[2] == equity_unit for item in parts.values())
+                            and equity_value - sum(-item[0] if key == "treasury" else item[0] for key, item in parts.items()) == 0)
+                if zero:
+                    entry["preferred_equity"], entry["preferred_equity_currency"] = 0.0, equity_unit
+                    statuses[(end, ptype)]["preferred_equity"] = "derived"
+        if PARENT_FROM_CONSOLIDATED in (entry.get("_income_concepts") or ()):
+            statuses[(end, ptype)].setdefault("net_income_parent", "derived")
         minority_item = pick(minority, "minority_interest")
-        if minority_item is not None and minority_item[0] > 0:
-            if "net_income_parent" in entry and entry.get("_income_concepts") == {"NetIncomeLoss"}:
+        if minority_item is not None and minority_item[0] != 0:
+            if "net_income_parent" in entry and entry.get("_income_concepts") and entry["_income_concepts"] <= {"NetIncomeLoss", PARENT_FROM_CONSOLIDATED}:
                 # us-gaap NetIncomeLoss is "attributable to the parent" by definition (ProfitLoss is the consolidated
                 # total). The explicit state tells the store the scope is verified; a derived quarter keeps "derived".
                 statuses[(end, ptype)].setdefault("net_income_parent", "observed")
@@ -1011,7 +1134,9 @@ def fetch_edgar(
     try:
         payload = fetch(SEC_COMPANYFACTS_URL.format(cik=str(cik).zfill(10)), user_agent)
     except Exception as exc:
-        result.status = "error"
+        # HTTP 404: SEC has no XBRL facts for this filer, an answer like not_found (owner 2026-12-18), not a failed fetch
+        missing = isinstance(exc, SecEdgarNotFound) or getattr(exc, "code", None) == 404
+        result.status = "not_found" if missing else "error"
         result.reason = f"SEC EDGAR companyfacts request for CIK {cik} failed: {str(exc)[:120]}"
         return result
     # SHARES publications are owned by sec_edgar_provider.parse_reported_shares (accession-level);
@@ -1071,6 +1196,8 @@ def parse_esef_statement_facts(facts: pd.DataFrame, config: Mapping[str, Any], *
     latest ``known_at`` among its values. Only consolidated, undimensioned ifrs-full facts qualify (plus the
     equity-axis member fallbacks named in ``esef_concepts``). A fact without a valid ``known_at`` or a numeric
     value is dropped; a field nobody tagged is simply absent (never zero), a disagreement is ``conflicted``.
+    The share count pools every filing of one period end, so a later filing can withhold a count that was available
+    before (fail closed; the alternative mixes two share bases).
     """
 
     concepts: dict[str, list[str]] = {name: list(items or []) for name, items in (config.get("esef_concepts", {}) or {}).items()}

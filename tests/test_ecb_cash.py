@@ -51,15 +51,15 @@ def test_splice_uses_eonia_before_2019_10_01_and_estr_from_it() -> None:
 def test_cash_return_compounds_act_360_and_fails_closed_on_a_gap() -> None:
     rates = _parsed("estr")
     sessions = [date(2026, 11, day) for day in (12, 13, 16, 17, 18, 19, 20, 23)]
-    table = forward_cash_returns(rates, sessions, 2).set_index("decision_date")
+    table = forward_cash_returns(rates, sessions, 2, 0).set_index("decision_date")
     thursday = (1 + 0.02443 / 360) * (1 + 0.02437 * 3 / 360) - 1  # 11-12 -> 11-16: Thu 1 day, Fri 3 days
     assert table.loc["2026-11-12", "net_return"] == pytest.approx(thursday, rel=1e-12)
     assert table.loc["2026-11-12", "source"] == "estr"
     assert "2026-11-19" in table.index and "2026-11-20" not in table.index  # 11-20 has no two later sessions
     gapped = rates.loc[~rates["rate_date"].isin([date(2026, 11, day) for day in (16, 17, 18)])]
-    without = forward_cash_returns(gapped, sessions, 2)["decision_date"].tolist()
+    without = forward_cash_returns(gapped, sessions, 2, 0)["decision_date"].tolist()
     assert "2026-11-12" not in without and "2026-11-13" not in without and "2026-11-19" in without
-    stopped = forward_cash_returns(rates.loc[rates["rate_date"].lt(date(2026, 11, 20))], sessions, 2)
+    stopped = forward_cash_returns(rates.loc[rates["rate_date"].lt(date(2026, 11, 20))], sessions, 2, 0)
     assert stopped["decision_date"].tolist()[-1] == "2026-11-17"  # 11-18 ends 11-20, after the last rate day 11-19
 
 

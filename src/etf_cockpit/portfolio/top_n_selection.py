@@ -75,7 +75,9 @@ class SelectionPolicy:
     top_n: int
     maximum_top_n: int
     minimum_raw_support: int
+    """Minimum number of utility-complete (eligible) rows; the gate compares len(eligible) with both minimums."""
     minimum_effective_support: float
+    """Minimum number of utility-complete (eligible) rows. Not a dependence-adjusted sample size: with both minimums at 5 the gate is a minimum cross-section size."""
     bootstrap_count: int
     bootstrap_seed: int
     weights: tuple[tuple[str, float], ...]

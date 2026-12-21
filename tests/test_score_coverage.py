@@ -143,4 +143,4 @@ def test_no_price_history_reports_obtain_step_and_reason() -> None:
 
     reason = _first_failure("VWCE", identity, 0, 0, None, None, None, None)
 
-    assert reason == "obtain: no local price rows for VWCE in data/clean/prices.parquet"
+    assert reason == "obtain: no local price rows for VWCE in the price store (data/validated/prices)"

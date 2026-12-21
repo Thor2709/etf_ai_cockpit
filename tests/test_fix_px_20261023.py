@@ -314,7 +314,8 @@ def test_action_event_conventions_keep_total_return_and_split_only_share_basis()
     assert split_adjusted.available is True
     assert split_adjusted.frame.loc[1, "security_cash_flow"] == 1.0
     assert split_adjusted.frame.loc[2, "security_cash_flow"] == 0.0
-    assert split_adjusted.total_return == pytest.approx(0.01)
+    # T-K02 (AUD-012.c): the dividend of 1.0 is per post-split share, so 2 shares x 1.0: (50 * 2 + 2) / 100 - 1 = 0.02 (O-K02-1).
+    assert split_adjusted.total_return == pytest.approx(0.02)
     assert set(split_adjusted.frame["adjusted_close_basis"]) == {"total_return"}
     assert split_adjusted.applied_ratio == pytest.approx(2.0)
 
@@ -341,9 +342,10 @@ def test_action_event_conventions_keep_total_return_and_split_only_share_basis()
     assert reinvested.frame.loc[1, "quantity_factor"] == pytest.approx(2.2)
     assert reinvested.frame.loc[1, "security_cash_flow"] == 1.0
     assert reinvested.frame.loc[2, "security_cash_flow"] == 0.0
-    assert reinvested.frame.loc[1, "adjusted_close"] == pytest.approx(100.0)
+    # T-K02 (AUD-012.c): the cash 1.0 is per share held after the day's quantity factor 2.2: (45 * 2.2 + 1.0 * 2.2) / 100 = 1.012.
+    assert reinvested.frame.loc[1, "adjusted_close"] == pytest.approx(101.2)
     assert reinvested.frame.loc[1, "price_adjusted_close"] == pytest.approx(99.0)
-    assert reinvested.total_return == pytest.approx(0.0)
+    assert reinvested.total_return == pytest.approx(0.012)
     assert reinvested.applied_ratio == pytest.approx(2.0)
 
     payable_date = apply_total_return_adjustments(

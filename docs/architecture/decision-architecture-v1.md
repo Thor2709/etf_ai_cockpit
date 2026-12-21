@@ -86,6 +86,16 @@ and are known by its cutoff (ADR-0003 rule), labelled `licensed_intervals` and
 counted in the report; unbound index members are a reported gap, never filled.
 Evidence, price availability and issue-0128 round-trip costs are checked at
 their knowledge times. Ranks are frozen before forward prices are read.
+The top- and bottom-N net returns pay half the round trip per side on each
+equal-weight change against the previous decision's names (`validation.cost_basis:
+turnover`, the default of policy v1.1); the first decision, and any decision
+after a panel decision without a complete mean for that ranker, pays the full
+round trip (the v1.0 `per_decision` rule, still selectable). A traded name
+without a cost leaves the mean unavailable. A window whose entry or exit session
+has no row of an instrument (an exchange holiday) uses that instrument's nearest
+close inside the window, at most 4 calendar days away, with status
+`available_session_shifted` (a delisting payoff keeps its own status); a longer
+gap, or a row with a bad close, fails closed.
 Delisted members remain in the decision-time universe and use an explicit
 terminal price or delisting return; missing terminal outcomes fail validation.
 

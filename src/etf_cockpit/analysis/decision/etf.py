@@ -43,6 +43,8 @@ _DOMAIN_LABELS = {
     "diversification": "Diversification",
     "structural_risk": "Structural risk",
 }
+# Base currency of the policy (configs/decision_opportunity_v1.yaml, absolute_merit.base_currency); the investor's currency risk is measured against it.
+_BASE_CURRENCY = "EUR"
 _TD_METHOD = "INDEX_PLUS_TD_MINUS_TRADING_COSTS"
 _FALLBACK_METHOD = "INDEX_MINUS_TER_MINUS_STRUCTURAL_DRAG_MINUS_TRADING_COSTS"
 _LOW_CONFIDENCE = {"high": 0.85, "medium": 0.65, "low": 0.35}
@@ -747,6 +749,7 @@ def _add_currency_metric(
     look_through: LookThroughSummary | Mapping[str, object] | None,
     context: InstrumentContextV2,
     decision: datetime | None = None,
+    base_currency: str = _BASE_CURRENCY,
 ) -> None:
     if look_through is None or "currency_mismatch" not in definitions:
         return
@@ -757,19 +760,20 @@ def _add_currency_metric(
     currency_weights = _mapping(exposures.get("currency"))
     if not _holdings_evidence_usable(look_through, effective, known, decision) or not currency_weights:
         return
-    result = build_currency_context(context.trading_currency, currency_weights)
+    # T-K10 (AUD-020.a, H-28): the mismatch is measured against the base currency, not the listing currency.
+    result = build_currency_context(base_currency, currency_weights)
     weights = result.economic_currency_weights
-    trading = result.trading_currency
-    if weights is None or trading is None or not math.isclose(math.fsum(weight for _, weight in weights), 1.0, abs_tol=1e-9):
+    base = result.trading_currency
+    if weights is None or base is None or not math.isclose(math.fsum(weight for _, weight in weights), 1.0, abs_tol=1e-9):
         return
     hedge_currency = (context.hedging_currency or "").strip().upper() or None
     if hedge_currency is not None:
-        # A class hedged into its listing currency carries no residual currency mismatch; a class
-        # hedged into another currency is fully mismatched with the listing currency.
-        mismatch = 0.0 if hedge_currency == trading else 1.0
+        # A class hedged into the base currency carries no residual currency mismatch; a class
+        # hedged into another currency is fully mismatched with the base currency.
+        mismatch = 0.0 if hedge_currency == base else 1.0
     else:
-        # Unhedged (no hedge evidence): the share of economic exposure outside the listing currency.
-        mismatch = max(0.0, 1.0 - sum(weight for currency, weight in weights if currency == trading))
+        # Unhedged (no hedge evidence): the share of economic exposure outside the base currency.
+        mismatch = max(0.0, 1.0 - sum(weight for currency, weight in weights if currency == base))
     evidence["currency_mismatch"] = _metric(
         definitions["currency_mismatch"],
         round(min(1.0, mismatch), 10),
@@ -779,6 +783,7 @@ def _add_currency_metric(
         source={
             "source": "analysis.etf_tax_context.build_currency_context",
             "economic_currency_weights": currency_weights,
+            "base_currency": base,
             "trading_currency": context.trading_currency,
             "hedging_currency": hedge_currency,
             "hedge_status": "hedged" if hedge_currency else "unhedged_no_hedge_evidence",

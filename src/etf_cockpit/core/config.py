@@ -372,6 +372,10 @@ class SettlementConfig(BaseModel):
 
 class DataSettings(BaseModel):
     allow_synthetic_sample_data: bool = False
+    # Thin tier of the incremental price refresh: a thin instrument gets one history call per 4 sessions instead of
+    # one per session. Off until the owner switches it on.
+    thin_tier_refresh: bool = False
+    thin_threshold_eur: float = 100_000.0
 
 
 class AppConfig(BaseModel):

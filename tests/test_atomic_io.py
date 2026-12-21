@@ -320,33 +320,28 @@ def test_backup_failure_removes_only_its_owned_checkpoint(tmp_path, monkeypatch)
 
 
 def test_failed_second_price_store_write_restores_both_previous_stores(tmp_path, monkeypatch):
-    compatibility = tmp_path / "validated" / "prices.parquet"
-    clean = tmp_path / "clean" / "prices.parquet"
-    compatibility.parent.mkdir()
-    clean.parent.mkdir()
+    from etf_cockpit.data.duckdb_store import load_prices, read_price_manifest
+
+    paths = {"compatibility_path": tmp_path / "validated" / "prices.parquet", "clean_path": tmp_path / "clean" / "prices.parquet",
+             "raw_dir": tmp_path / "raw", "snapshots_dir": tmp_path / "snapshots"}
     previous = pd.DataFrame({"date": ["2026-01-01"], "etf_id": ["A"], "adjusted_close": [100.0]})
-    previous.to_parquet(compatibility, index=False)
-    previous.to_parquet(clean, index=False)
+    commit_price_import(ProviderResult("test", "prices", "ok", "previous", previous), **paths)
+    manifest = read_price_manifest(paths["compatibility_path"])
     replacement = pd.DataFrame({"date": ["2026-01-02"], "etf_id": ["A"], "adjusted_close": [101.0]})
     real_replace = Path.replace
 
-    def fail_clean(self, destination):
-        if Path(destination) == clean:
-            raise PermissionError("clean store locked")
+    def fail_manifest(self, destination):
+        if Path(destination).name == "manifest.json":
+            raise PermissionError("price manifest locked")
         return real_replace(self, destination)
 
-    monkeypatch.setattr(Path, "replace", fail_clean)
-    with pytest.raises(PermissionError, match="clean store locked"):
-        commit_price_import(
-            ProviderResult("test", "prices", "ok", "replacement", replacement),
-            compatibility_path=compatibility,
-            clean_path=clean,
-            raw_dir=tmp_path / "raw",
-            snapshots_dir=tmp_path / "snapshots",
-        )
+    monkeypatch.setattr(Path, "replace", fail_manifest)
+    with pytest.raises(PermissionError, match="price manifest locked"):
+        commit_price_import(ProviderResult("test", "prices", "ok", "replacement", replacement), **paths)
 
-    assert pd.read_parquet(compatibility)["adjusted_close"].tolist() == [100.0]
-    assert pd.read_parquet(clean)["adjusted_close"].tolist() == [100.0]
+    # The manifest group (metadata, previous manifest, manifest) is the commit point: the previous store stays.
+    assert read_price_manifest(paths["compatibility_path"]) == manifest
+    assert load_prices(paths["compatibility_path"])["adjusted_close"].tolist() == [100.0]
 
 
 def test_failed_trust_csv_write_restores_previous_parquet(tmp_path, monkeypatch):

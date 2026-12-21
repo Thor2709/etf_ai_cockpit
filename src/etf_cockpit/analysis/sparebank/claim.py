@@ -168,7 +168,13 @@ def build_claim_state(
             periods.add(_parse_time(period).date().isoformat())
         except (ValueError, TypeError, OverflowError):
             reasons.append("CLAIM_STATEMENT_PERIOD_MISSING")
-    if len(periods) > 1 or (periods and effective_at and periods != {effective_at[:10]}):
+    period_conflict = len(periods) > 1
+    if periods and effective_at:
+        try:
+            period_conflict = period_conflict or periods != {_parse_time(effective_at).date().isoformat()}
+        except (ValueError, TypeError, OverflowError):
+            reasons.append("CLAIM_STATEMENT_PERIOD_MISSING")
+    if period_conflict:
         reasons.append("CLAIM_STATEMENT_PERIOD_CONFLICT")
     owner_pools = _available_pool_values(values, _OWNER_FACTS)
     self_owned_pools = _available_pool_values(values, _SELF_FACTS)
@@ -555,13 +561,18 @@ def _fact_value(values: Mapping[str, object], name: str) -> object | None:
     return item
 
 
-def _fact_number(values: Mapping[str, object], name: str) -> float | None:
-    value = _fact_value(values, name)
+def _real(value: object) -> float | None:
+    if isinstance(value, bool):
+        return None
     try:
-        number = float(value)
-    except (TypeError, ValueError):
+        number = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError, OverflowError):
         return None
     return number if math.isfinite(number) else None
+
+
+def _fact_number(values: Mapping[str, object], name: str) -> float | None:
+    return _real(_fact_value(values, name))
 
 
 def _available_pool_values(values: Mapping[str, object], names: Iterable[str]) -> dict[str, float]:
@@ -625,28 +636,13 @@ def _pool_total(value: Mapping[str, object] | Iterable[object] | None) -> float 
     if value is None:
         return None
     if isinstance(value, Real) and not isinstance(value, bool):
-        number = float(value)
-        return number if math.isfinite(number) else None
-    if isinstance(value, Mapping):
-        numbers = []
-        for item in value.values():
-            try:
-                number = float(item)
-            except (TypeError, ValueError):
-                return None
-            if not math.isfinite(number):
-                return None
-            numbers.append(number)
-    else:
-        numbers = []
-        for item in value:
-            try:
-                number = float(item)
-            except (TypeError, ValueError):
-                return None
-            if not math.isfinite(number):
-                return None
-            numbers.append(number)
+        return _real(value)
+    numbers = []
+    for item in (value.values() if isinstance(value, Mapping) else value):
+        number = _real(item)
+        if number is None:
+            return None
+        numbers.append(number)
     return sum(numbers) if numbers else None
 
 
@@ -665,23 +661,16 @@ def _provenance(values: Mapping[str, object], outer: Mapping[str, object]) -> di
 
 def _ratio(values: Mapping[str, object], *names: str) -> float | None:
     for name in names:
-        value = values.get(name)
-        try:
-            number = float(value)
-        except (TypeError, ValueError):
-            continue
-        if math.isfinite(number) and 0.0 <= number <= 1.0:
+        number = _real(values.get(name))
+        if number is not None and 0.0 <= number <= 1.0:
             return number
     return None
 
 
 def _number(values: Mapping[str, object], *names: str) -> float | None:
     for name in names:
-        try:
-            number = float(values.get(name))
-        except (TypeError, ValueError):
-            continue
-        if math.isfinite(number):
+        number = _real(values.get(name))
+        if number is not None:
             return number
     return None
 

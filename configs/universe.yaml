@@ -795,7 +795,7 @@ etfs:
     isin_status: verified
     enabled: true
   - id: XDWU
-    name: Xtrackers MSCI World UCITS ETF
+    name: Xtrackers MSCI World Utilities UCITS ETF 1C
     isin: IE00BM67HQ30
     ticker: XDWU.DE
     provider_symbol: XDWU.DE
@@ -806,8 +806,8 @@ etfs:
     analysis_tier: secondary
     data_policy: yfinance_only
     region: Global
-    sector: Broad
-    theme: Global developed equity
+    sector: Utilities
+    theme: Global utilities equity
     role: watchlist
     isin_status: verified
     enabled: true

@@ -18,9 +18,8 @@ def test_failed_instrument_keeps_stored_history_and_others_refresh(tmp_path):
     result = _carry_forward_failed_instruments(partial, clean_path=stored)
 
     assert result.ok
-    assert sorted(result.data["etf_id"]) == ["A", "B"]
-    b_rows = result.data[result.data["etf_id"] == "B"]
-    assert b_rows["date"].max() == pd.Timestamp("2026-10-01")  # kept as stored, never filled forward
+    # B stays as stored: the commit changes only the instruments in its rows, and nothing is filled forward.
+    assert sorted(result.data["etf_id"]) == ["A"]
     assert "B" in result.message and "stored history kept" in result.message
 
 

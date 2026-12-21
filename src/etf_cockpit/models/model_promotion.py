@@ -26,6 +26,7 @@ from etf_cockpit.core.values import finite_float_or_none
 from etf_cockpit.models.calibration import (
     calibration_grade,
     PROBABILITY_UNAVAILABLE,
+    _independent_date_count,
     evaluate_forecast_calibration,
     probability_admission,
     realised_horizon_return,
@@ -189,6 +190,7 @@ PROMOTION_COLUMNS = [
     "matured_forecasts",
     "required_forecasts",
     "forecast_origins",
+    "independent_origins",
     "required_origins",
     "instruments",
     "model_mase",
@@ -228,6 +230,7 @@ class ModelPromotion:
     evidence_horizon_days: int = 60
     unverifiable_forecasts: int = 0
     version_evidence: tuple[dict[str, object], ...] = ()
+    independent_origins: int = 0
 
     @property
     def counting(self) -> bool:
@@ -338,6 +341,8 @@ def _decide(
     count = int(len(matured))
     origins = int(matured["forecast_date"].nunique()) if count else 0
     common.update(matured_forecasts=count, forecast_origins=origins, instruments=int(matured["etf_id"].nunique()) if count else 0)
+    # Origins 60 sessions apart share no label window; consecutive origins overlap. The count is published, not gated on (H-44, H-12).
+    common["independent_origins"] = _independent_origins(matured, price_series, settings.evidence_horizon_days) if count else 0
     if count == 0:
         return ModelPromotion(
             state=NOT_PROVEN,
@@ -412,6 +417,17 @@ def _matured_pairs(pairs: pd.DataFrame, price_series: dict[str, pd.Series], hori
         for row in pairs.itertuples()
     ]
     return pairs.loc[keep].reset_index(drop=True)
+
+
+def _independent_origins(matured: pd.DataFrame, price_series: dict[str, pd.Series], horizon: int) -> int:
+    """Longest chain of origin dates whose label windows (origin to target session) do not overlap."""
+
+    targets = []
+    for row in matured.itertuples():
+        series = price_series[row.etf_id]
+        origin = series.index.searchsorted(pd.Timestamp(row.forecast_date), side="right") - 1
+        targets.append(series.index[origin + horizon])
+    return _independent_date_count(matured["forecast_date"], pd.Series(targets, index=matured.index))
 
 
 def _paired_scores(matured: pd.DataFrame, price_series: dict[str, pd.Series]) -> dict[str, object]:

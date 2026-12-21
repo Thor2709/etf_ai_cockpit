@@ -21,7 +21,7 @@ def _scores(industry: str | None) -> dict[str, float | None]:
     return {part.key: part.score_10 for part in parts}
 
 
-# --- item 1 (F4): fee-based financials are scored, banks and insurers stay out --------------------------------------
+# --- item 1 (F4): fee-based financials are scored; banks, insurers and lenders need a configured set (T-A16d) ---------
 
 
 @pytest.mark.parametrize("industry", ["Asset Management", "Financial Data & Stock Exchanges", "Insurance Brokers"])
@@ -30,17 +30,19 @@ def test_fee_based_financials_use_the_existing_metric_set(industry: str) -> None
     assert _scores(industry)["stock_value"] == 8.0 and _scores(industry)["stock_quality"] == 8.0
 
 
-@pytest.mark.parametrize("industry", ["Banks - Regional", "Banks - Diversified", "Capital Markets", "Credit Services"])
-def test_banks_and_lenders_stay_out_until_their_set_exists(industry: str) -> None:
+@pytest.mark.parametrize("industry", ["Banks - Regional", "Banks - Diversified", "Capital Markets", "Credit Services",
+                                      "Insurance - Life", "Insurance - Property & Casualty", "Insurance - Reinsurance"])
+def test_banks_insurers_and_lenders_use_their_shipped_set_and_stay_out_without_one(industry: str) -> None:
+    assert financial_route_reason("Financial Services", industry) is None
+    assert _scores(industry)["stock_value"] == 8.0 and _scores(industry)["stock_quality"] == 8.0
+    assert financial_route_reason("Financials", industry, {"scoring": {}}) == FINANCIAL_SET_NOT_BUILT
+
+
+@pytest.mark.parametrize("industry", ["Shell Companies", "Financial Conglomerates"])
+def test_a_financial_industry_without_a_set_stays_out(industry: str) -> None:
     assert financial_route_reason("Financial Services", industry) == FINANCIAL_SET_NOT_BUILT
     parts = {p.key: p for p in ss._stock_fundamental_components(_evidence(), None, sector="Financial Services", industry=industry)}
     assert parts["stock_value"].score_10 is None and FINANCIAL_SET_NOT_BUILT in parts["stock_value"].why
-
-
-@pytest.mark.parametrize("industry", ["Insurance - Life", "Insurance - Property & Casualty", "Insurance - Reinsurance"])
-def test_insurers_stay_out_until_their_set_exists(industry: str) -> None:
-    assert financial_route_reason("Financials", industry) == FINANCIAL_SET_NOT_BUILT
-    assert _scores(industry)["stock_quality"] is None
 
 
 @pytest.mark.parametrize("industry", [None, "", "  "])
@@ -67,7 +69,7 @@ from etf_cockpit.data.stock_fundamentals import load_stock_config  # noqa: E402
 UTC = timezone.utc
 DECISION = datetime(2026, 10, 9, 12, 0, tzinfo=UTC)
 CONFIG = load_stock_config()
-# The shipped config has no metric set (Round 3 ruling); the mechanism is tested with these fixture sets (D 2.4 weights).
+# The shipped config has only the financial sets (T-A16d); the mechanism is tested with these fixture sets (D 2.4 weights).
 SETS = {
     "utilities": {"sectors": ["Utilities"], "industries": ["Telecom Services"],
                   "value": {"earnings_yield": 0.5, "dividend_yield": 0.25}, "quality": {"net_debt_to_ebitda": 0.4, "roe": 0.3}},
@@ -76,6 +78,8 @@ SETS = {
     "real_estate": {"sectors": ["Real Estate"], "value": {"ffo_yield": 0.5, "dividend_yield": 0.2}},
     "cyclical": {"sectors": ["Energy"], "industries": ["Copper"], "value": {"ebit_ev_yield_5y": 0.4, "fcf_yield_3y": 0.3}},
 }
+# T-C02c (IT-037): a set states its own minimum input count; 2 is the group minimum that these fixture sets were scored with.
+SETS = {name: {**spec, **{f"{group}_min_inputs": 2 for group in ("value", "quality") if group in spec}} for name, spec in SETS.items()}
 SET_CONFIG = {**CONFIG, "scoring": {**CONFIG["scoring"], "metric_sets": SETS}}
 
 
@@ -83,7 +87,8 @@ def _period(year: int, *, known: str | None = None, **overrides: float) -> sm.Pe
     values = {
         "revenue": 1000.0, "gross_profit": 400.0, "ebit": 200.0, "da": 60.0, "pretax_income": 180.0, "income_tax": 45.0,
         "net_income_parent": 100.0, "cfo": 220.0, "capex": 70.0, "dividends_paid": 30.0, "equity_parent": 900.0,
-        "minority_interest": 0.0, "ib_debt": 300.0, "lease_liabilities": 50.0, "cash_sti": 150.0, "total_assets": 2000.0,
+        "minority_interest": 0.0, "preferred_equity": 0.0, "ib_debt": 300.0, "lease_liabilities": 50.0, "cash_sti": 150.0, "total_assets": 2000.0,
+        "total_liabilities": 1100.0,  # assets - liabilities - parent equity = minority interest = 0 (A-01 fixture rule)
         "shares_outstanding": 10.0,
     }
     values.update(overrides)
@@ -103,8 +108,9 @@ def _cohorts(**values: float) -> dict[str, dict[str, dict[str, float]]]:
     return {"industry": {key: {"P1": value * 0.5, "P2": value, "P3": value * 2.0} for key, value in values.items()}}
 
 
-def test_the_shipped_config_has_no_metric_set() -> None:
-    assert not CONFIG["scoring"].get("metric_sets")
+def test_the_shipped_config_has_only_the_financial_metric_sets() -> None:
+    assert set(CONFIG["scoring"]["metric_sets"]) == {"bank", "insurer", "lender_broker"}
+    assert not any(spec.get("sectors") for spec in CONFIG["scoring"]["metric_sets"].values())  # industry-matched only
     assert _build("Utilities", "Utilities - Regulated Electric", config=CONFIG).components == _build(config=CONFIG).components
 
 
@@ -193,6 +199,9 @@ def test_multi_year_averages_use_consecutive_fiscal_years() -> None:
 def test_new_metrics_use_only_facts_filed_by_the_decision_date() -> None:
     periods = [_period(y, **F6_FIELDS) for y in (2021, 2022, 2023, 2024)]
     periods.append(_period(2025, known="2026-11-01", **{**F6_FIELDS, "real_estate_impairment": 500.0, "ebit": 9000.0}))
+    # T-A16d (X-07): a share count older than 400 days gives no market cap, so the company has a current share publication
+    periods.append(sm.Period(date(2026, 6, 30), "SHARES", datetime(2026, 7, 15, tzinfo=UTC), "EUR", "sec_edgar", {"shares_outstanding": 10.0},
+                             field_sources={"shares_outstanding": "sec_dei"}))
     metrics = _build(periods=periods).metrics
     assert metrics["ffo"].value == pytest.approx(155.0) and metrics["ffo"].as_of == "2024-12-31"
     assert metrics["ebit_ev_yield_5y"].as_of == "2024-12-31" and metrics["ebit_ev_yield_5y"].value == pytest.approx(200.0 / 700.0)

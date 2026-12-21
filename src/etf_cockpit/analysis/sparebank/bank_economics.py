@@ -62,8 +62,7 @@ class CreditReconciliation:
     allowance_releases: float | None = None
     allowance_used_writeoffs: float | None = None
     closing_allowance: float | None = None
-    writeoff_net_exposure: float | None = None
-    new_expense_from_writeoff: float | None = None
+    stage3_net_carrying_amount: float | None = None
     ratio_open: float | None = None
     ratio_close: float | None = None
     ratio_numerator_effect: float | None = None
@@ -263,13 +262,13 @@ def credit_reconciliation(
     ratio_close = gross_close / lc if gross_close is not None and lc not in (None, 0) else None
     numerator_effect = (gross_close - gross_open) / lo if None not in (gross_open, gross_close, lo) and lo else None
     denominator_effect = gross_close / lc - gross_close / lo if None not in (gross_close, lo, lc) and lo and lc else None
-    net_writeoff = (close - (allowance_close or 0.0)) if close is not None and allowance_close is not None else None
+    stage3_net = (close - (allowance_close or 0.0)) if close is not None and allowance_close is not None else None
     used = values["allowance_used_writeoffs"]
     return CreditReconciliation(
         opening_stage3=opening, new_stage3=values["new_stage3"], cured_stage3=values["cured_stage3"], repaid_stage3=values["repaid_stage3"],
         written_off_stage3=values["written_off_stage3"], closing_stage3=close,
         opening_allowance=values["opening_allowance"], allowance_expense=values["allowance_expense"], allowance_releases=values["allowance_releases"], allowance_used_writeoffs=used, closing_allowance=allowance_close,
-        writeoff_net_exposure=net_writeoff, new_expense_from_writeoff=values["allowance_expense"],
+        stage3_net_carrying_amount=stage3_net,
         ratio_open=ratio_open, ratio_close=ratio_close, ratio_numerator_effect=numerator_effect, ratio_denominator_effect=denominator_effect,
         warning=";".join(warnings) or None,
     )

@@ -27,7 +27,7 @@ jobs:
   dry-run-convergence:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           fetch-depth: 0
       - name: Defer authority-bearing push to the ordered writer
@@ -87,7 +87,7 @@ jobs:
         run: git diff --no-index --binary /dev/null artifacts/programme-convergence > programme-convergence.patch || test $? = 1
       - name: Upload staged evidence and patch
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: programme-convergence-${{ github.sha }}
           path: |

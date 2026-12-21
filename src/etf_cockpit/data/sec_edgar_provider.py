@@ -32,7 +32,7 @@ from etf_cockpit.parsers.contracts import RawDocument
 
 Transport = Callable[[str, dict[str, str]], Any]
 _FILING_DOCUMENT_URL = re.compile(
-    r"https://www\.sec\.gov/Archives/edgar/data/[0-9]{1,10}/(?P<accession>[0-9]{18})/(?P<name>[A-Za-z0-9_-]{1,80})\.xml"
+    r"https://www\.sec\.gov/Archives/edgar/data/[0-9]{1,10}/(?P<accession>[0-9]{18})/(?P<name>[A-Za-z0-9_-]{1,80})\.(?P<ext>xml|xsd)"
 )
 
 
@@ -74,6 +74,20 @@ def parse_reported_shares(payload: Mapping[str, Any], *, source_ref: str) -> lis
     return rows
 
 
+def _merge_companyfacts(older: Mapping[str, Any], newer: Mapping[str, Any]) -> dict[str, Any]:
+    """The facts of both payloads per taxonomy, concept and unit; the entity fields of the newer one. The parser
+    keeps the earliest filing of each fact, so a fact both report keeps its first known date."""
+
+    facts: dict[str, Any] = {}
+    for payload in (older, newer):
+        for taxonomy, concepts in (payload.get("facts") or {}).items():
+            for concept, body in (concepts or {}).items():
+                target = facts.setdefault(taxonomy, {}).setdefault(concept, {**body, "units": {}})
+                for unit, items in (body.get("units") or {}).items():
+                    target["units"].setdefault(unit, []).extend(items)
+    return {**newer, "facts": facts}
+
+
 def fetch_stock_fundamentals(
     cik: str, config: Mapping[str, Any], *, user_agent: str | None,
     fetch: Callable[..., Any] | None = None, sleep: Callable[[float], None] | None = None,
@@ -85,12 +99,20 @@ def fetch_stock_fundamentals(
     from etf_cockpit.data import stock_sources as src
 
     reported: list[dict[str, Any]] = []
+    number = str(cik).zfill(10)
+    # a filer that moved to a new CIK (holding-company reorganisation) keeps its history on the predecessor CIK
+    predecessors = [str(old).zfill(10) for old in
+                    ((config.get("sources") or {}).get("sec_predecessor_ciks") or {}).get(number, [])]
+
+    def companyfacts(which: str, url: str, agent: str) -> Any:
+        if provider is not None:
+            return json.loads(provider.fetch_companyfacts(which).path.read_bytes())
+        return (fetch or src.http_get_json)(url.replace(f"CIK{number}", f"CIK{which}"), agent)
 
     def capture(url: str, agent: str) -> Any:
-        if provider is not None:
-            payload = json.loads(provider.fetch_companyfacts(cik).path.read_bytes())
-        else:
-            payload = (fetch or src.http_get_json)(url, agent)
+        payload = companyfacts(number, url, agent)
+        for old in predecessors:
+            payload = _merge_companyfacts(companyfacts(old, url, agent), payload)
         reported.extend(parse_reported_shares(payload, source_ref=url))
         return payload
 
@@ -107,6 +129,10 @@ class SecEdgarError(RuntimeError):
 
 class SecEdgarUnavailable(SecEdgarError):
     """The SEC endpoint could not be reached after bounded retries."""
+
+
+class SecEdgarNotFound(SecEdgarError):
+    """SEC has no document at this address (HTTP 404, e.g. a filer without XBRL facts): an answer, not retried."""
 
 
 @dataclass(frozen=True)
@@ -243,7 +269,8 @@ class SecEdgarProvider:
     ) -> RawDocument:
         """Fetch one XML filing document (Form 3/4/5, 13F primary or information table) as raw bytes.
 
-        Only ``https://www.sec.gov/Archives/edgar/data/<cik>/<accession>/<name>.xml`` is admitted. The
+        Only ``https://www.sec.gov/Archives/edgar/data/<cik>/<accession>/<name>.xml`` (or ``.xsd``, a taxonomy schema
+        that may embed the linkbases) is admitted. The
         payload is kept immutably under its sha256; acceptance time and identity come from the
         submissions record, never from this response, and parsing happens elsewhere.
         """
@@ -255,7 +282,7 @@ class SecEdgarProvider:
         if not payload.lstrip(b"\xef\xbb\xbf \t\r\n").startswith(b"<"):
             raise ValueError("SEC filing document is not XML")
         payload_sha = _sha256(payload)
-        path = self.cache_dir / "filings" / f"{match.group('accession')}_{match.group('name')}_{payload_sha[:16]}.xml"
+        path = self.cache_dir / "filings" / f"{match.group('accession')}_{match.group('name')}_{payload_sha[:16]}.{match.group('ext')}"
         with publication_scope(publish_guard):
             if path.is_file():
                 if _sha256(path.read_bytes()) != payload_sha:
@@ -266,6 +293,15 @@ class SecEdgarProvider:
             path, url, datetime.now(timezone.utc), payload_sha, "sec_edgar", "sec_filing_document",
             "application/xml", response.status,
         )
+
+    def fetch_filing_index(self, cik: str, accession: str) -> list[str]:
+        """File names of one filing folder (its ``index.json``); not cached, a filing is read once (fix 5)."""
+        cik_text = _normalise_cik(cik)
+        if _ACCESSION.fullmatch(str(accession or "")) is None:
+            raise ValueError("SEC accession must look like 0000000000-00-000000")
+        url = f"https://www.sec.gov/Archives/edgar/data/{int(cik_text)}/{accession.replace('-', '')}/index.json"
+        payload = _parse_json(self._get_document(url, "application/json").payload)
+        return [str(item.get("name")) for item in (payload.get("directory") or {}).get("item") or () if isinstance(item, Mapping)]
 
     def _get_document(self, url: str, accept: str) -> _Response:
         """One rate-limited, retried GET under the declared User-Agent; any non-2xx is an error."""
@@ -602,6 +638,8 @@ class SecEdgarProvider:
                     self._authority_ledger.popitem(last=False)
                 return document
             except (HTTPError, URLError, TimeoutError, OSError, SecEdgarUnavailable) as exc:
+                if isinstance(exc, HTTPError) and exc.code == 404:
+                    raise SecEdgarNotFound("SEC has no document at this address (HTTP 404)") from exc
                 last_error = exc
                 if attempt >= attempt_limit - 1:
                     raise SecEdgarUnavailable(f"SEC request unavailable after {attempt + 1} attempt(s)") from exc

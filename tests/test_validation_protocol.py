@@ -60,8 +60,11 @@ def test_validation_retains_discarded_trials_and_never_uses_final_test_for_selec
 
 def test_insufficient_stability_blocks_promotion_for_known_noise() -> None:
     rng = np.random.default_rng(12)
-    scores = {"baseline": rng.normal(0, 0.01, 80), "noise_trial": rng.normal(0, 0.01, 80)}
+    noise = rng.normal(0, 0.01, 80)  # the first draw has the higher validation mean: the noise trial is selected
+    scores = {"baseline": rng.normal(0, 0.01, 80), "noise_trial": noise}
+    # A selected baseline has a paired difference of exactly zero (no inference); the noise trial is the selected one here.
     report = evaluate_trials(scores, spec=ValidationSpec(n_splits=3, test_size=10, final_test_size=10, bootstrap_repetitions=20))
+    assert report.selected_trial_id == "noise_trial"
 
     assert report.promotion_eligible is False
     assert "promotion_evidence_insufficient_or_unstable" in report.warnings

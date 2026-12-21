@@ -1287,11 +1287,11 @@ def _summary_from_unusable(
                 "minimum_coverage": _DEFAULT_MINIMUM_AGGREGATE_COVERAGE,
                 "status": "unavailable",
             }
-            for name in ("pe_ratio", "roic")
+            for name in _METRIC_NAMES
         },
         {
-            "pe_ratio": {"status": "unavailable", "value": None, "reason_code": "look_through_evidence_unavailable"},
-            "roic": {"status": "unavailable", "value": None, "reason_code": "look_through_evidence_unavailable"},
+            name: {"status": "unavailable", "value": None, "reason_code": "look_through_evidence_unavailable"}
+            for name in _METRIC_NAMES
         },
         provider, lineage, conventions, tuple(dict.fromkeys(limitations)), False,
     )

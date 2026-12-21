@@ -9,6 +9,7 @@ from collections.abc import (
 from datetime import date
 import math
 from pathlib import Path
+import numpy as np
 import pandas as pd
 
 from etf_cockpit.core.config import AppConfig
@@ -165,10 +166,13 @@ def _benchmark_reference_snapshot_inputs(
             return {**unavailable, "registry": registry}
         anchor = anchors[0]
         ticker = vwce.ticker.split(".", maxsplit=1)[0].upper()
-        listing_ids = sorted({
-            item.listing_id for item in anchor.listing_observations
+        venue = str(vwce.exchange or "").strip().casefold()
+        matches = [
+            item for item in anchor.listing_observations
             if item.ticker == ticker and item.currency == base_currency
-        })
+        ]
+        exact = [item for item in matches if venue and item.venue.strip().casefold() == venue]
+        listing_ids = sorted({item.listing_id for item in exact or matches})
         if not listing_ids or start_date >= end_date:
             return {**unavailable, "registry": registry}
         resolutions = {
@@ -209,6 +213,7 @@ def _benchmark_reference_snapshot_inputs(
             "reference_ids": _CANONICAL_REFERENCE_IDS,
             "anchor": anchor,
             "listing_id": listing_id,
+            "listing_basis": "configured_venue" if exact else "same_share_class_other_venue",
         }
     except (BenchmarkReferenceError, OSError, TypeError, ValueError, AttributeError):
         return unavailable
@@ -275,6 +280,10 @@ def _backtest_calculation_context(
         frame = prices.loc[:, ["date", "etf_id", "adjusted_close"]].copy()
         frame["date"] = pd.to_datetime(frame["date"], errors="coerce")
         frame["adjusted_close"] = pd.to_numeric(frame["adjusted_close"], errors="coerce")
+        # An infinite, zero or negative price is not usable: the window starts where every price is.
+        frame["adjusted_close"] = frame["adjusted_close"].where(
+            np.isfinite(frame["adjusted_close"]) & (frame["adjusted_close"] > 0)
+        )
         present = set(frame["etf_id"].astype(str))
         columns = [item for item in config.universe.enabled_ids if item in present]
         pivot = frame[frame["etf_id"].astype(str).isin(columns)].pivot(

@@ -135,6 +135,8 @@ def statement_view(
 
 
 def statement_coverage(frame: pd.DataFrame) -> dict[str, object]:
+    """Counts reporting periods. It is not metric completeness; each metric checks its own fields."""
+
     normalised = normalise_statement_facts(frame)
     annual = normalised.loc[normalised["period_type"].eq("annual"), "period_key"].nunique()
     quarterly = normalised.loc[normalised["period_type"].eq("quarterly"), "period_key"].nunique()

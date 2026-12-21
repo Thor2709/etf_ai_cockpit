@@ -128,7 +128,7 @@ def baseline_forecast(
                 forecast_vol=horizon_vol,
                 # Logistic scores are heuristics: no out-of-sample calibration backs them, so the
                 # calibrated-probability fields stay unavailable (None).
-                heuristic_probability_positive=float(1 / (1 + np.exp(-expected / max(horizon_vol, 1e-6)))),
+                heuristic_probability_positive=float(1 / (1 + np.exp(-expected / horizon_vol))) if beat_vol_ok else None,
                 heuristic_probability_beat_benchmark=(
                     float(1 / (1 + np.exp(-expected_excess / max(horizon_vol, 1e-6))))
                     if expected_excess is not None and beat_vol_ok and expected_excess >= 0 else

@@ -15,6 +15,7 @@ from etf_cockpit.core.versioning import (
     price_bound_run_label,
     settings_bound_run_id,
 )
+from etf_cockpit.data import duckdb_store
 from etf_cockpit.data.duckdb_store import (
     load_prices,
     write_features,
@@ -39,6 +40,7 @@ from etf_cockpit.application.derived_cache import (
     _calculation_window,
     _current_universe_revision,
     _feature_cache_binding,
+    _feature_window,
     _price_snapshot_binding,
     _reference_identity_hash,
 )
@@ -53,6 +55,10 @@ def relative_strength_anchor(context: object, available_ids: set[str]) -> str | 
     if canonical is not None and canonical in available_ids:
         return str(canonical)
     return RELATIVE_STRENGTH_FALLBACK_ANCHOR if RELATIVE_STRENGTH_FALLBACK_ANCHOR in available_ids else None
+
+# Price columns that FeatureService.compute_features reads: ``source`` is the sample-FX gate of fx_rates_for_prices.
+_FEATURE_PRICE_COLUMNS = ("date", "etf_id", "adjusted_close", "close", "volume", "currency", "source")
+
 
 class FeatureService:
     def __init__(
@@ -102,9 +108,15 @@ class FeatureService:
         publish: bool = True,
     ) -> pd.DataFrame:
         settings_identity = current_settings_identity()
-        frame = (prices if prices is not None else load_prices(config=self.config)).copy()
+        source = prices
+        if source is None:  # only the columns the store has: a missing volume gets NaN below, as before
+            store = duckdb_store.PRICE_PARQUET
+            names = duckdb_store.stored_price_columns(store) if duckdb_store.price_store_exists(store) else _FEATURE_PRICE_COLUMNS
+            source = load_prices(config=self.config, columns=[name for name in _FEATURE_PRICE_COLUMNS if name in names])
+        # T-J11b (X-18): only the columns that the features, the EUR basis, the FX gate and the cache binding read.
+        frame = source[[name for name in _FEATURE_PRICE_COLUMNS if name in source.columns]]  # the selection is a copy
         if "volume" not in frame.columns:
-            frame["volume"] = float("nan")
+            frame = frame.assign(volume=float("nan"))
         context = reference_context if reference_context is not None else self.reference_context
         effective_as_of = as_of_date
         if effective_as_of is None:
@@ -117,6 +129,8 @@ class FeatureService:
         calculation_window = _calculation_window(context, effective_as_of, frame)
         if calculation_window is None:
             raise ValueError("canonical feature calculation window is unavailable")
+        window_start = date.fromisoformat(calculation_window["start_date"])
+        calculation_window = _feature_window(calculation_window)  # the rows read, so the cache bindings cover them
         frame = clip_to_decision_window(frame, **calculation_window)
         price_binding = _price_snapshot_binding(frame, calculation_window=calculation_window)
         if price_binding is None:
@@ -130,8 +144,9 @@ class FeatureService:
             self._fx_frame(frame),
             configured_currency=self._configured_currency(),
             known_by=calculation_window["decision_time"],
+            start=window_start,
         )
-        features = compute_features(eur_basis.frame, benchmark_etf_id=benchmark)
+        features = compute_features(eur_basis.frame, benchmark_etf_id=benchmark, start=window_start)
         attach_eur_basis(features, eur_basis)
         features.attrs["relative_strength_anchor"] = benchmark
         if benchmark is None:

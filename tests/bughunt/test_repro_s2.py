@@ -35,7 +35,9 @@ def test_s2_02_holdout_weights_use_training_only():
         ["inverse_volatility"], constraints=constraints
     )
     actual = result.set_index("method").loc["inverse_volatility", "validation_return_ann"]
-    assert math.isclose(actual, float((tail @ weights).mean() * 252))
+    # T-D17 (CONSOL-038): one buy-and-hold path from the training-only weights, log return per year.
+    path = ((1.0 + tail).cumprod() * weights).sum(axis=1) + (1.0 - float(weights.sum()))
+    assert math.isclose(actual, math.log(path.iloc[-1]) * 252 / len(tail))
 
 
 def _two_asset_prices(*, a_rows: int = 41) -> pd.DataFrame:

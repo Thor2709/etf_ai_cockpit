@@ -72,7 +72,7 @@ def _run(argv: list[str] | None = None) -> int:
     if history.empty:
         print("No backfill store: run scripts/backfill_score_history.py first.")
         return 1
-    book = execution.PriceBook.from_root(ROOT)
+    book = execution.PriceBook.from_root(ROOT, eager=args.survivorship_mode != "strict")  # only that mode needs first_price_dates
     if args.as_of is not None:
         cutoff_day = args.as_of
     else:

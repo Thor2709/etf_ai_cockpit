@@ -37,7 +37,11 @@ def sha256_dataframe(frame: pd.DataFrame) -> str:
         return hashlib.sha256(stable.sort_index(axis=1).to_csv(index=False).encode("utf-8")).hexdigest()
     columns = sorted(frame.columns)
     digest = hashlib.sha256(frame.iloc[0:0][columns].to_csv(index=False).encode("utf-8"))
-    whole = {name: _distinct_text(frame[name]) for name in columns if _whole_column(frame[name])}
+    whole = {}  # each column's codes in the smallest unsigned integer that holds them; the kernel gets int64 per chunk
+    for name in columns:
+        if _whole_column(frame[name]):
+            codes, *texts = _distinct_text(frame[name])
+            whole[name] = (codes.astype(np.min_scalar_type(len(texts[0])), copy=False), *texts)
     for start in range(0, len(frame), _DIGEST_CHUNK_ROWS):
         stop = start + _DIGEST_CHUNK_ROWS
         specs = [_chunk_spec(frame[name], whole.get(name), start, stop) for name in columns]
@@ -82,7 +86,7 @@ def _chunk_spec(values: pd.Series, whole: tuple | None, start: int, stop: int) -
     if values.dtype in (np.float64, np.int64):
         return ("f" if values.dtype == np.float64 else "i"), np.ascontiguousarray(values.to_numpy()[start:stop])
     if whole:
-        return "c", whole[0][start:stop], *whole[1:]
+        return "c", whole[0][start:stop].astype(np.int64), *whole[1:]
     chunk = values.iloc[start:stop]
     return "c", *(_distinct_text(chunk, by_id=True) if chunk.dtype == object else _distinct_text(chunk.astype(str)))
 

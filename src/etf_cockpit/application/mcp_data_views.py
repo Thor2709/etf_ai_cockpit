@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import asdict
 from datetime import date
+import json
 from pathlib import Path
 
 import pandas as pd
@@ -112,17 +113,19 @@ def commit_local_import(path: Path, dataset_type: str = "prices", *, root: Path 
 
 
 def rollback_preview(*, root: Path | None = None) -> dict[str, object]:
-    from etf_cockpit.data.import_pipeline import SNAPSHOTS_DIR
+    from etf_cockpit.data.duckdb_store import PREVIOUS_PRICE_MANIFEST, PRICE_PARQUET, price_manifest_path
 
     config = _storage_config(root)
-    candidates = sorted((SNAPSHOTS_DIR / "prices").glob("*_previous_*.parquet"), key=lambda item: item.name)
-    if not candidates:
+    directory = price_manifest_path(PRICE_PARQUET).parent
+    previous = directory / PREVIOUS_PRICE_MANIFEST  # the generation a rollback restores
+    if not previous.is_file():
         return {"available": False, "unavailable_reason": "No previous clean price snapshot is available to roll back."}
-    frame = pd.read_parquet(candidates[-1])
+    parts = json.loads(previous.read_bytes())["months"]
+    frame = pd.concat([pd.read_parquet(directory / parts[month]["file"]) for month in sorted(parts)], ignore_index=True)
     validation = DataService(config).validate_prices(frame)
     return {
         "available": True,
-        "snapshot_name": candidates[-1].name,
+        "snapshot_name": previous.name,
         "rows": len(frame),
         "validation_status": validation.status,
         "analysis_allowed": validation.analysis_allowed,

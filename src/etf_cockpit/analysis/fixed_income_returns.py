@@ -153,6 +153,8 @@ def calculate_fixed_income_return_decomposition(
         "canonical_dirty_value_denominator",
         "contractual_coupon_cashflows_only",
         "deterministic_horizon_reprice",
+        "roll_is_constant_yield_pull_to_par",
+        "curve_roll_down_not_modelled",
         "execution_allowed=false",
     ]
     risk = None
@@ -206,12 +208,19 @@ def calculate_fixed_income_return_decomposition(
     baseline_parts = (carry, roll, rate, spread)
     baseline = sum(baseline_parts, Decimal("0")) if all(x is not None for x in baseline_parts) else None
     net_parts = (*baseline_parts, default, fx, costs)
+    outside_domain = False
     if all(x is not None for x in net_parts):
         # Local-currency components add; the FX return compounds on top:
         # (1 + local) x (1 + fx) - 1, never local + fx.
         local_parts = (*baseline_parts, default, costs)
         local_net = sum((x for x in local_parts if x is not None), Decimal("0"))
-        net = (Decimal("1") + local_net) * (Decimal("1") + fx) - Decimal("1")
+        # An unlevered holder cannot lose more than the position: no clamp.
+        outside_domain = local_net < Decimal("-1")
+        net = (
+            None
+            if outside_domain
+            else (Decimal("1") + local_net) * (Decimal("1") + fx) - Decimal("1")
+        )
     else:
         net = None
     reasons = tuple(
@@ -224,7 +233,7 @@ def calculate_fixed_income_return_decomposition(
             ("costs", costs),
         )
         if value is None
-    )
+    ) + (("components_outside_unlevered_domain",) if outside_domain else ())
     status = "available" if net is not None else "partial" if baseline is not None else "unavailable"
     return FixedIncomeReturnDecomposition(
         instrument_id=valuation.instrument_id,

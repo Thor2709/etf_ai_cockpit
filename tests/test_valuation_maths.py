@@ -185,8 +185,8 @@ def test_cost_of_capital_ledger_is_immutable_labelled_and_shows_a_grid_when_not_
     with pytest.raises(dataclasses.FrozenInstanceError):
         scenario.wacc = 0.5  # type: ignore[misc]
     observed = build_cost_of_capital_ledger({"risk_free_rate": 0.03, "equity_risk_premium": 0.05, "beta": 1.2, "beta_source": "a", "risk_free_source": "b", "equity_risk_premium_source": "c", "wacc": 0.08})
-    assert observed.basis == "observed" and observed.cost_of_equity == pytest.approx(0.09)
-    assert cost_of_capital_sensitivity_grid(observed)["status"] == "not_required"
+    assert observed.basis == "observed" and observed.cost_of_equity == pytest.approx(0.0867)
+    assert cost_of_capital_sensitivity_grid(observed)["label"] == "sourced_inputs_sensitivity"  # shown for sourced inputs too since T-A10
     conflict = build_cost_of_capital_ledger({"wacc": 0.09, "discount_rate": 0.12})
     assert conflict.wacc is None and conflict.conflicts
 
@@ -288,7 +288,7 @@ def test_residual_income_uses_the_shared_cost_of_capital_ledger() -> None:
     capm = {"forecast_years": 5, "terminal_growth": 0.02, "discount_rate": 0.08, "risk_free_rate": 0.03, "equity_risk_premium": 0.05, "beta": 1.2}
     ledger = build_cost_of_capital_ledger(capm)
     result = sr._residual_income(values, capm)
-    assert ledger.cost_of_equity == pytest.approx(0.09) and result["cost_of_equity"] == pytest.approx(0.09)
+    assert ledger.cost_of_equity == pytest.approx(0.0867) and result["cost_of_equity"] == pytest.approx(0.0867)
     assert sr._residual_income(values, {k: v for k, v in capm.items() if k not in {"risk_free_rate", "beta"}})["cost_of_equity"] == 0.08  # no ledger k_e -> discount_rate
     assert sr._residual_income(values, {**capm, "cost_of_equity": None})["status"] == "unavailable"  # explicit None (bank route) still blocks
 
@@ -594,7 +594,7 @@ def test_wacc_equals_a_hand_fixture_and_the_cost_of_debt_is_a_labelled_proxy() -
     override = compute_wacc(_wacc_inputs(cost_of_debt=0.04))
     assert override["cost_of_debt_status"] == "override" and override["wacc"] == pytest.approx(0.6 * 0.0867 + 0.4 * 0.04 * 0.75)
     assert compute_wacc(_wacc_inputs(sector="bank"))["status"] == "not_meaningful"
-    assert compute_wacc(_wacc_inputs(debt=0.0))["status"] == "not_meaningful"
+    assert compute_wacc(_wacc_inputs(debt=-1.0))["status"] == "not_meaningful"  # explicit zero debt is available since T-A09 (tests/test_remediation_20261209_wp02.py)
     assert compute_wacc(_wacc_inputs(capitalised_interest=True))["status"] == "not_meaningful"
     assert compute_wacc(_wacc_inputs(rate_currency="USD"))["status"] == "unavailable"
     assert compute_wacc(_wacc_inputs(tax_rate_source=""))["status"] == "unavailable"

@@ -331,6 +331,7 @@ def test_feature_and_forecast_services_clip_to_exact_declared_window(monkeypatch
     )
     prices = pd.DataFrame(
         [
+            {"date": "2024-12-01", "etf_id": "ETF", "adjusted_close": 99.0},
             {"date": "2025-01-01", "etf_id": "ETF", "adjusted_close": 100.0},
             {"date": "2025-01-02 12:00:00Z", "etf_id": "ETF", "adjusted_close": 101.0},
             {"date": "2025-01-02 20:00:00Z", "etf_id": "ETF", "adjusted_close": 102.0},
@@ -340,16 +341,22 @@ def test_feature_and_forecast_services_clip_to_exact_declared_window(monkeypatch
     monkeypatch.setattr(feature_service, "ensure_run_manifest", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(forecast_service, "ensure_run_manifest", lambda *_args, **_kwargs: None)
     captured_features: list[pd.DataFrame] = []
+    captured_starts: list[object] = []
     monkeypatch.setattr(
         feature_service,
         "compute_features",
-        lambda frame, benchmark_etf_id=None: captured_features.append(frame.copy()) or frame,
+        lambda frame, benchmark_etf_id=None, start=None: (
+            captured_features.append(frame.copy()) or captured_starts.append(start) or frame
+        ),
     )
     monkeypatch.setattr(feature_service, "write_features", lambda *_args, **_kwargs: None)
     FeatureService(load_config(), reference_context=context).compute_features(
         date(2025, 1, 2), prices, reference_context=context,
     )
-    assert captured_features[0]["date"].astype(str).tolist() == ["2025-01-01", "2025-01-02 12:00:00Z"]
+    # T-A01: warm-up rows before the declared start reach the rolling features; the output starts at the
+    # declared start, and nothing after the decision time is used.
+    assert captured_features[0]["date"].astype(str).tolist() == ["2024-12-01", "2025-01-01", "2025-01-02 12:00:00Z"]
+    assert str(pd.Timestamp(captured_starts[0]).date()) == "2025-01-01"
 
     captured_forecast_dates: list[list[str]] = []
     monkeypatch.setattr(
@@ -639,7 +646,7 @@ def test_feature_and_forecast_consumers_cannot_use_unavailable_typed_benchmark(
     monkeypatch.setattr(
         feature_service,
         "compute_features",
-        lambda frame, benchmark_etf_id=None: captured.update(
+        lambda frame, benchmark_etf_id=None, start=None: captured.update(
             feature_benchmark=benchmark_etf_id,
         ) or frame,
     )
@@ -1515,7 +1522,7 @@ def test_feature_service_without_as_of_derives_bound_window_before_publication(m
 
     metadata = captured["metadata"]
     assert metadata["calculation_window"] == {
-        "start_date": "2025-01-01",
+        "start_date": "2023-11-28",  # T-A01: 2025-01-01 minus the 400-day feature warm-up
         "end_date": "2025-01-02",
         "decision_time": "2025-01-02T23:59:59+00:00",
     }

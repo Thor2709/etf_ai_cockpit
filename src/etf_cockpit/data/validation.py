@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 from datetime import date, datetime, time, timezone
 from functools import lru_cache
 import json
@@ -186,7 +187,9 @@ def validate_prices(
     price_numeric_columns = ["open", "high", "low", "close", "adjusted_close", "volume"]
     any_nonfinite = np.zeros(len(frame), dtype=bool)
     for column in price_numeric_columns:
-        frame[column] = pd.to_numeric(frame[column], errors="coerce")
+        values = pd.to_numeric(frame[column], errors="coerce")
+        if values.dtype != frame[column].dtype:  # the assignment copies the column: only when to_numeric changed it
+            frame[column] = values
         any_nonfinite |= ~np.isfinite(frame[column].to_numpy(dtype=float, na_value=np.nan))
     if any_nonfinite.any():
         affected = frame.loc[any_nonfinite, "etf_id"].astype(str).unique()
@@ -203,7 +206,10 @@ def validate_prices(
         parsed_dates = parsed_dates.loc[~missing_date]
         if frame.empty:
             return DataQualityReport(as_of_date=as_of_date or date.today(), issues=issues)
-    frame["date"] = parsed_dates.dt.date
+    # One date object per distinct session, shared by its rows: the same values as `parsed_dates.dt.date`.
+    codes, sessions = pd.factorize(parsed_dates)
+    frame["date"] = pd.Series(pd.Series(sessions).dt.date.to_numpy(object)[codes], index=parsed_dates.index)
+    del parsed_dates, codes
     effective_as_of = as_of_date or max(frame["date"])
     future_rows = frame["date"] > effective_as_of
     future_counts = frame.loc[future_rows].groupby("etf_id", sort=False).size()
@@ -269,9 +275,31 @@ def validate_prices(
     span = (known_dates.min(), known_dates.max())
     weekdays = pd.bdate_range(*span)  # one range for all instruments, sliced per instrument
     positions = known.groupby("etf_id", sort=False).indices
+    # Row-wise checks run once on all rows; each instrument reads its own positions.
+    bad_ohlc_rows = invalid_ohlc_mask(known).to_numpy(dtype=bool, na_value=False)
+    adjusted_missing_rows = (known["adjusted_close"].isna() | (known["adjusted_close"] <= 0)).to_numpy(dtype=bool, na_value=False)
+    currency_cells = known["currency"]
+    try:  # one normalised str per distinct unit; NA (-1) is ""
+        currency_codes, currency_values = pd.factorize(currency_cells) if isinstance(currency_cells, pd.Series) else (None, [None])
+    except Exception:  # an unhashable cell: the per-row expression below gives the old result or the old error
+        currency_codes, currency_values = None, [None]
+    if all(isinstance(value, str) for value in currency_values):
+        currency_unit_rows = np.array([*map(_normalise_currency_unit, currency_values), ""], dtype=object)[currency_codes]
+    else:  # also: factorize merges equal non-str values (1, 1.0, True) whose texts differ
+        currency_unit_rows = known["currency"].map(_normalise_currency_unit).to_numpy(object)
+    del currency_cells, currency_codes
+    negative_volume_rows = (known["volume"] < 0).to_numpy(dtype=bool, na_value=False)
+    zero_volume_rows = (known["volume"].fillna(0) == 0).to_numpy(dtype=bool, na_value=False)
+    selected = [column for column in ("date", "etf_id", "adjusted_close", "calendar_identity") if column in known]
+    group_columns = (
+        pd.DataFrame({column: known[column] for column in selected}, copy=False)  # views: known[[...]] would copy them
+        if known.columns.is_unique
+        else known[selected]
+    )
     for etf_id in known_ids:
         rows = positions.get(etf_id)
-        group = known.iloc[rows[np.argsort(known_dates[rows], kind="stable")]] if rows is not None else known.iloc[0:0]
+        order = rows[np.argsort(known_dates[rows], kind="stable")] if rows is not None else np.array([], dtype=np.intp)
+        group = group_columns.iloc[order]
         if group.empty:
             issues.append(
                 DataQualityIssue(
@@ -314,20 +342,19 @@ def validate_prices(
                     latest,
                 )
             )
-        bad_ohlc = group[invalid_ohlc_mask(group)]
-        if not bad_ohlc.empty:
-            issues.append(DataQualityIssue(etf_id, "block", "invalid_ohlc", f"{len(bad_ohlc)} invalid OHLC rows."))
+        bad_ohlc = int(bad_ohlc_rows[order].sum())
+        if bad_ohlc:
+            issues.append(DataQualityIssue(etf_id, "block", "invalid_ohlc", f"{bad_ohlc} invalid OHLC rows."))
 
-        adjusted_missing = group["adjusted_close"].isna() | (group["adjusted_close"] <= 0)
-        if adjusted_missing.any():
+        if adjusted_missing_rows[order].any():
             issues.append(
                 DataQualityIssue(etf_id, "block", "missing_adjusted_close", "Adjusted close is missing or non-positive.")
             )
 
-        currency_units = group["currency"].map(_normalise_currency_unit)
-        if (currency_units == "").any():
+        currency_units = set(currency_unit_rows[order])
+        if "" in currency_units:
             issues.append(DataQualityIssue(etf_id, "block", "missing_currency", "Currency metadata is missing."))
-        distinct_currencies = sorted({unit for unit in currency_units.unique() if unit})
+        distinct_currencies = sorted({unit for unit in currency_units if unit})
         if len(distinct_currencies) > 1:
             issues.append(
                 DataQualityIssue(
@@ -355,14 +382,16 @@ def validate_prices(
         if outliers.tail(PRICE_WARNING_LOOKBACK_SESSIONS).fillna(False).any():
             issues.append(DataQualityIssue(etf_id, "warning", "return_outlier", "One-day return exceeds 8 robust sigma."))
 
-        if (group["volume"] < 0).any():
-            issues.append(DataQualityIssue(etf_id, "block", "negative_volume", f"{int((group['volume'] < 0).sum())} rows have negative volume."))
+        negative_volume = int(negative_volume_rows[order].sum())
+        if negative_volume:
+            issues.append(DataQualityIssue(etf_id, "block", "negative_volume", f"{negative_volume} rows have negative volume."))
 
-        if (group["volume"].tail(PRICE_WARNING_LOOKBACK_SESSIONS).fillna(0) == 0).any():
+        if zero_volume_rows[order[-PRICE_WARNING_LOOKBACK_SESSIONS:]].any():
             issues.append(DataQualityIssue(etf_id, "warning", "zero_volume", "Volume is zero or missing for at least one row."))
 
     if not with_metadata:
         return DataQualityReport(as_of_date=effective_as_of, issues=issues)
+    del known, positions, currency_unit_rows, group_columns  # free them before the full-frame hash
     source_name = "mixed"
     if "source" in frame.columns and frame["source"].notna().any():
         sources = sorted({str(value) for value in frame["source"].dropna().unique()})
@@ -438,23 +467,26 @@ def validate_holdings(
     for etf_id in unknown_etfs:
         issues.append(DataQualityIssue(etf_id, "block", "unknown_holding_etf", "Holding is not present in the configured ETF universe."))
 
-    fx_lookup = _fx_lookup(fx_rates, effective_as_of)
     base_currency = config.targets.base_currency.upper()
+    from etf_cockpit.data.fx_data import MINOR_UNIT_MAJOR_CURRENCY, major_currency  # fx_data imports this module
 
     for _, row in frame.iterrows():
         etf_id = str(row["etf_id"])
         if row["units"] < 0 or row["market_price"] <= 0 or row["market_value_eur"] < 0 or row["current_weight"] < 0:
             issues.append(DataQualityIssue(etf_id, "block", "invalid_holding_value", "Units, price, value or weight is invalid."))
 
-        holding_currency = _holding_currency(row, universe, base_currency)
-        if not holding_currency:
+        holding_label = _holding_currency(row, universe, base_currency)
+        if not holding_label:
             issues.append(DataQualityIssue(etf_id, "block", "missing_holding_currency", "Holding currency is missing."))
-            holding_currency = base_currency
+            holding_label = base_currency
+        # T-K04c (AUD-014.c): a minor-unit label (GBp) prices in hundredths of its major currency.
+        holding_currency = major_currency(holding_label) or holding_label.upper()
+        price_scale = 0.01 if holding_label in MINOR_UNIT_MAJOR_CURRENCY else 1.0
 
         fx_rate = 1.0
         fx_date: date | None = None
         if holding_currency != base_currency:
-            fx_match = fx_lookup.get((holding_currency, base_currency))
+            fx_match = _fx_lookup(fx_rates, effective_as_of, holding_currency, base_currency)
             if fx_match is None:
                 issues.append(
                     DataQualityIssue(
@@ -488,7 +520,7 @@ def validate_holdings(
                         )
                     )
 
-        expected_value = float(row["units"]) * float(row["market_price"]) * fx_rate
+        expected_value = float(row["units"]) * float(row["market_price"]) * price_scale * fx_rate
         market_value = float(row["market_value_eur"])
         tolerance = max(1.0, abs(market_value) * 0.01)
         if abs(expected_value - market_value) > tolerance:
@@ -593,30 +625,30 @@ def validate_holdings(
 
 
 def _holding_currency(row: pd.Series, universe: dict[str, object], base_currency: str) -> str:
+    """Currency label of a holding; a minor-unit label (GBp, ZAc) keeps its case."""
+
     if "currency" in row.index and pd.notna(row["currency"]) and str(row["currency"]).strip():
-        return str(row["currency"]).strip().upper()
-    etf = universe.get(str(row["etf_id"]))
-    currency = getattr(etf, "currency", None) if etf is not None else None
-    return str(currency or base_currency).strip().upper()
+        label = str(row["currency"]).strip()
+    else:
+        etf = universe.get(str(row["etf_id"]))
+        label = str(getattr(etf, "currency", None) or base_currency).strip()
+    from etf_cockpit.data.fx_data import MINOR_UNIT_MAJOR_CURRENCY
+
+    return label if label in MINOR_UNIT_MAJOR_CURRENCY else label.upper()
 
 
-def _fx_lookup(fx_rates: pd.DataFrame | None, effective_as_of: date) -> dict[tuple[str, str], tuple[float, date]]:
+def _fx_lookup(fx_rates: pd.DataFrame | None, effective_as_of: date, currency: str, base_currency: str) -> tuple[float, date] | None:
+    """Rate and day of currency -> base from the canonical FX snapshot of the newest day that quotes the currency, known by the holdings date.
+
+    Direct, inverse and cross legs of that one day answer. A snapshot that is only too old still answers, so the age tiers of the caller apply.
+    """
+
+    from etf_cockpit.data.fx_data import build_fx_rate_snapshot, fx_cross_rate
+
     if fx_rates is None or fx_rates.empty:
-        return {}
-    required = {"as_of_date", "base_currency", "quote_currency", "rate"}
-    if not required.issubset(fx_rates.columns):
-        return {}
-    frame = fx_rates.copy()
-    frame["as_of_date"] = pd.to_datetime(frame["as_of_date"], errors="coerce").dt.date
-    frame["rate"] = pd.to_numeric(frame["rate"], errors="coerce")
-    frame["base_currency"] = frame["base_currency"].fillna("").astype(str).str.upper().str.strip()
-    frame["quote_currency"] = frame["quote_currency"].fillna("").astype(str).str.upper().str.strip()
-    frame = frame.dropna(subset=["as_of_date", "rate"])
-    frame = frame[np.isfinite(frame["rate"]) & (frame["rate"] > 0) & (frame["as_of_date"] <= effective_as_of)]
-    if frame.empty:
-        return {}
-    lookup: dict[tuple[str, str], tuple[float, date]] = {}
-    for (base, quote), group in frame.groupby(["base_currency", "quote_currency"], sort=False):
-        latest = group.sort_values("as_of_date").iloc[-1]
-        lookup[(str(base), str(quote))] = (float(latest["rate"]), latest["as_of_date"])
-    return lookup
+        return None
+    snapshot = build_fx_rate_snapshot(fx_rates, decision_time=effective_as_of, known_at=effective_as_of, currency=currency)
+    if not snapshot.rates or snapshot.as_of_date is None:
+        return None
+    cross = fx_cross_rate(replace(snapshot, available=True), currency, base_currency)
+    return None if cross is None else (cross.rate, snapshot.as_of_date)

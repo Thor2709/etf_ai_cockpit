@@ -1,21 +1,27 @@
 {
   "allow_downgrades": false,
   "allow_other_status_changes": false,
-  "allowed_status_transitions": [],
-  "base_commit": "af1811d802b88dd6ed105f4ad7271fce8ff0f9d3",
-  "branch": "feat/pr3b-int-20261120",
-  "issue_ids": [],
+  "allowed_status_transitions": [
+    {
+      "from": "in_progress",
+      "issue_id": "ISSUE-0222",
+      "to": "integrated"
+    }
+  ],
+  "base_commit": "ec35cf47917f9523e3ecbcd7457769b36f379ef4",
+  "branch": "lc/issue-0222-complete-20261211",
+  "issue_ids": [
+    "ISSUE-0222"
+  ],
   "registry_migration": {
-    "added_issue_ids": [
-      "ISSUE-0214"
-    ],
-    "base_registry_sha256": "0077cfe3fbb9e1516c83305ea67040932e9b85820ab25855e6f645323c8ebdf2",
+    "added_issue_ids": [],
+    "base_registry_sha256": "50d37fbffa4057eb3f468097989a1830a7013cd57f58ea795fe4c4a9bc13f9cf",
     "generator": "scripts/generate_issue_registry.py",
-    "mode": "canonical_schema_and_intake",
-    "proposed_registry_sha256": "51e57208227307a3f4df178ab5aa308257f9344e83862ab33871db03163912ef",
-    "reason": "Register the planned forward nightly paper path issue ISSUE-0214 (build plan 2026-11-20); definition-only intake.",
+    "mode": "generation_base_and_status_transitions",
+    "proposed_registry_sha256": "2f7f5c753ee3baf496c4f405affab563251475a3f7e57328730016984c1f5ce7",
+    "reason": "Transition only ISSUE-0222 from in_progress to integrated; preserve dependencies, GitHub issue open state, external authority and execution_allowed=false.",
     "removed_issue_ids": [],
     "source_manifest_sha256": "6409f0f8047f1b558262f5970d9bde00fa18b8444adb4c68d53365f07a6eca89"
   },
-  "schema_version": "1.1"
+  "schema_version": "1.2"
 }

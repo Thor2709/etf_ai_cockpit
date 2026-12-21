@@ -13,6 +13,7 @@ from collections.abc import Collection
 from pathlib import Path
 
 import pandas as pd
+import pyarrow as pa
 
 from etf_cockpit.core.atomic_io import AtomicWriteRequest, atomic_write_group, parquet_payload, validate_parquet_file
 
@@ -28,6 +29,15 @@ def backfill_history_path(root: Path) -> Path:
     return Path(root) / BACKFILL_HISTORY_RELATIVE_PATH
 
 
+def _read(path: Path) -> pd.DataFrame:
+    """``pd.read_parquet``, then the freed Arrow buffers of the read go back to the system: the default pool kept them
+    (2.0 M log rows: 1.2 GB held for a 0.16 GB frame, measured 2026-12-11)."""
+
+    frame = pd.read_parquet(path)
+    pa.default_memory_pool().release_unused()
+    return frame
+
+
 def load_backfill_score_history(root: Path, provenances: Collection[str] = (BACKFILL_PROVENANCE,)) -> pd.DataFrame:
     """The backfill store, restricted to rows whose provenance is in ``provenances`` (fail closed otherwise).
 
@@ -37,7 +47,7 @@ def load_backfill_score_history(root: Path, provenances: Collection[str] = (BACK
     path = backfill_history_path(root)
     if not path.is_file():
         return pd.DataFrame()
-    frame = pd.read_parquet(path)
+    frame = _read(path)
     if frame.empty or "provenance" not in frame.columns:
         return pd.DataFrame()
     return frame.loc[frame["provenance"].astype(str).isin(set(provenances))].reset_index(drop=True)
@@ -49,7 +59,7 @@ def load_backfill_eligibility(root: Path, provenances: Collection[str] = (BACKFI
     path = Path(root) / BACKFILL_ELIGIBILITY_RELATIVE_PATH
     if not path.is_file():
         return pd.DataFrame()
-    frame = pd.read_parquet(path)
+    frame = _read(path)
     if frame.empty:
         return frame
     labels = frame["provenance"] if "provenance" in frame.columns else pd.Series(None, index=frame.index, dtype=object)

@@ -15,3 +15,4 @@ or `deprecated`.
 | [ADR-0070](../ADR-0070-product-scope-and-authority.md) | accepted | Product scope and staged authority |
 | [ADR-0008](ADR-0008-control-plane-observation-and-authority.md) | proposed | Derived execution view, exact ownership observations and evidence identity |
 | [ADR-0009](ADR-0009-forward-paper-path.md) | proposed | Forward nightly paper path |
+| [ADR-0010](ADR-0010-month-partitioned-price-store.md) | proposed | Month-partitioned price store behind one manifest |

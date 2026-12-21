@@ -266,7 +266,8 @@ def _sec_rows(instrument_id: str, universe: Any) -> list[NumberRow]:
     cik = universe.snapshots.get(instrument_id, {}).get("cik")
     insider = sec_evidence.insider_features(None, instrument_id, cik, when)["insider_net_open_market_shares"]
     return [
-        NumberRow("sue_revenue", "Revenue surprise (SUE)", "—" if sue is None else f"{sue:+.2f}", detail, reason, available=sue is not None),
+        NumberRow("sue_revenue", "Revenue surprise (SUE)", "—" if sue is None else f"{sue:+.2f}",
+                  detail if sue is None else f"{detail} · seasonal random walk with drift", reason, available=sue is not None),
         NumberRow("insider_net_open_market_shares", "Insider net open-market shares (90 d)",
                   "—" if insider.value is None else f"{insider.value:+,.0f}", "Form 4 · officers and directors · SEC EDGAR",
                   insider.reason, available=insider.status == "ok"),

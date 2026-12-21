@@ -24,6 +24,7 @@ from etf_cockpit.portfolio.benchmark_relative_diagnostics import build_relative_
 from etf_cockpit.portfolio.paper_trading import PaperLedger, PaperLedgerError
 from etf_cockpit.portfolio.performance_series import build_portfolio_performance_series
 from etf_cockpit.portfolio.valuation import PortfolioValuationError, build_daily_portfolio_snapshots, expected_session_dates
+from etf_cockpit.validation.inference import MINIMUM_OBSERVATIONS, mean_inference
 
 UNCONFIRMED_LABEL = "Unconfirmed advantage"
 REPLAY_LABEL = "conditional historical simulation"
@@ -110,8 +111,11 @@ def build_track_report(
     base = _unavailable(track.name, track.label, "No paper bot decision is recorded yet.")
     base["caveat"] = track.caveat
     base["survivorship_unverified"] = False
+    base["delisting_liquidations"], base["delisting_liquidation_value_eur"] = 0, 0.0
     base["as_of"] = bots._time_text(cutoff)
-    book = price_book if price_book is not None else execution.PriceBook.from_root(root, with_observations=track.name == "forward")
+    book = price_book if price_book is not None else execution.PriceBook.from_root(
+        root, with_observations=track.name == "forward", reconstructed=track.name == "replay",
+    )
     try:
         with TransactionalStore(track.store_root, read_only=True) as store:
             decisions = [dict(item.payload) for item in store.list(track.decision_type)]
@@ -129,14 +133,27 @@ def build_track_report(
         if item.get("fill_id") is not None and stamp is not None:
             key = str(item["fill_id"])
             recorded_fills[key] = min(stamp, recorded_fills.get(key, stamp))
+    stored = records
     records = [item for item in records if item.get("decision_id") in decision_ids
                and (stamp := bots._parse_timestamp(item.get("occurred_at") or item.get("recorded_at"))) is not None
                and stamp <= cutoff
                and ((recorded := bots._parse_timestamp(item.get("recorded_at"))) is None or recorded <= cutoff)]
+    # K15 (AUD-025.a): the size of the "last close before the delisting" assumption, one liquidation per bot and instrument.
+    # A liquidation is its own decision (its decision_id is the closure id), so it is read from the stored records.
+    bot_ids = {item.get("bot_id") for item in decisions}
+    sales = [item for item in stored if item.get("status") == "filled" and item.get("price_basis") == "last_pre_delisting_close"
+             and item.get("bot_id") in bot_ids and (stamp := bots._parse_timestamp(item.get("occurred_at") or item.get("recorded_at"))) is not None
+             and stamp <= cutoff and ((recorded := bots._parse_timestamp(item.get("recorded_at"))) is None or recorded <= cutoff)]
+    base["delisting_liquidations"] = len({(item["bot_id"], item["instrument_id"], item.get("delisting_date")) for item in sales})
+    base["delisting_liquidation_value_eur"] = float(sum(Decimal(str(item["traded_notional_eur"])) for item in sales if item.get("traded_notional_eur") is not None))
     if not decisions:
         return base
     if not book.usable:
         base["reason"] = book.error or "No benchmark sessions are available."
+        return base
+    book.preload(str(item["instrument_id"]) for item in records if item.get("instrument_id"))  # the instruments it prices
+    if book.error is not None:  # unusable rows of a priced instrument: as the whole-store book
+        base["reason"] = book.error
         return base
     frame, check = book.benchmark_check(cutoff)
     through = max((day for day in book.sessions if day < cutoff.date()), default=None)
@@ -385,7 +402,10 @@ def _series_fields(strategy: pd.DataFrame, benchmark: pd.DataFrame) -> dict[str,
                   == pd.to_numeric(right["external_flow"], errors="coerce").fillna(0.0).values).all())
     )
     wealth = [_number(value) for value in left["total_value"]]
-    bench = [_number(value) for value in right["total_value"]] if len(right) == len(left) else []
+    bench = (
+        [] if right["date"].duplicated().any()
+        else [_number(value) for value in right.set_index("date")["total_value"].reindex(left["date"])]
+    )
     relative = (
         [None if b is None or w is None or b <= 0 else w / b - 1.0 for w, b in zip(wealth, bench, strict=True)]
         if aligned else []
@@ -489,9 +509,14 @@ def _monthly_returns(snapshots: pd.DataFrame) -> pd.Series:
     frame["date"] = pd.to_datetime(frame["date"])
     returns = pd.to_numeric(frame["period_return"], errors="coerce")
     monthly = (1.0 + returns).groupby(frame["date"].dt.to_period("M")).prod(min_count=1) - 1.0
-    # A month with any missing daily return is not a complete observation.
-    complete = returns.notna().groupby(frame["date"].dt.to_period("M")).all()
-    return monthly[complete]
+    # A month with any missing daily return, or without a row for an exchange session between its first and last
+    # row, is not a complete observation.
+    month = frame["date"].dt.to_period("M")
+    complete = returns.notna().groupby(month).all()
+    sessions = frame.groupby(month)["date"].apply(
+        lambda days: expected_session_dates(days.min(), days.max(), "XETR").difference(pd.DatetimeIndex(days).normalize()).empty
+    )
+    return monthly[complete & sessions]
 
 
 def _uncertainty(strategy: pd.DataFrame | None, benchmark: pd.DataFrame | None, config: Mapping[str, Any]) -> dict[str, Any]:
@@ -503,7 +528,11 @@ def _uncertainty(strategy: pd.DataFrame | None, benchmark: pd.DataFrame | None, 
     result: dict[str, Any] = {
         "status": "unavailable", "verdict": UNCONFIRMED_LABEL, "months": 0, "minimum_months": minimum, "confidence": confidence,
         "mean_monthly_relative_return": None, "standard_error": None, "lower": None, "upper": None, "bands": [],
-        "method": "calendar-month clusters of the paired relative return (bot / VWCE shadow - 1); partial first and current months excluded",
+        "interval": "two_sided",
+        "standard_error_basis": "ar1_adjusted_student_t",
+        "bands_basis": "retrospective_pointwise_full_sample_volatility_independent_months_not_a_forecast",
+        "method": "calendar-month clusters of the paired relative return (bot / VWCE shadow - 1), AR(1)-adjusted Student t interval; "
+                  "partial first and current months excluded",
         "reason": "No paired monthly returns yet.",
     }
     if strategy is None or benchmark is None:
@@ -525,12 +554,17 @@ def _uncertainty(strategy: pd.DataFrame | None, benchmark: pd.DataFrame | None, 
     if len(paired) < max(2, minimum):
         result["reason"] = f"Only {len(paired)} complete calendar months; at least {max(2, minimum)} are needed."
         return result
+    inference = mean_inference(paired.to_numpy(float))
+    if inference.status != "available":
+        result["reason"] = (
+            f"Only {len(paired)} complete calendar months; at least {max(MINIMUM_OBSERVATIONS, minimum)} are needed."
+            if len(paired) < MINIMUM_OBSERVATIONS else f"The interval is unavailable: {inference.reason}."
+        )
+        return result
+    level = 0.5 + confidence / 2.0
+    mean, error, lower, upper = inference.mean, inference.standard_error, inference.lower(level), inference.upper(level)
     logs = paired.map(lambda value: math.log1p(value))
-    mean = float(paired.mean())
-    deviation = float(paired.std(ddof=1))
-    error = deviation / math.sqrt(len(paired))
-    critical = _t_value(len(paired) - 1, confidence)
-    lower, upper = mean - critical * error, mean + critical * error
+    critical = _t_value(len(paired) - 1, confidence)  # the bands keep the independent-months formula
     log_deviation = float(logs.std(ddof=1))
     cumulative = 0.0
     bands = []

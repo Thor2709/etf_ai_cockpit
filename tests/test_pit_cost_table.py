@@ -128,13 +128,15 @@ def test_rank_validation_replays_with_the_built_table(tmp_path) -> None:
     ])
     prices.to_parquet(tmp_path / "prices.parquet")
     times, _ = window_decision_times(prices.rename(columns={"etf_id": "instrument_id"}), 1, step_sessions=21,
-                                     holding_period_sessions=21)
+                                     holding_period_sessions=21, execution_delay_sessions=1)
     pd.DataFrame([
         {"instrument_id": f"I{i}", "valid_from": "2022-01-01", "valid_to": None, "known_at": f"{day.date()}T00:00:00Z",
          "snapshot_date": day.date().isoformat(), "snapshot_complete": True}
         for i in range(_MEMBERS) for day in days
     ]).to_csv(tmp_path / "membership.csv", index=False)
-    pd.DataFrame([{"decision_date": text[:10], "net_return": 0.0001} for text in times]).to_csv(tmp_path / "cash.csv", index=False)
+    from tests.test_decision_rank_validation import _window_cash_rows
+
+    _window_cash_rows(prices, times, 21).to_csv(tmp_path / "cash.csv", index=False)
     table, _ = build_pit_cost_table(prices, None, load_config(), order_value_eur=1000.0)
     table.to_parquet(tmp_path / "costs.parquet")
 

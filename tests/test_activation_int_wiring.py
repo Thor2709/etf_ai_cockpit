@@ -85,7 +85,7 @@ def test_int06_stock_page_shows_the_revenue_surprise_known_at_the_decision_time(
 
     event = {
         "quarter_end": "2026-06-30", "sec_receipt_time": "2026-07-30T20:15:00+00:00", "exact_acceptance": True,
-        "features": {"sue_revenue": {"status": "available", "value": 1.5, "available_at": "2026-08-05T14:00:00+00:00", "inputs": {}},
+        "features": {"sue_revenue_v2": {"status": "available", "value": 1.5, "available_at": "2026-08-05T14:00:00+00:00", "inputs": {}},
                      "filing_reaction_3s": {"status": "unavailable", "reason": "T:entry_close_missing"}},
     }
     with BitemporalStore(tmp_path) as store:

@@ -130,7 +130,8 @@ def test_import_writes_only_the_reference_files_and_no_price_or_settings_file(tm
     reference = tmp_path / "data" / "reference"
     assert sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*")
                   if p.is_file() and not p.name.startswith(".atomic")) == [
-        "data/reference/vwce_proxy_vwrl_as.json", "data/reference/vwce_proxy_vwrl_as.parquet"]
+        "data/reference/vwce_proxy_vwrl_as.json", "data/reference/vwce_proxy_vwrl_as.parquet",
+        "data/reference/vwce_proxy_vwrl_as_quarantine.parquet"]  # B-16: a clean import writes an empty quarantine file
     assert written == reference / "vwce_proxy_vwrl_as.parquet"
     stored = pd.read_parquet(written)
     manifest = json.loads((reference / "vwce_proxy_vwrl_as.json").read_text(encoding="utf-8"))
@@ -235,10 +236,11 @@ def _proxy_history() -> pd.DataFrame:
     )
 
 
-def _rank_report(root: Path, benchmark_id: str, inputs: dict[str, Path]) -> dict[str, object]:
+def _rank_report(root: Path, benchmark_id: str, inputs: dict[str, Path], reconstructed: bool = False) -> dict[str, object]:
     from etf_cockpit.application.rank_validation_service import build_rank_validation_report
 
-    return build_rank_validation_report(root=root, years=(1,), benchmark_id=benchmark_id, **inputs)
+    return build_rank_validation_report(
+        root=root, years=(1,), benchmark_id=benchmark_id, reconstructed_pit=reconstructed, **inputs)
 
 
 def _text(report: dict[str, object]) -> str:
@@ -253,13 +255,14 @@ def test_stored_rank_report_uses_eur_for_stock_and_benchmark(tmp_path, monkeypat
     inputs = _rank_inputs(tmp_path)
     path = inputs["prices_path"]
     prices = pd.read_parquet(path)
-    times, _ = window_decision_times(prices, 1, step_sessions=21, holding_period_sessions=21)
+    times, _ = window_decision_times(prices, 1, step_sessions=21, holding_period_sessions=21, execution_delay_sessions=1)
     first = times[0]
     session = first[:10]
-    target = sorted(set(prices.loc[prices["date"].gt(session), "date"]))[20]
+    later = sorted(set(prices.loc[prices["date"].gt(session), "date"]))
+    entry_session, target = later[0], later[21]  # trade at the close of the first session after the cut-off
     prices.loc[prices["instrument_id"].eq("I1"), "currency"] = "USD"
     for instrument, entry, exit_ in (("I0", 100.0, 105.0), ("I1", 100.0, 110.0)):
-        prices.loc[prices["instrument_id"].eq(instrument) & prices["date"].eq(session), "adjusted_close"] = entry
+        prices.loc[prices["instrument_id"].eq(instrument) & prices["date"].eq(entry_session), "adjusted_close"] = entry
         prices.loc[prices["instrument_id"].eq(instrument) & prices["date"].eq(target), "adjusted_close"] = exit_
     prices.to_parquet(path)
 
@@ -277,8 +280,8 @@ def test_stored_rank_report_uses_eur_for_stock_and_benchmark(tmp_path, monkeypat
     def capture(evidence, memberships, prices, costs, benchmark, *args, **kwargs):
         cut = pd.Timestamp(first)
         end = date.fromisoformat(target)
-        outcome = kwargs["inputs"].forward_returns([("I1", first, cut, end)])
-        seen.append((outcome[("I1", first, end)], benchmark.set_index("decision_date").loc[session, "net_return"]))
+        outcome = kwargs["inputs"].forward_returns([("I1", first, cut, date.fromisoformat(entry_session), end)])
+        seen.append((outcome[("I1", first, date.fromisoformat(entry_session), end)], benchmark.set_index("decision_date").loc[session, "net_return"]))
         return original(evidence, memberships, prices, costs, benchmark, *args, **kwargs)
 
     monkeypatch.setattr(service, "run_stored_rank_validation", capture)
@@ -305,17 +308,20 @@ def test_rank_validation_vwce_comparator_uses_the_proxy_and_fails_closed_to_stor
     pd.read_parquet(bad).assign(adjusted_close=lambda frame: frame["adjusted_close"] * 1.01).to_parquet(bad)
     vwce, other = _rank_inputs(tmp_path), _rank_inputs(tmp_path, "VWCX")
 
-    used = _rank_report(with_proxy, "VWCE", vwce)  # check 1: decision dates before the splice get proxy returns
-    times, _ = window_decision_times(pd.read_parquet(vwce["prices_path"]), 1, step_sessions=21, holding_period_sessions=21)
+    used = _rank_report(with_proxy, "VWCE", vwce, True)  # check 1: decision dates before the splice get proxy returns
+    times, _ = window_decision_times(pd.read_parquet(vwce["prices_path"]), 1, step_sessions=21, holding_period_sessions=21,
+                                 execution_delay_sessions=1)
     before = sum(text[:10] < "2019-07-29" for text in times)
     assert before > 0 and used["benchmark_proxy"]["status"] == "used"
-    assert used["windows"][0]["benchmark_proxy"] == {"proxy_source_id": "VWRL.AS", "proxy_decision_dates": before}
+    assert used["windows"][0]["benchmark_proxy"] == {
+        "proxy_source_id": "VWRL.AS", "proxy_decision_dates": before, "pit_basis": "reconstructed"}
 
-    baseline = _text(_rank_report(with_proxy, "VWCX", other)).replace("VWCX", "VWCE")  # stored rows only
-    assert _text(_rank_report(without, "VWCX", other)).replace("VWCX", "VWCE") == baseline  # check 3: other ids unchanged
+    baseline = _text(_rank_report(with_proxy, "VWCX", other, True)).replace("VWCX", "VWCE")  # stored rows only
+    assert _text(_rank_report(without, "VWCX", other, True)).replace("VWCX", "VWCE") == baseline  # check 3: other ids unchanged
     for root, reason in ((without, "proxy_file_missing"), (tampered, "proxy_hash_mismatch")):  # check 2
-        report = _rank_report(root, "VWCE", vwce)
-        assert report.pop("benchmark_proxy") == {"status": "unavailable", "reason": reason, "proxy_source_id": "VWRL.AS"}
+        report = _rank_report(root, "VWCE", vwce, True)
+        assert report.pop("benchmark_proxy") == {
+            "status": "unavailable", "reason": reason, "proxy_source_id": "VWRL.AS", "pit_basis": "reconstructed"}
         assert _text(report) == baseline
 
     import pyarrow
@@ -359,10 +365,14 @@ def test_rank_validation_proxy_keeps_the_stored_calendar_and_serves_only_pre_spl
 
     monkeypatch.setattr(service, "run_stored_rank_validation", capture)
     late = _rank_inputs(tmp_path, own_known="2026-11-03T12:20:00Z")  # own rows fetched long after their sessions
-    report = _rank_report(root, "VWCE", late)
-    dates = seen[0]["decision_date"]
-    assert dates.lt("2019-07-29").all()  # no post-splice date takes a stale proxy row as its entry
-    assert report["windows"][0]["benchmark_proxy"]["proxy_decision_dates"] == len(dates) > 0
+    strict = _rank_report(root, "VWCE", late)  # T-B16 (CONSOL-066): a strict run never uses the proxy; its own rows are outcomes (T-D02)
+    assert strict["benchmark_proxy"] == {
+        "status": "unavailable", "reason": "proxy_requires_reconstructed_pit", "proxy_source_id": "VWRL.AS"}
+    assert "benchmark_proxy" not in strict["windows"][0] and seen[0]["decision_date"].ge("2019-07-29").all()
+    report = _rank_report(root, "VWCE", late, True)  # T-B16 (CONSOL-066): the proxy serves pre-splice dates in the reconstructed run
+    dates = seen[1]["decision_date"]
+    assert dates.lt("2019-07-29").sum() > 0  # the proxy serves pre-splice dates only (a post-splice date takes no stale proxy row)
+    assert report["windows"][0]["benchmark_proxy"]["proxy_decision_dates"] == dates.lt("2019-07-29").sum()
 
 
 def test_rank_validation_reconstructed_pit_gives_evidence_for_late_stamps_and_reads_etf_id(tmp_path: Path, monkeypatch) -> None:
@@ -394,7 +404,9 @@ def test_rank_validation_reconstructed_pit_gives_evidence_for_late_stamps_and_re
 
     stored = report(by_instrument, False)
     assert stored["price_known_at_basis"] == "stored_known_at_column_required" and "pit_basis" not in stored
-    assert seen_runs[-1][0].empty and seen_runs[-1][1]["decision_date"].lt("2019-07-29").all()  # nothing known before 2026
+    # T-B16 (CONSOL-066), T-D02 (REAUDIT-033): the strict run has no proxy; the comparator entry is an outcome, so own late rows serve post-splice dates
+    assert seen_runs[-1][0].empty and seen_runs[-1][1]["decision_date"].ge("2019-07-29").all()  # nothing known before 2026
+    assert stored["benchmark_proxy"]["reason"] == "proxy_requires_reconstructed_pit"
     rebuilt = report(by_instrument, True)
     assert rebuilt["price_known_at_basis"] == "reconstructed_session_close" and rebuilt["pit_basis"] == "reconstructed"
     evidence, benchmark = seen_runs[-1]

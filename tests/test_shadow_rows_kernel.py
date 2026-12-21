@@ -70,7 +70,9 @@ def test_kernel_matches_the_python_close_on_path(name) -> None:
         want = market_inputs(bars, None, "USD", when, pd.DataFrame(), config)
         got = market_inputs(bars, None, "USD", when, pd.DataFrame(), config, prepared)
         assert got == want, (name, end, when)
-        assert (prepared is None) == (want.price_date is None), (name, end, when)
+        # T-R03 (J-13): no price date also when the newest price is older than the age limit (that reason names it)
+        stale = "business days before the decision time" in (want.unavailable_reason or "")
+        assert (prepared is None) == (want.price_date is None and not stale), (name, end, when)
 
 
 @pytest.mark.parametrize("late_column", ("known_at", "available_at"))

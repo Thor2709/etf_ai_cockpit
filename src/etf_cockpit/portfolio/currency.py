@@ -68,7 +68,7 @@ def project_portfolio_currency(
         rate_label = "Identity currency projection; no FX rate required. Informational and non-executable."
         rate_legs: tuple[object, ...] = ()
     else:
-        snapshot = build_fx_rate_snapshot(fx_rates, decision_time=decision_time)
+        snapshot = build_fx_rate_snapshot(fx_rates, decision_time=decision_time, currency=source_currency)
         cross_rate = fx_cross_rate(snapshot, source_currency, target)
         if cross_rate is None:
             reason = snapshot.reason or f"No consistent point-in-time FX reference path is available from {source_currency} to {target}."

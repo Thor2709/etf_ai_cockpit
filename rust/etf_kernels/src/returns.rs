@@ -8,7 +8,9 @@ use pyo3::prelude::*;
 
 /// Rows sorted by (`key`, input order); a row passes when `keep[id]`, `day <= cut_day` and `known <= cut_stamp`;
 /// only rows before `end` are read (the caller proves no later row passes). The calendar is the distinct keys of
-/// passing rows; per (key, id) the value is the close of the last passing row. A ratio row divides each kept id's
+/// passing rows; per (key, id) the value is the close of the passing row with the largest `known` (the last in input
+/// order among equal `known`; rows of a key arrive in `known` order). A NaN close is a value: a withdrawal. Two
+/// passing rows with the largest `known` and different closes (bit patterns) give NaN. A ratio row divides each kept id's
 /// value by its value on the previous calendar key; a ratio that is not finite and > 0 is NaN, and rows without
 /// any such ratio are dropped. Returns the last `window` rows (all when 0), oldest first, as one sorted row
 /// position per key and the ratios (rows x kept ids, kept ids in id order).
@@ -48,12 +50,18 @@ pub fn trailing_price_ratios<'py>(
     let read = |from: usize| -> Option<(usize, usize, Vec<f64>)> {
         let top = (0..from).rev().find(|&r| passes(r))?;
         let mut values = vec![f64::NAN; k];
+        let mut decided: Vec<Option<(i64, u64)>> = vec![None; k]; // (known, close bits) of the row that decides the slot
         let mut low = top;
         loop {
             if passes(low) {
-                let slot = &mut values[column[id[low] as usize]];
-                if slot.is_nan() {
-                    *slot = close[low]; // the first seen from the top is the last passing row in input order
+                let c = column[id[low] as usize];
+                match decided[c] {
+                    None => {
+                        decided[c] = Some((known[low], close[low].to_bits())); // the first seen from the top decides
+                        values[c] = close[low];
+                    }
+                    Some((stamp, bits)) if stamp == known[low] && bits != close[low].to_bits() => values[c] = f64::NAN,
+                    Some(_) => {}
                 }
             }
             if low == 0 || key[low - 1] != key[top] {

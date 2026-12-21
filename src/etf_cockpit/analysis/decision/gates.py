@@ -140,6 +140,8 @@ def critical_asset_class(asset_type: object, business_model: object = None) -> s
 
     model = str(business_model or "").strip().casefold().replace("-", "_").replace(" ", "_")
     kind = str(asset_type or "").strip().casefold().replace("-", "_").replace(" ", "_")
+    if kind in _STOCK_TYPES and kind != "certificate" and model == "bank":
+        return "BANK_STOCK"  # joint-stock bank: capital gate of BANK, owner claim by shares like STOCK (AUD-019.b)
     if kind in {"equity_certificate", "ec", "egenkapitalbevis"} or model in _BANK_MODELS:
         return "BANK"
     if kind == "etf":

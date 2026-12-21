@@ -28,6 +28,10 @@ from etf_cockpit.data.statement_normalisation import statement_coverage, stateme
 
 CAPITAL_ALLOCATION_SCHEMA_VERSION = "capital_allocation.v1"
 _FINANCIAL_SECTORS = frozenset({"bank", "banks", "insurance", "insurer", "financial", "financials"})
+_SHAREHOLDER_YIELD_LIMITATION = (
+    "cash distributions less cash issuance; shares issued without cash (share-based pay, share-settled acquisitions) "
+    "are not included; read with the share-count roll-forward"
+)
 _CASH_METRICS = (
     "cash_from_operations",
     "cash_from_investing",
@@ -468,6 +472,8 @@ def _period_analysis(
         metrics["shareholder_yield"]["source_timing_limitation"] = (
             "Exact payout or market-input source timing is incomplete."
         )
+    if not metrics["shareholder_yield"]["limitation"]:
+        metrics["shareholder_yield"]["limitation"] = _SHAREHOLDER_YIELD_LIMITATION
 
     buyback_vs_issuance = None
     offset_reason = _missing_reason(buyback, _metric_value(flow_rows, "stock_based_compensation"), issuance, fallback="buyback_sbc_and_issuance_not_separately_reported")
@@ -492,11 +498,15 @@ def _period_analysis(
         "buybacks_vs_sbc_issuance", buyback_vs_issuance,
         "gross_buybacks - (stock_based_compensation + equity_issuance)",
         period, currency=offset_currency, denominator="none",
-        sign_convention="positive means gross buybacks exceed separately reported SBC plus equity issuance; zero means offset",
+        sign_convention=(
+            "positive means gross buybacks exceed separately reported SBC plus equity issuance; zero means offset"
+            "; grant-date expense and repurchase cash buy different share numbers"
+        ),
         source_ids=_sources(buyback, sbc, issuance), status=offset_status,
         limitation=offset_reason, unit="currency",
         source_provenance=_merge_source_provenance(buyback, sbc, issuance),
     )
+    metrics["buybacks_vs_sbc_issuance"]["interpretation"] = "monetary_comparison_not_share_count_neutrality"
     metrics["buybacks_vs_sbc_issuance"]["source_timing_status"] = (
         "available"
         if _source_timing_complete(metrics["buybacks_vs_sbc_issuance"].get("source_provenance", ()))
@@ -628,7 +638,9 @@ def _equity_reconciliation(flow_rows: pd.DataFrame, point_rows: pd.DataFrame, pr
     previous = _metric_value(previous_rows, "equity")
     required_names = ("net_income", "other_comprehensive_income", "dividends", "gross_buybacks", "equity_issuance", "stock_based_compensation")
     items = [_metric_value(flow_rows, name) for name in required_names]
-    currency, reason = _common_currency(current, previous, *items)
+    other = _metric_value(flow_rows, "other_equity_movements")
+    other_reported = other["value"] is not None
+    currency, reason = _common_currency(current, previous, *items, *((other,) if other_reported else ()))
     if current["value"] is None or previous["value"] is None or any(item["value"] is None for item in items):
         status, residual = "unavailable", None
         reason = reason or _missing_reason(current, previous, *items, fallback="equity_roll_forward_components_missing")
@@ -636,20 +648,24 @@ def _equity_reconciliation(flow_rows: pd.DataFrame, point_rows: pd.DataFrame, pr
         status, residual = "unavailable", None
     else:
         net_income, oci, dividends, buybacks, issuance, sbc = (float(item["value"]) for item in items)
-        expected_change = net_income + oci - dividends - buybacks + issuance + sbc
+        expected_change = net_income + oci - dividends - buybacks + issuance + sbc + (float(other["value"]) if other_reported else 0.0)
         residual = (float(current["value"]) - float(previous["value"])) - expected_change
-        status = "passed" if math.isclose(residual, 0.0, rel_tol=1e-8, abs_tol=0.01) else "failed"
-        reason = "" if status == "passed" else "equity_statement_does_not_reconcile_to_reported_changes"
+        if math.isclose(residual, 0.0, rel_tol=1e-8, abs_tol=0.01):
+            status, reason = "passed", ""
+        elif other_reported:
+            status, reason = "failed", "equity_statement_does_not_reconcile_to_reported_changes"
+        else:  # Non-controlling-interest deals, share-settled acquisitions and restatements are not in the model.
+            status, reason = "unexplained_residual", "other_equity_movements_not_reported"
     return _check_record(
         "equity_roll_forward", status,
-        "closing_equity - prior_equity = net_income + other_comprehensive_income - dividends - gross_buybacks + equity_issuance + stock_based_compensation",
-        period, residual, currency, _sources(current, previous, *items), reason,
+        "closing_equity - prior_equity = net_income + other_comprehensive_income - dividends - gross_buybacks + equity_issuance + stock_based_compensation + other_equity_movements (when reported)",
+        period, residual, currency, _sources(current, previous, *items, *((other,) if other_reported else ())), reason,
     )
 
 
 def _share_reconciliation(flow_rows: pd.DataFrame, point_rows: pd.DataFrame, previous_rows: pd.DataFrame, *, period: str, action_evidence: Mapping[str, object]) -> dict[str, object]:
     checks: list[tuple[str, dict[str, object], dict[str, object]]] = [
-        ("shares_outstanding", _first_metric_value(point_rows, ("shares_outstanding", "basic_shares")), _first_metric_value(previous_rows, ("shares_outstanding", "basic_shares"))),
+        ("shares_outstanding", _metric_value(point_rows, "shares_outstanding"), _metric_value(previous_rows, "shares_outstanding")),
     ]
     discrepancies: list[float] = []
     source_items: list[dict[str, object]] = []
@@ -661,7 +677,8 @@ def _share_reconciliation(flow_rows: pd.DataFrame, point_rows: pd.DataFrame, pre
                 "share_count_roll_forward", "unavailable",
                 "current_shares - prior_shares * split_factor = shares_issued - shares_repurchased",
                 period, None, "shares", _sources(current, previous, issued, repurchased),
-                "share_issuance_or_repurchase_and_corporate_action_evidence_required",
+                "point_in_time_share_count_required" if current["value"] is None or previous["value"] is None
+                else "share_issuance_or_repurchase_and_corporate_action_evidence_required",
             )
         factor = float(action_evidence["split_factor"])
         residual = (float(current["value"]) - float(previous["value"]) * factor) - (float(issued["value"]) - float(repurchased["value"]))

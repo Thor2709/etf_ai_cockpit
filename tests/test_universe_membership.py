@@ -142,6 +142,13 @@ def test_membership_frame_is_point_in_time_and_replays_rank_validation(tmp_path:
                     "adjusted_close": 102.0,
                     "delisted": False,
                 },
+                {  # the exit session: entry at the close of the first session after the cut-off (2024-01-02)
+                    "instrument_id": instrument_id,
+                    "date": date(2024, 1, 4),
+                    "known_at": _known(4, 23),
+                    "adjusted_close": 103.0,
+                    "delisted": False,
+                },
             ]
         )
     policy = replace(
@@ -152,13 +159,17 @@ def test_membership_frame_is_point_in_time_and_replays_rank_validation(tmp_path:
         bottom_n=1,
         minimum_decision_dates=1,
     )
+    window = {
+        "decision_date": "2024-01-01", "forward_window_start": "2024-01-02", "forward_window_end": "2024-01-04",
+        "currency": "EUR", "return_basis": "simple_total_return",
+    }
     replay = replay_rank_panel(
         pd.DataFrame(evidence_rows),
         memberships,
         pd.DataFrame(price_rows),
         pd.DataFrame(costs_rows),
-        pd.DataFrame([{"decision_date": "2024-01-01", "net_return": 0.001}]),
-        pd.DataFrame([{"decision_date": "2024-01-01", "net_return": 0.0001}]),
+        pd.DataFrame([{**window, "net_return": 0.001, "comparator_id": "bench"}]),
+        pd.DataFrame([{**window, "net_return": 0.0001, "comparator_id": "cash"}]),
         [cutoff],
         policy=policy,
     )

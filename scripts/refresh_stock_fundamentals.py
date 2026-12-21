@@ -46,8 +46,26 @@ def main() -> int:
     print(f"rows added: {report.rows_added}; instruments without data: {len(report.failures)}")
     for key, reason in report.failures.items():
         print(f"  {key}: {reason}")
+    if report.statements_rule:
+        print(report.statements_rule)
     if report.heavy_failure:
         print(f"refresh not complete, run it again: {report.heavy_failure}")
+    if provider is not None and (chain is None or "sec_edgar" in chain):
+        try:  # fix 5: the balance-sheet face of each new 10-K / 10-Q, read once (its errors never change the exit code)
+            from datetime import date, timedelta
+
+            from etf_cockpit.data.sec_balance_face import cik_targets, refresh_balance_faces
+
+            added = refresh_balance_faces(provider, cik_targets(only_ids=only), since=date.today() - timedelta(days=400), progress=print)
+            print(f"balance-sheet face rows added: {added}")
+            from etf_cockpit.data.sec_balance_face import refresh_cover_shares
+            from etf_cockpit.data.stock_fundamentals import load_stock_config
+
+            terms = (load_stock_config().get("sources", {}) or {}).get("share_class_terms") or {}
+            added = refresh_cover_shares(provider, cik_targets(only_ids=only), terms, since=date.today() - timedelta(days=400))
+            print(f"per-class cover share rows added: {added}")
+        except Exception as exc:
+            print(f"balance-sheet faces not refreshed: {type(exc).__name__}: {str(exc)[:160]}")
     if only is None and chain is None:
         try:
             from etf_cockpit.application.data_service import DataService

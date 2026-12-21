@@ -240,7 +240,8 @@ def test_currency_mismatch_is_graded_and_hedge_aware() -> None:
         decision_etf._add_currency_metric(evidence, definitions, look_through, context)
         return evidence["currency_mismatch"].raw_value if "currency_mismatch" in evidence else None
 
-    assert mismatch(_context(trading_currency="USD")) == pytest.approx(0.3)  # graded, not a 0/1 cliff
+    # T-K10 (AUD-020.a): measured against the base currency (EUR), so the USD listing equals the EUR listing (was 0.3).
+    assert mismatch(_context(trading_currency="USD")) == pytest.approx(0.7)  # graded, not a 0/1 cliff
     assert mismatch(_context(trading_currency="EUR")) == pytest.approx(0.7)
     assert mismatch(_context(trading_currency="EUR", hedging_currency="EUR")) == 0.0  # hedged class not penalised
     assert mismatch(_context(trading_currency="EUR", hedging_currency="GBP")) == 1.0

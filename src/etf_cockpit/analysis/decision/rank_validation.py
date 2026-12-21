@@ -12,7 +12,7 @@ explicit ``known_at`` is no later than that cutoff.
 from __future__ import annotations
 
 from bisect import bisect_right
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -21,7 +21,7 @@ import hashlib
 import json
 import math
 from pathlib import Path
-from statistics import NormalDist, fmean, stdev
+from statistics import fmean
 import threading
 from typing import Any
 
@@ -31,6 +31,7 @@ import pandas as pd
 import yaml
 
 from etf_cockpit.core.paths import CONFIG_DIR
+from etf_cockpit.data.provenance import sha256_dataframe
 
 from etf_cockpit.features.forecast_lab import build_walk_forward_splits
 from etf_cockpit.models.monitoring import (
@@ -41,10 +42,12 @@ from etf_cockpit.models.monitoring import (
 )
 from etf_cockpit.portfolio.costs import COST_MODEL_ID
 from etf_cockpit.portfolio.factor_risk import build_factor_risk_report
-from etf_cockpit.validation.protocol import ValidationSpec, _paired_block_bootstrap
+from etf_cockpit.validation.inference import mean_inference
 
 
 _DEFAULT_POLICY_PATH = CONFIG_DIR / "decision_cutover_v1.yaml"
+_COST_BASES = ("turnover", "per_decision")
+_MAX_SESSION_SHIFT_DAYS = 4  # a holiday (with its weekend) without an own close: the nearest own close inside the window
 _DEFAULT_DOMAIN_PATH = CONFIG_DIR / "decision_domains_v1.yaml"
 _DEFAULT_OPPORTUNITY_PATH = CONFIG_DIR / "decision_opportunity_v1.yaml"
 _FEATURE_COLUMNS = {
@@ -55,6 +58,7 @@ _FEATURE_COLUMNS = {
     "risk": "risk_score",
 }
 _REPLAY_RANKERS = {"QV", "QVM", "v3"}
+_SEALED_HOLDOUT = {"status": "sealed", "reason": "holdout_not_released"}
 _CUTOVER_CONSUMERS = {"screener", "score_history", "instrument_detail"}
 _MEMBERSHIP_COLUMNS = {
     "instrument_id",
@@ -83,6 +87,7 @@ class RankerSpec:
     version: str
     weights: Mapping[str, float] = field(default_factory=dict)
     score_column: str | None = None
+    eligibility_column: str | None = None  # a member whose value here is not true is not in this ranker's cross-section
 
 
 @dataclass(frozen=True)
@@ -92,6 +97,7 @@ class RankValidationPolicy:
     version: str
     checksum: str
     holding_period_sessions: int
+    execution_delay_sessions: int
     minimum_universe_support: int
     top_n: int
     bottom_n: int
@@ -103,6 +109,9 @@ class RankValidationPolicy:
     drift_minimum_observations: int
     drift_alert_threshold: float
     rankers: Mapping[str, RankerSpec]
+    # "turnover": the top/bottom-N net return pays half the round trip per side on the weight traded against the
+    # previous decision's names; "per_decision": every decision pays the full round trip on every name
+    cost_basis: str
 
 
 @dataclass(frozen=True)
@@ -133,6 +142,8 @@ class RankValidationReport:
     replay_config_hashes: Mapping[str, str]
     reason: str | None = None
     execution_allowed: bool = False
+    holdout_release: tuple[str, ...] = ()  # rankers whose holdout metrics are computed; the others are sealed (IT-046)
+    replay_rows_sha256: str = ""  # digest of all replay rows; the validation_id depends on it (REAUDIT-036)
 
 
 @dataclass(frozen=True)
@@ -223,6 +234,7 @@ def _rank_validation_policy_for_content(content: bytes) -> RankValidationPolicy:
         version=version,
         checksum=checksum,
         holding_period_sessions=_positive_int(replay.get("holding_period_sessions")),
+        execution_delay_sessions=_positive_int(replay.get("execution_delay_sessions")),
         minimum_universe_support=_positive_int(replay.get("minimum_universe_support")),
         top_n=_positive_int(validation.get("top_n")),
         bottom_n=_positive_int(validation.get("bottom_n")),
@@ -234,7 +246,14 @@ def _rank_validation_policy_for_content(content: bytes) -> RankValidationPolicy:
         drift_minimum_observations=_positive_int(monitoring.get("minimum_observations")),
         drift_alert_threshold=_positive_number(monitoring.get("alert_threshold")),
         rankers=rankers,
+        cost_basis=_cost_basis(validation.get("cost_basis", "turnover")),
     )
+
+
+def _cost_basis(value: object) -> str:
+    if value not in _COST_BASES:
+        raise ValueError(f"validation.cost_basis must be one of {_COST_BASES}")
+    return str(value)
 
 
 @dataclass(frozen=True)
@@ -284,7 +303,7 @@ class ReplayInputs:
         self._price_stamps: tuple[pd.Series, pd.Series] | None = None
         self._sessions: list[date] | None = None
         self._positions: dict[object, np.ndarray] | None = None
-        self._forward: dict[tuple[str, str, date | None], tuple[float | None, str]] = {}
+        self._forward: dict[tuple[str, str, date | None, date | None], tuple[float | None, str]] = {}
         self._factor_prices: _FactorPrices | None = None
         self._lock = threading.RLock()  # window threads share the object: each part is parsed once
 
@@ -296,6 +315,9 @@ class ReplayInputs:
                 frame["_known_at"] = _map_repeated(frame["known_at"], _aware_timestamp)
                 frame["_valid_from"] = _map_repeated(frame["valid_from"], _date_value)
                 frame["_valid_to"] = _map_repeated(frame["valid_to"], _optional_date_value)
+                frame["_valid_to_invalid"] = [
+                    not _blank(raw) and parsed is None for raw, parsed in zip(frame["valid_to"], frame["_valid_to"])
+                ]
                 frame["_snapshot_date"] = _map_repeated(frame["snapshot_date"], _date_value)
                 self._snapshots = frame, frame.groupby("_snapshot_date", sort=False).indices
             return self._snapshots
@@ -318,7 +340,9 @@ class ReplayInputs:
             return self._sessions
 
     def factor_prices(self) -> _FactorPrices:
-        """Price rows usable for factor returns, sorted by (date, input order), as kernel arrays."""
+        """Price rows usable for factor returns, sorted by (date, ``known_at``, input order), as kernel arrays.
+
+        A close that is not finite or not positive stays as NaN: a withdrawal the kernel must not read past."""
         with self._lock:
             if self._factor_prices is None:
                 known, dates = self._stamps()
@@ -326,12 +350,10 @@ class ReplayInputs:
                 close = pd.to_numeric(self.prices["adjusted_close"], errors="coerce")
                 ids = self.prices["instrument_id"]
                 close_arr = close.to_numpy(dtype=float, na_value=np.nan)
-                usable = np.flatnonzero(
-                    (known.notna() & dates.notna() & key.notna() & ids.notna()).to_numpy()
-                    & np.isfinite(close_arr)
-                    & (close_arr > 0.0)
-                )
-                order = usable[np.argsort(pd.DatetimeIndex(key.iloc[usable]).asi8, kind="stable")]
+                close = pd.Series(np.where(np.isfinite(close_arr) & (close_arr > 0.0), close_arr, np.nan), index=close.index)
+                usable = np.flatnonzero((known.notna() & dates.notna() & key.notna() & ids.notna()).to_numpy())
+                stamps = _map_repeated(known.iloc[usable], lambda stamp: stamp.value).to_numpy(np.int64)
+                order = usable[np.lexsort((stamps, pd.DatetimeIndex(key.iloc[usable]).asi8))]  # stable: ties keep input order
                 codes, names = pd.factorize(ids.iloc[order], sort=True)
                 self._factor_prices = _FactorPrices(
                     pd.DatetimeIndex(key.iloc[order]),
@@ -344,17 +366,20 @@ class ReplayInputs:
             return self._factor_prices
 
     def forward_returns(
-        self, queries: Sequence[tuple[str, str, pd.Timestamp, date | None]],
-    ) -> dict[tuple[str, str, date | None], tuple[float | None, str]]:
-        """Forward return per (instrument, cut-off text, cut-off, target session); missing ones in one call per instrument."""
+        self, queries: Sequence[tuple[str, str, pd.Timestamp, date | None, date | None]],
+    ) -> dict[tuple[str, str, date | None, date | None], tuple[float | None, str]]:
+        """Forward return per (instrument, cut-off text, entry session, target session); missing ones in one call per instrument.
+
+        A query is (instrument, cut-off text, cut-off, entry session, target session).
+        """
         with self._lock:
             if self._positions is None:
                 # row positions only: one instrument's rows are taken when needed, not a copy of every group at once
                 self._positions = self.prices.groupby(self.prices["instrument_id"].astype(str), sort=False).indices
-            missing: dict[str, dict[tuple[str, date | None], pd.Timestamp]] = {}
-            for instrument, text, cutoff, target in queries:
-                if (instrument, text, target) not in self._forward:
-                    missing.setdefault(instrument, {})[(text, target)] = cutoff
+            missing: dict[str, dict[tuple[str, date | None, date | None], pd.Timestamp]] = {}
+            for instrument, text, cutoff, entry, target in queries:
+                if (instrument, text, entry, target) not in self._forward:
+                    missing.setdefault(instrument, {})[(text, entry, target)] = cutoff
             known, dates = self._stamps()
             for instrument, wanted in missing.items():
                 keys = sorted(wanted, key=lambda item: item[0])
@@ -363,13 +388,44 @@ class ReplayInputs:
                     _known_at=known.iloc[positions].to_numpy(), _date=dates.iloc[positions].to_numpy()
                 )
                 results = _forward_returns(
-                    rows, [wanted[key] for key in keys], [target for _, target in keys],
-                    price_multiplier=self.price_multiplier,
+                    rows, [wanted[key] for key in keys], [target for _, _, target in keys],
+                    entries=[entry for _, entry, _ in keys], price_multiplier=self.price_multiplier,
                 )
-                self._forward.update(((instrument, text, target), result) for (text, target), result in zip(keys, results))
+                self._forward.update(((instrument, *key), result) for key, result in zip(keys, results))
             # only the requested keys: other window threads add to the shared cache meanwhile
-            return {(instrument, text, target): self._forward[(instrument, text, target)]
-                    for instrument, text, _, target in queries}
+            return {(instrument, text, entry, target): self._forward[(instrument, text, entry, target)]
+                    for instrument, text, _, entry, target in queries}
+
+
+def active_members(shared: ReplayInputs, cutoff: pd.Timestamp, minimum_support: int) -> pd.DataFrame | str:
+    """The point-in-time members at ``cutoff``: the membership rows of its complete snapshot, else the reason text."""
+
+    if not _has_columns(shared.memberships, _MEMBERSHIP_COLUMNS):
+        return "dated complete universe membership is unavailable"
+    membership_frame, snapshot_rows = shared.membership_snapshots()
+    decision_day = cutoff.date()
+    snapshot = membership_frame.iloc[snapshot_rows.get(decision_day, [])].copy()
+    intervals = shared.licensed_intervals and "membership_basis" in snapshot and snapshot["membership_basis"].eq(LICENSED_INTERVALS).all()
+    if snapshot.empty or not (intervals or snapshot["snapshot_complete"].map(_true_flag).all()):
+        return "dated_membership_snapshot_missing_or_incomplete"
+    if snapshot["_known_at"].isna().any() or snapshot["_known_at"].gt(cutoff).any():
+        return "membership_not_known_at_decision_time"
+    if snapshot["_valid_from"].isna().any():
+        return "membership_effective_dates_incomplete"
+    if snapshot["_valid_to_invalid"].any() or any(
+        end is not None and end <= start for start, end in zip(snapshot["_valid_from"], snapshot["_valid_to"])
+    ):
+        return "membership_effective_dates_invalid"
+    if snapshot["instrument_id"].astype(str).duplicated().any():
+        return "membership_snapshot_has_duplicate_instruments"
+    active = snapshot.loc[
+        snapshot["_valid_from"].map(lambda value: value <= decision_day)
+        & snapshot["_valid_to"].map(lambda value: value is None or value > decision_day)
+    ].copy()
+    active["instrument_id"] = active["instrument_id"].astype(str)
+    if len(active) < minimum_support:
+        return "point_in_time_universe_below_minimum_support"
+    return active
 
 
 def replay_rank_panel(
@@ -421,7 +477,6 @@ def replay_rank_panel(
         evidence_frame[f"_{column}"] = _map_repeated(evidence_frame[column], _aware_timestamp)
     evidence_frame["_effective_date"] = _map_repeated(evidence_frame["effective_at"], _date_value)
     shared = inputs or ReplayInputs(memberships, prices, costs)
-    membership_frame, snapshot_rows = shared.membership_snapshots()
     if evidence_frame["instrument_id"].isna().any() or not shared.identifiers_complete():
         return _empty_replay(config_hashes, config_versions, "instrument identifiers are incomplete")
 
@@ -435,27 +490,9 @@ def replay_rank_panel(
     for position, cutoff in enumerate(parsed_times):
         cutoff_text = cutoff.isoformat().replace("+00:00", "Z")
         decision_day = cutoff.date()
-        snapshot = membership_frame.iloc[snapshot_rows.get(decision_day, [])].copy()
-        intervals = shared.licensed_intervals and "membership_basis" in snapshot and snapshot["membership_basis"].eq(LICENSED_INTERVALS).all()
-        if snapshot.empty or not (intervals or snapshot["snapshot_complete"].map(_true_flag).all()):
-            insufficient[cutoff_text] = "dated_membership_snapshot_missing_or_incomplete"
-            continue
-        if snapshot["_known_at"].isna().any() or snapshot["_known_at"].gt(cutoff).any():
-            insufficient[cutoff_text] = "membership_not_known_at_decision_time"
-            continue
-        if snapshot["_valid_from"].isna().any():
-            insufficient[cutoff_text] = "membership_effective_dates_incomplete"
-            continue
-        if snapshot["instrument_id"].astype(str).duplicated().any():
-            insufficient[cutoff_text] = "membership_snapshot_has_duplicate_instruments"
-            continue
-        active = snapshot.loc[
-            snapshot["_valid_from"].map(lambda value: value <= decision_day)
-            & snapshot["_valid_to"].map(lambda value: value is None or value > decision_day)
-        ].copy()
-        active["instrument_id"] = active["instrument_id"].astype(str)
-        if len(active) < active_policy.minimum_universe_support:
-            insufficient[cutoff_text] = "point_in_time_universe_below_minimum_support"
+        active = active_members(shared, cutoff, active_policy.minimum_universe_support)
+        if isinstance(active, str):
+            insufficient[cutoff_text] = active
             continue
 
         latest = _latest_evidence(evidence_frame, picks, active["instrument_id"], position)
@@ -478,6 +515,8 @@ def replay_rank_panel(
         score_rows: list[dict[str, object]] = []
         for item in latest.to_dict("records"):
             for ranker, spec in active_policy.rankers.items():
+                if spec.eligibility_column and not _true_flag(item.get(spec.eligibility_column)):
+                    continue  # not in the cross-section of this ranker (S-01): no score is read
                 score = (
                     _float_or_none(item.get(spec.score_column))
                     if spec.score_column
@@ -508,6 +547,11 @@ def replay_rank_panel(
                 )
             if cutoff_text in insufficient:
                 break
+        if cutoff_text not in insufficient:
+            scored = {row["ranker"] for row in score_rows}
+            empty = next((name for name, spec in active_policy.rankers.items() if spec.eligibility_column and name not in scored), None)
+            if empty is not None:  # an eligibility ranker without a member makes the date insufficient
+                insufficient[cutoff_text] = f"no_eligible_members:{empty}"
         if cutoff_text in insufficient:
             continue
         date_rows = pd.DataFrame(score_rows)
@@ -538,29 +582,32 @@ def replay_rank_panel(
     holding = active_policy.holding_period_sessions
     records = frozen.to_dict("records")
     cutoffs = {str(text): pd.Timestamp(text) for text in frozen["decision_time"].unique()}
-    target_sessions = {
-        text: all_sessions[position] if (position := bisect_right(all_sessions, cutoff.date()) + holding - 1) < len(all_sessions) else None
+    # the replay trades at the close of the first session after the cut-off (execution_delay_sessions) and holds
+    # ``holding`` sessions: the entry and exit session of each decision time
+    windows = {
+        text: _window_sessions(all_sessions, cutoff, active_policy.execution_delay_sessions, holding)
         for text, cutoff in cutoffs.items()
     }
     forward = shared.forward_returns(
-        [(str(item["instrument_id"]), text, cutoffs[text], target_sessions[text])
+        [(str(item["instrument_id"]), text, cutoffs[text], *windows[text])
          for item in records for text in [str(item["decision_time"])]]
     )
     round_trip_costs = _point_in_time_costs(
         costs, [str(item["instrument_id"]) for item in records],
         [cutoffs[str(item["decision_time"])] for item in records],
     )
+    day_windows = {cutoff.date().isoformat(): windows[text] for text, cutoff in cutoffs.items()}
+    currency = "EUR" if shared.price_multiplier is not None else None  # the replay's return currency, when it converts
     comparators = {
-        day: (_outcome_for_date(benchmark_returns, day), _outcome_for_date(cash_returns, day))
+        day: tuple(_outcome_for_date(frame, day, *day_windows[day], currency) for frame in (benchmark_returns, cash_returns))
         for day in frozen["decision_date"].unique()
     }
     outcomes: list[dict[str, object]] = []
     for item, cost in zip(records, round_trip_costs):
         instrument = str(item["instrument_id"])
-        target = target_sessions[str(item["decision_time"])]
-        window_end = target.isoformat() if target is not None else None
-        gross, outcome_status = forward[(instrument, str(item["decision_time"]), target)]
-        if outcome_status == "available" and cost is None:
+        entry, target = windows[str(item["decision_time"])]
+        gross, outcome_status = forward[(instrument, str(item["decision_time"]), entry, target)]
+        if outcome_status in ("available", "available_session_shifted") and cost is None:
             outcome_status = "round_trip_cost_unavailable"
         net = max(-1.0, gross - float(cost) / 10_000.0) if gross is not None and cost is not None else None
         benchmark, cash = comparators[item["decision_date"]]
@@ -572,7 +619,8 @@ def replay_rank_panel(
             benchmark_net_return=benchmark,
             cash_net_return=cash,
             forward_status=outcome_status,
-            forward_window_end=window_end,
+            forward_window_start=entry.isoformat() if entry is not None else None,
+            forward_window_end=target.isoformat() if target is not None else None,
         )
         outcomes.append(row)
     outcome_frame = pd.DataFrame(outcomes)
@@ -622,13 +670,16 @@ def evaluate_rank_validation(
     policy: RankValidationPolicy | None = None,
     policy_path: str | Path = _DEFAULT_POLICY_PATH,
     inputs: ReplayInputs | None = None,
+    holdout_release: Collection[str] | None = None,
 ) -> RankValidationReport:
     """Evaluate walk-forward development data and a fixed, untouched holdout.
 
     ``holdout_decision_times`` must be fixed before inspecting returns.  The
     development selector receives only expanding-window test folds from the
     shared Forecast Lab split builder; holdout outcomes are summarized
-    separately and never enter candidate selection.
+    separately and never enter candidate selection.  The holdout metrics are
+    computed for the released rankers only (default: QV, QVM, v3 and the
+    development choice); every other entry is sealed.
     """
 
     active_policy = policy or load_rank_validation_policy(policy_path)
@@ -686,8 +737,13 @@ def evaluate_rank_validation(
         name: _rank_metrics(dev_rows, name, active_policy)
         for name in rankers
     }
+    selected = _select_from_development(development)
+    release = (
+        set(holdout_release) if holdout_release is not None
+        else (_REPLAY_RANKERS & set(rankers)) | ({selected} - {None})
+    ) & set(rankers)
     holdout = {
-        name: _rank_metrics(holdout_rows, name, active_policy)
+        name: _rank_metrics(holdout_rows, name, active_policy) if name in release else dict(_SEALED_HOLDOUT)
         for name in rankers
     }
     if prices is not None:
@@ -696,6 +752,7 @@ def evaluate_rank_validation(
         holdout = {
             name: dict(metrics)
             | {"factor_attribution": _factor_attribution(holdout_rows, name, shared, active_policy)}
+            if name in release else metrics
             for name, metrics in holdout.items()
         }
         development = {
@@ -707,6 +764,7 @@ def evaluate_rank_validation(
         holdout = {
             name: dict(metrics)
             | {"factor_attribution": {"status": "unavailable", "reason": "point-in-time price history was not supplied", "factors": []}}
+            if name in release else metrics
             for name, metrics in holdout.items()
         }
         development = {
@@ -718,25 +776,30 @@ def evaluate_rank_validation(
         len(fold_dates) >= active_policy.minimum_decision_dates
         and len(available_holdout) >= active_policy.minimum_decision_dates
     )
+    evidence_items = (*development.values(), *(item for name, item in holdout.items() if name in release))
     neutralisation_sufficient = all(
         item.get("sector_neutral", {}).get("status") == "available"
         and item.get("size_neutral", {}).get("status") == "available"
-        for item in (*development.values(), *holdout.values())
+        for item in evidence_items
     )
     attribution_sufficient = all(
         item.get("factor_attribution", {}).get("status") == "available"
-        for item in (*development.values(), *holdout.values())
+        for item in evidence_items
     )
     fully_covered = replay.status == "complete" and bool(replay.pit_availability.get("complete"))
     evidence_complete = neutralisation_sufficient and attribution_sufficient and fully_covered
     # Complete evidence on too few decision dates is underpowered (report the MDE), not missing evidence.
     status = ("available" if dates_sufficient else "underpowered") if evidence_complete else "insufficient_evidence"
+    ordered = rows.sort_values(["decision_time", "ranker", "instrument_id"], kind="stable").reset_index(drop=True)
+    replay_rows_sha256 = sha256_dataframe(ordered)  # all columns: scores, outcomes, costs, comparators and windows
     validation_material = {
         "config_hashes": dict(replay.config_hashes),
         "holdout_times": list(holdout_keys),
         "development_times": sorted(fold_dates),
         "rankers": rankers,
         "replay_rows": int(len(rows)),
+        "replay_rows_sha256": replay_rows_sha256,
+        "holdout_release": sorted(release),
     }
     validation_id = "rankval_" + hashlib.sha256(_canonical_json(validation_material)).hexdigest()[:20]
     reason = {
@@ -753,6 +816,8 @@ def evaluate_rank_validation(
         pit_availability=dict(replay.pit_availability),
         replay_config_hashes=dict(replay.config_hashes),
         reason=reason,
+        holdout_release=tuple(sorted(release)),
+        replay_rows_sha256=replay_rows_sha256,
     )
 
 
@@ -771,12 +836,16 @@ def rank_validation_metrics(
 def select_challenger(report: RankValidationReport) -> str | None:
     """Choose from development walk-forward results only; the holdout is unread."""
 
-    baseline_qv = report.development.get("QV", {})
-    baseline_qvm = report.development.get("QVM", {})
+    return _select_from_development(report.development)
+
+
+def _select_from_development(development: Mapping[str, Mapping[str, object]]) -> str | None:
+    baseline_qv = development.get("QV", {})
+    baseline_qvm = development.get("QVM", {})
     if not _metric_available(baseline_qv) or not _metric_available(baseline_qvm):
         return None
     candidates = []
-    for ranker, metrics in report.development.items():
+    for ranker, metrics in development.items():
         if ranker in _REPLAY_RANKERS or not _metric_available(metrics):
             continue
         if (
@@ -785,6 +854,17 @@ def select_challenger(report: RankValidationReport) -> str | None:
         ):
             candidates.append((float(metrics["net_return_mean"]), ranker))
     return max(candidates, default=(0.0, None), key=lambda item: (item[0], item[1] or ""))[1]
+
+
+def _paired_lower(report: RankValidationReport, left: str, right: str) -> float | None:
+    """Lower one-sided 95 % bound of the mean of top_net_return(left) - top_net_return(right) on the holdout."""
+
+    first = {row["decision_time"]: row["top_net_return"] for row in report.holdout.get(left, {}).get("per_decision", [])}
+    second = {row["decision_time"]: row["top_net_return"] for row in report.holdout.get(right, {}).get("per_decision", [])}
+    if not first or set(first) != set(second) or not all(_finite(value) for value in (*first.values(), *second.values())):
+        return None
+    result = mean_inference([first[time] - second[time] for time in sorted(first)])
+    return result.lower(0.95) if result.status == "available" else None
 
 
 def promotion_decision(
@@ -811,10 +891,12 @@ def promotion_decision(
     status = "insufficient_evidence"
     reason = "holdout validation is incomplete"
     candidate_stats = candidate if _metric_available(candidate) else {}
+    paired_lower_bounds: dict[str, float | None] = {}
     if report.status == "available" and _metric_available(qv) and _metric_available(v3):
-        if float(qv["net_return_mean"]) <= float(v3["net_return_mean"]):
+        champion_lower = _paired_lower(report, "QV", "v3")
+        if champion_lower is None or champion_lower <= 0:
             status = "stay_on_v3"
-            reason = "QV did not outperform v3 on the frozen holdout net of costs"
+            reason = "QV is not shown better than v3 on the frozen holdout (paired lower 95 % bound not above 0)"
         else:
             selected = "QV"
             status = "baseline_champion"
@@ -834,16 +916,26 @@ def promotion_decision(
                     qvm,
                     active_policy,
                 )
-                if beats_baselines and t_passes and stable_periods >= active_policy.minimum_stable_subperiods:
-                    selected = str(challenger)
-                    status = "promoted"
-                    reason = "challenger beat QV and QVM net of costs and passed the t and stability gates"
-                elif not beats_baselines:
+                paired_lower_bounds.update({name: _paired_lower(report, str(challenger), name) for name in ("QV", "QVM")})
+                if not beats_baselines:
                     reason = "challenger did not beat both QV and QVM net of costs on the frozen holdout"
                 elif not t_passes:
                     reason = "challenger failed the configured multiple-testing t haircut"
-                else:
+                elif stable_periods < active_policy.minimum_stable_subperiods:
                     reason = "challenger subperiods were not stable"
+                else:
+                    reason = "challenger beat QV and QVM net of costs and passed the t and stability gates"
+                    for name in ("QV", "QVM"):  # a mean above the baseline is promoted only with a positive paired bound
+                        bound = paired_lower_bounds[name]
+                        if bound is None:
+                            reason = f"paired_inference_unavailable:{name}"
+                            break
+                        if bound <= 0:
+                            reason = f"paired_net_excess_lower_bound_not_above_zero:{name}"
+                            break
+                    else:
+                        selected = str(challenger)
+                        status = "promoted"
             elif challenger and not challenger_was_selected:
                 reason = "challenger was not selected using development-only evidence"
     selected_metrics = report.holdout.get(selected, {})
@@ -860,7 +952,7 @@ def promotion_decision(
         and incremental_ic is not None
     )
     record: dict[str, object] = {
-        "schema_version": 1,
+        "schema_version": 2,
         "validation_id": report.validation_id,
         "selected_rank": selected,
         "challenger": challenger,
@@ -871,6 +963,8 @@ def promotion_decision(
         "incremental_ic": incremental_ic,
         "holdout_decision_times": list(report.holdout_decision_times),
         "rank_authority": rank_authority,
+        "paired_lower_bounds": paired_lower_bounds,
+        "claim": "incremental_top_portfolio_net_return_against_named_rankers",
         "execution_allowed": False,
     }
     record["record_id"] = "rankpromo_" + hashlib.sha256(_canonical_json(record)).hexdigest()[:20]
@@ -1116,6 +1210,104 @@ def _spearman(left: pd.Series, right: pd.Series) -> float:
     return float(np.corrcoef(pd.Series(a).rank().to_numpy(), pd.Series(b).rank().to_numpy())[1, 0])
 
 
+def composite_percentile(
+    frame: pd.DataFrame, columns: Sequence[str], by: str, minimum_fraction: float = 2 / 3,
+) -> pd.Series:
+    """Mean cross-sectional percentile of ``columns`` within each ``by`` group; a missing rank counts as 0.5.
+
+    The mean of the available ranks gives a sparse row a larger variance and so more extreme ranks; 0.5 is the
+    cohort median and moves it to the centre.  A row with fewer than ``ceil(len(columns) * minimum_fraction)``
+    ranks is withheld (NaN).
+    """
+
+    ranks = frame.groupby(by)[list(columns)].rank(pct=True)
+    need = math.ceil(len(columns) * minimum_fraction)
+    return ranks.fillna(0.5).mean(axis=1).where(ranks.notna().sum(axis=1) >= need)
+
+
+VALUE_INPUTS = ("earnings_yield", "fcf_yield", "ebit_ev_yield", "pe_history_percentile", "pe_vs_peers_discount")
+
+
+def value_dependence(
+    frame: pd.DataFrame, columns: Sequence[str], *, by: str = "known_at", minimum_support: int,
+) -> dict[str, object]:
+    """How many independent inputs the ``columns`` carry: ``n_eff = k^2 / sum(R_ij^2)`` of the mean Spearman matrix.
+
+    For each ``by`` group (a decision date) the rows with every column present give one ``k x k`` Spearman matrix
+    when there are at least ``minimum_support`` of them; a group below that, or with a constant column, is not used.
+    ``R`` is the element-wise mean over the dates used (``dates_used``). Five independent inputs give 5.0.
+    """
+
+    names = list(columns)
+    matrices: list[np.ndarray] = []
+    groups = 0
+    for _, group in frame.groupby(by, sort=True):
+        groups += 1
+        complete = group[names].apply(pd.to_numeric, errors="coerce").dropna()
+        if len(complete) < minimum_support:
+            continue
+        matrix = complete.corr(method="spearman").to_numpy()
+        if np.isfinite(matrix).all():
+            matrices.append(matrix)
+    if not matrices:
+        return {"status": "unavailable", "reason": "no_date_with_enough_complete_rows", "dates_used": 0, "dates_total": groups}
+    mean = np.mean(matrices, axis=0)
+    return {
+        "status": "available", "inputs": names, "correlation": mean.tolist(),
+        "n_eff": float(len(names) ** 2 / np.sum(mean**2)), "dates_used": len(matrices), "dates_total": groups,
+        "minimum_support": minimum_support,
+    }
+
+
+def value_challengers(frame: pd.DataFrame) -> pd.DataFrame:
+    """The three predeclared value challengers (complete case: a missing needed sub-score gives NaN).
+
+    ``value_default`` is the mean of the five sub-scores; ``value_grouped`` the mean of (the mean of the three P/E
+    sub-scores, ``fcf_yield``, ``ebit_ev_yield``); ``value_no_pe_transforms`` the mean of the three yield inputs.
+    """
+
+    earnings, fcf, ebit, history, peers = (pd.to_numeric(frame[name], errors="coerce") for name in VALUE_INPUTS)
+
+    def mean_of(*parts: pd.Series) -> pd.Series:
+        return pd.concat(parts, axis=1).mean(axis=1, skipna=False)
+
+    return pd.DataFrame({
+        "value_default": mean_of(earnings, fcf, ebit, history, peers),
+        "value_grouped": mean_of(mean_of(earnings, history, peers), fcf, ebit),
+        "value_no_pe_transforms": mean_of(earnings, fcf, ebit),
+    }, index=frame.index)
+
+
+def _turnover_net_mean(
+    names: pd.DataFrame, full_cost_mean: float | None, previous: dict[str, float] | None, panel: pd.DataFrame,
+) -> tuple[float | None, dict[str, float] | None]:
+    """Equal-weight net return that pays half the round trip per side on each weight change against the previous
+    decision's names (drift between decisions is not traded). Without a previous decision (the first one, or after
+    a decision without a complete mean) the full round trip of every name is paid, as under ``per_decision``; so are
+    rows without gross return and cost columns (made outside the replay). A sold name pays its round trip of this
+    decision (``panel``: all scored rows), else of the previous one. Like a row, the mean never passes -100 %."""
+
+    if not {"gross_return", "round_trip_cost_bps"}.issubset(names.columns):
+        return full_cost_mean, None
+    costs = _round_trips(names)
+    if full_cost_mean is None or not (names["gross_return"].map(_finite).all() and all(map(_finite, costs.values()))):
+        return None, None
+    if previous is None:
+        return full_cost_mean, costs
+    now = {name: cost for name, cost in _round_trips(panel).items() if _finite(cost)}
+    weight, prior = 1.0 / len(costs), 1.0 / len(previous)
+    traded = sum(abs(weight * (name in costs) - prior * (name in previous)) * {**previous, **now, **costs}[name] / 2
+                 for name in {*costs, *previous})
+    return max(-1.0, float(pd.to_numeric(names["gross_return"]).mean()) - traded), costs
+
+
+def _round_trips(names: pd.DataFrame) -> dict[str, float]:
+    """Round trip per name as a fraction; a value that is not a number is missing (NaN)."""
+
+    return dict(zip(names["instrument_id"].astype(str),
+                    pd.to_numeric(names["round_trip_cost_bps"], errors="coerce") / 10_000.0))
+
+
 def _rank_metrics(rows: pd.DataFrame, ranker: str, policy: RankValidationPolicy) -> dict[str, object]:
     if rows.empty or not {"decision_time", "ranker", "score", "net_return"}.issubset(rows.columns):
         return {"status": "unavailable", "reason": "rank/return panel is incomplete"}
@@ -1128,24 +1320,42 @@ def _rank_metrics(rows: pd.DataFrame, ranker: str, policy: RankValidationPolicy)
     decile_paths: list[list[float]] = []
     quintile_paths: list[list[float]] = []
     comparators_verified: list[bool] = []
+    duplicate_dates = 0
+    held: dict[str, dict[str, float] | None] = {"top": None, "bottom": None}  # names -> round trip of the last decision
+    decisions = sorted(rows["decision_time"].unique())  # every decision of the panel: a gap of this ranker resets ``held``
+    held_at = -2
     for decision_time, group in sample.groupby("decision_time", sort=True):
-        valid = group.loc[group["score"].map(_finite) & group["net_return"].map(_finite)].copy()
-        if len(valid) < policy.minimum_universe_support:
+        # membership is frozen on the score, which is known at the decision time; the outcome is joined after that
+        scored = group.loc[group["score"].map(_finite)].copy()
+        if scored["instrument_id"].duplicated().any():  # one row per instrument and date: a repeat makes the date unavailable
+            duplicate_dates += 1
             continue
-        valid["score"] = pd.to_numeric(valid["score"], errors="coerce")
-        valid["net_return"] = pd.to_numeric(valid["net_return"], errors="coerce")
-        ordered = valid.sort_values(["score", "instrument_id"], ascending=[False, True], kind="stable")
+        if len(scored) < policy.minimum_universe_support:
+            continue
+        scored["score"] = pd.to_numeric(scored["score"], errors="coerce")
+        scored["net_return"] = pd.to_numeric(scored["net_return"], errors="coerce")
+        ordered = scored.sort_values(["score", "instrument_id"], ascending=[False, True], kind="stable")
         top = ordered.head(min(policy.top_n, len(ordered)))
         bottom = ordered.tail(min(policy.bottom_n, len(ordered)))
-        top_mean = float(top["net_return"].mean())
-        bottom_mean = float(bottom["net_return"].mean())
-        ic = _spearman(valid["score"], valid["net_return"])
+        # no substitute stock and no assumed loss: a selected row without an outcome leaves the date without a mean
+        top_mean = float(top["net_return"].mean()) if top["net_return"].map(_finite).all() else None
+        bottom_mean = float(bottom["net_return"].mean()) if bottom["net_return"].map(_finite).all() else None
+        if policy.cost_basis == "turnover":
+            position = decisions.index(decision_time)
+            if held_at != position - 1:
+                held = {"top": None, "bottom": None}
+            top_mean, held["top"] = _turnover_net_mean(top, top_mean, held["top"], scored)
+            bottom_mean, held["bottom"] = _turnover_net_mean(bottom, bottom_mean, held["bottom"], scored)
+            held_at = position
+        valid = scored.loc[scored["net_return"].map(_finite)]  # complete cases: rank IC and buckets only
+        ic = _spearman(valid["score"], valid["net_return"]) if len(valid) >= policy.minimum_universe_support else math.nan
         entry: dict[str, object] = {
             "decision_time": str(decision_time),
             "rank_ic": float(ic) if _finite(ic) else None,
             "top_net_return": top_mean,
             "bottom_net_return": bottom_mean,
-            "top_minus_bottom": top_mean - bottom_mean,
+            "top_minus_bottom": None if top_mean is None or bottom_mean is None else top_mean - bottom_mean,
+            "outcome_coverage": len(valid) / len(scored),
             "benchmark_net_return": _mean_column(top, "benchmark_net_return"),
             "cash_net_return": _mean_column(top, "cash_net_return"),
         }
@@ -1169,11 +1379,13 @@ def _rank_metrics(rows: pd.DataFrame, ranker: str, policy: RankValidationPolicy)
     if not daily:
         return {"status": "unavailable", "reason": "no decision date has a complete cross-section"}
     daily_frame = pd.DataFrame(daily).astype({
-        "rank_ic": float, "benchmark_net_return": float, "cash_net_return": float,
+        "rank_ic": float, "top_net_return": float, "bottom_net_return": float, "top_minus_bottom": float,
+        "benchmark_net_return": float, "cash_net_return": float,
     })
     ic_values = daily_frame["rank_ic"].dropna().tolist()
-    spread_values = daily_frame["top_minus_bottom"].tolist()
-    top_values = daily_frame["top_net_return"].tolist()
+    spread_values = daily_frame["top_minus_bottom"].dropna().tolist()
+    top_values = daily_frame["top_net_return"].dropna().tolist()  # a date without a top return is in no mean, t or bootstrap
+    bottom_values = daily_frame["bottom_net_return"].dropna().tolist()
     bench_values = daily_frame["benchmark_net_return"].dropna().tolist()
     cash_values = daily_frame["cash_net_return"].dropna().tolist()
     paired_benchmark = daily_frame["top_net_return"].sub(daily_frame["benchmark_net_return"]).dropna()
@@ -1185,42 +1397,52 @@ def _rank_metrics(rows: pd.DataFrame, ranker: str, policy: RankValidationPolicy)
     turnovers = _turnover(sample, policy.top_n)
     decile_monotone = [all(left <= right + 1e-12 for left, right in zip(path, path[1:])) for path in decile_paths]
     quintile_monotone = [all(left <= right + 1e-12 for left, right in zip(path, path[1:])) for path in quintile_paths]
-    overlap_lag = _overlap_lag(daily_frame["decision_time"].tolist(), policy.holding_period_sessions)
+    windows = _decision_windows(sample)
+    ic_times = daily_frame.loc[daily_frame["rank_ic"].notna(), "decision_time"].tolist()
+    stride, overlap_basis = _overlap_stride(ic_times, windows, policy.holding_period_sessions)
+    ic_inference = mean_inference(ic_values, stride=stride)  # one inference per series (rule E-0)
+    ic_ok = ic_inference.status == "available"
     return {
-        "status": "available" if len(ic_values) >= 2 else "insufficient_evidence",
+        "status": "available" if len(ic_values) >= 2 and top_values else "insufficient_evidence",
         "decision_count": len(daily),
+        "top_return_unavailable_dates": len(daily) - len(top_values),
+        "duplicate_instrument_dates": duplicate_dates,
         "rank_ic_count": len(ic_values),
         "benchmark_decision_count": len(paired_benchmark),
         "cash_decision_count": len(paired_cash),
         "instrument_observation_count": len(score_values),
         "rank_ic_mean": fmean(ic_values) if ic_values else None,
-        "rank_ic_t": _t_stat(ic_values, max_lag=overlap_lag),
-        "t_stat_method": "newey_west_hac" if overlap_lag > 0 else "classical_non_overlapping",
-        "t_stat_hac_lag": overlap_lag,
-        # Smallest mean IC detectable at 80% power with the t haircut: (t + z_0.8) * sd / sqrt(T).
-        "rank_ic_mde": (
-            (policy.significance_t + NormalDist().inv_cdf(0.8)) * stdev(ic_values) / math.sqrt(len(ic_values))
-            if len(ic_values) >= 2 else None
-        ),
-        # Blocks cover the holding period: forward returns of nearby decision dates overlap.
-        "rank_ic_ci": _paired_block_bootstrap(
-            np.asarray(ic_values, dtype=float), ValidationSpec(horizon=policy.holding_period_sessions), paired_with="zero"
-        ),
+        "rank_ic_t": ic_inference.t_statistic() if ic_ok else None,
+        "t_stat_method": "ar1_adjusted_t_on_non_overlapping_decisions",
+        "t_stat_stride": stride,  # one decision in `stride` is used: the labels of the others overlap a used window
+        "overlap_basis": overlap_basis,
+        # Smallest mean IC detectable at 80% power with the t haircut, on the same error as the t value.
+        "rank_ic_mde": ic_inference.minimum_detectable_effect(power=0.8, critical=policy.significance_t) if ic_ok else None,
+        "rank_ic_ci": {
+            "status": ic_inference.status, "reason": ic_inference.reason, "mean": ic_inference.mean,
+            "standard_error": ic_inference.standard_error, "degrees_of_freedom": ic_inference.degrees_of_freedom,
+            "lower_5": ic_inference.lower(0.95) if ic_ok else None,
+            "upper_95": ic_inference.upper(0.95) if ic_ok else None,
+            "confidence_level": 0.95, "sidedness": "one_sided",
+        },
         "rank_ic_positive_fraction": sum(value > 0 for value in ic_values) / len(ic_values) if ic_values else None,
-        "top_net_return_mean": fmean(top_values),
-        "bottom_net_return_mean": fmean(float(item["bottom_net_return"]) for item in daily),
-        "net_return_mean": fmean(top_values),
+        "top_net_return_mean": fmean(top_values) if top_values else None,
+        "bottom_net_return_mean": fmean(bottom_values) if bottom_values else None,
+        "net_return_mean": fmean(top_values) if top_values else None,
         "benchmark_net_mean": fmean(bench_values) if bench_values else None,
         "cash_net_mean": fmean(cash_values) if cash_values else None,
         "excess_vs_benchmark": excess_benchmark,
         "excess_vs_cash": excess_cash,
-        "top_minus_bottom_mean": fmean(spread_values),
-        "top_minus_bottom_t": _t_stat(spread_values, max_lag=overlap_lag),
+        "top_minus_bottom_mean": fmean(spread_values) if spread_values else None,
+        "top_minus_bottom_t": _t_value(
+            spread_values, daily_frame.loc[daily_frame["top_minus_bottom"].notna(), "decision_time"].tolist(),
+            windows, policy.holding_period_sessions,
+        ),
         # A long-short spread assumes free shorting; a long-only investor cannot earn it.
         "top_minus_bottom_status": "research_only_not_investable",
         "investable_long_only": {
             "portfolio": "top_n_long_only",
-            "top_net_return_mean": fmean(top_values),
+            "top_net_return_mean": fmean(top_values) if top_values else None,
             "excess_vs_benchmark": excess_benchmark,
             "excess_vs_cash": excess_cash,
             "short_leg_included": False,
@@ -1244,44 +1466,49 @@ def _neutral_metrics(rows: pd.DataFrame, group_column: str, policy: RankValidati
         return {"status": "unavailable", "reason": f"{group_column} point-in-time groups are missing"}
     daily_ics: list[float] = []
     daily_spreads: list[float] = []
+    spread_times: list[object] = []
     daily_times: list[object] = []
     for dt_key, group in rows.groupby("decision_time", sort=True):
-        valid = group.loc[
-            group["score"].map(_finite)
-            & group["net_return"].map(_finite)
-            & group[group_column].notna()
-        ].copy()
-        if len(valid) < policy.minimum_universe_support:
+        # groups, top and bottom come from the scored rows; the outcome is joined after that (D-01)
+        scored = group.loc[group["score"].map(_finite) & group[group_column].notna()].copy()
+        if len(scored) < policy.minimum_universe_support:
             continue
-        counts = valid.groupby(group_column, dropna=True)["instrument_id"].transform("count")
-        valid = valid.loc[counts >= policy.minimum_group_support].copy()
-        if len(valid) < policy.minimum_universe_support:
+        counts = scored.groupby(group_column, dropna=True)["instrument_id"].transform("count")
+        scored = scored.loc[counts >= policy.minimum_group_support].copy()
+        if len(scored) < policy.minimum_universe_support:
             continue
-        valid["neutral_score"] = valid["score"] - valid.groupby(group_column)["score"].transform("mean")
-        ic = _spearman(valid["neutral_score"], valid["net_return"])
+        scored["net_return"] = pd.to_numeric(scored["net_return"], errors="coerce")
+        scored["neutral_score"] = scored["score"] - scored.groupby(group_column)["score"].transform("mean")
+        valid = scored.loc[scored["net_return"].map(_finite)]  # complete cases: rank IC only
+        ic = _spearman(valid["neutral_score"], valid["net_return"]) if len(valid) >= policy.minimum_universe_support else math.nan
         if not _finite(ic):
             continue
         group_spreads = []
-        for _, neutral_group in valid.groupby(group_column, sort=True):
+        for _, neutral_group in scored.groupby(group_column, sort=True):
             ordered = neutral_group.sort_values(
                 ["neutral_score", "instrument_id"], ascending=[False, True], kind="stable"
             )
             top = ordered.head(min(policy.top_n, len(ordered)))
             bottom = ordered.tail(min(policy.bottom_n, len(ordered)))
+            if not (top["net_return"].map(_finite).all() and bottom["net_return"].map(_finite).all()):
+                group_spreads = []
+                break  # a selected row without an outcome: the date gives no spread
             group_spreads.append(float(top["net_return"].mean() - bottom["net_return"].mean()))
         daily_times.append(dt_key)
         daily_ics.append(float(ic))
-        daily_spreads.append(fmean(group_spreads))
+        if group_spreads:
+            spread_times.append(dt_key)
+            daily_spreads.append(fmean(group_spreads))
     if not daily_ics:
         return {"status": "unavailable", "reason": f"{group_column} neutral sample is too small"}
-    neutral_lag = _overlap_lag(daily_times, policy.holding_period_sessions)
+    windows = _decision_windows(rows)
     return {
         "status": "available",
         "decision_count": len(daily_ics),
         "rank_ic_mean": fmean(daily_ics),
-        "rank_ic_t": _t_stat(daily_ics, max_lag=neutral_lag),
-        "top_minus_bottom_mean": fmean(daily_spreads),
-        "top_minus_bottom_t": _t_stat(daily_spreads, max_lag=neutral_lag),
+        "rank_ic_t": _t_value(daily_ics, daily_times, windows, policy.holding_period_sessions),
+        "top_minus_bottom_mean": fmean(daily_spreads) if daily_spreads else None,
+        "top_minus_bottom_t": _t_value(daily_spreads, spread_times, windows, policy.holding_period_sessions),
     }
 
 
@@ -1311,11 +1538,10 @@ def _factor_attribution(
             {
                 "etf_id": valid["instrument_id"].astype(str),
                 "current_weight": valid["instrument_id"].isin(selected["instrument_id"]).astype(float) / len(selected),
-                "market_value_eur": valid["size_value"].map(_float_or_none).astype(float).fillna(1.0)
-                if "size_value" in valid
-                else 1.0,
             }
         )
+        if "size_value" in valid:  # the issuer capitalisation only; a missing one stays missing, never a constant (REAUDIT-025)
+            allocation["issuer_market_cap_eur"] = valid["size_value"].map(_float_or_none).astype(float)
         features = pd.DataFrame(
             {
                 "etf_id": valid["instrument_id"].astype(str),
@@ -1369,7 +1595,13 @@ def _stable_periods(
     c_rows = {str(item["decision_time"]): item for item in challenger.get("per_decision", []) if isinstance(item, Mapping)}
     qv_rows = {str(item["decision_time"]): item for item in qv.get("per_decision", []) if isinstance(item, Mapping)}
     qvm_rows = {str(item["decision_time"]): item for item in qvm.get("per_decision", []) if isinstance(item, Mapping)}
-    common = sorted(set(c_rows) & set(qv_rows) & set(qvm_rows))
+    common = sorted(
+        item for item in set(c_rows) & set(qv_rows) & set(qvm_rows)  # a period without a portfolio return is not stable
+        if all(_finite(row.get(key)) for row, key in (
+            (c_rows[item], "top_net_return"), (c_rows[item], "top_minus_bottom"),
+            (qv_rows[item], "top_net_return"), (qvm_rows[item], "top_net_return"),
+        ))
+    )
     if len(common) < policy.subperiod_count:
         return 0
     stable = 0
@@ -1414,32 +1646,62 @@ def _price_in_return_currency(
     return value if math.isfinite(value) and (value > 0 or price == 0) else None
 
 
+def _window_sessions(
+    sessions: Sequence[date], cutoff: pd.Timestamp, delay: int, holding: int,
+) -> tuple[date | None, date | None]:
+    """Entry session (the ``delay``-th session after the cut-off date) and exit session (``holding`` sessions later)."""
+
+    first = bisect_right(sessions, cutoff.date()) + delay - 1
+    last = first + holding
+    return (sessions[first] if first < len(sessions) else None, sessions[last] if last < len(sessions) else None)
+
+
 def _forward_return_with_revisions(
     frame: pd.DataFrame, cutoff: pd.Timestamp, target_session: date | None, outcome_known_by: pd.Timestamp | None,
-    price_multiplier: PriceMultiplier | None,
+    price_multiplier: PriceMultiplier | None, entry_session: date | None = None,
 ) -> tuple[float | None, str]:
-    """Resolve dated price revisions after selecting the eligible evidence."""
+    """Resolve dated price revisions after selecting the eligible evidence.
+
+    ``entry_session`` is the session whose close is the execution price (an outcome, not decision evidence: no
+    ``known_at <= cutoff`` test); without it the entry is the latest close known at the cut-off.
+    """
     frame = frame.assign(_close=pd.to_numeric(frame["adjusted_close"], errors="coerce"))
-    entry_rows = frame.loc[
-        frame["_date"].map(lambda value: value <= cutoff.date())
-        & frame["_known"].le(cutoff)
-    ]
-    if entry_rows.empty:
-        return None, "entry_price_unavailable_at_decision_time"
-    entry_date = entry_rows["_date"].max()
     entry_columns = tuple(column for column in ("_close", "currency") if column in frame)
+    shifted = False
+    if entry_session is not None:
+        known = frame if outcome_known_by is None else frame.loc[frame["_known"].le(outcome_known_by)]
+        later = sorted(day for day in known["_date"].unique() if day >= entry_session
+                       and (target_session is None or day < target_session))
+        if not later or (later[0] - entry_session).days > _MAX_SESSION_SHIFT_DAYS:
+            return None, "entry_session_price_unavailable"
+        entry_date, unavailable, shifted = later[0], "entry_session_price_unavailable", later[0] != entry_session
+        entry_rows = known.loc[known["_date"].eq(entry_date)]
+    else:
+        entry_rows = frame.loc[
+            frame["_date"].map(lambda value: value <= cutoff.date())
+            & frame["_known"].le(cutoff)
+        ]
+        if entry_rows.empty:
+            return None, "entry_price_unavailable_at_decision_time"
+        entry_date, unavailable = entry_rows["_date"].max(), "entry_price_unavailable_at_decision_time"
     entry_candidates = _latest_price_rows(entry_rows.loc[entry_rows["_date"].eq(entry_date)], entry_columns)
     if entry_candidates is None:
         return None, "entry_price_ambiguous"
     entry_value = entry_candidates.iloc[0]["_close"]
     if not _finite(entry_value) or float(entry_value) <= 0:
-        return None, "entry_price_unavailable_at_decision_time"
-    entry = _price_in_return_currency(float(entry_value), entry_candidates.iloc[0].get("currency"), entry_date, cutoff, price_multiplier)
+        return None, unavailable
+    entry = _price_in_return_currency(
+        float(entry_value), entry_candidates.iloc[0].get("currency"), entry_date,
+        cutoff if entry_session is None else _outcome_fx_cutoff(entry_date, outcome_known_by), price_multiplier,
+    )
     if entry is None:
         return None, "entry_fx_unavailable"
     if target_session is None:
         return None, "forward_price_window_not_matured"
-    future = frame.loc[frame["_date"].map(lambda value: cutoff.date() < value <= target_session)]
+    window_start = entry_session if entry_session is not None else cutoff.date()
+    future = frame.loc[frame["_date"].map(
+        lambda value: (value >= window_start if entry_session is not None else value > window_start) and value <= target_session
+    )]
     if outcome_known_by is not None:
         future = future.loc[future["_known"].le(outcome_known_by)]
     outcome_columns = tuple(column for column in ("_close", "delisted", "delisting_return", "currency") if column in future)
@@ -1453,15 +1715,18 @@ def _forward_return_with_revisions(
         delisted = future.iloc[0:0]
     if not delisted.empty:
         terminal = delisted.loc[delisted["_date"].eq(delisted["_date"].min())].iloc[-1]
-        return _terminal_return(
-            terminal.get("delisting_return"), terminal["_close"], entry,
-            require_verified_payoff=price_multiplier is not None,
-        )
-    target = future.loc[future["_date"].eq(target_session)]
+        return _terminal_return(terminal.get("delisting_return"), terminal["_close"], entry)
+    exit_day = target_session
+    if entry_session is not None and not future["_date"].eq(target_session).any():
+        before = [day for day in future["_date"] if entry_date < day < target_session]
+        if before and (target_session - max(before)).days <= _MAX_SESSION_SHIFT_DAYS:
+            exit_day, shifted = max(before), True  # no own close on the exit session: the last own close inside the window
+    target = future.loc[future["_date"].eq(exit_day)]
     if len(target) != 1 or not _finite(target.iloc[0]["_close"]) or float(target.iloc[0]["_close"]) <= 0:
         return None, "target_price_unavailable"
-    return _target_return(float(target.iloc[0]["_close"]), target.iloc[0].get("currency"), target_session, entry,
-                          outcome_known_by, price_multiplier)
+    value, status = _target_return(float(target.iloc[0]["_close"]), target.iloc[0].get("currency"), exit_day, entry,
+                                   outcome_known_by, price_multiplier)
+    return value, "available_session_shifted" if shifted and status == "available" else status
 
 
 def _outcome_fx_cutoff(day: date, cutoff: pd.Timestamp | None) -> pd.Timestamp:
@@ -1480,13 +1745,13 @@ def _target_return(
     return (None, "target_fx_unavailable") if value is None else (value / entry - 1.0, "available")
 
 
-def _terminal_return(
-    reported: object, price: object, entry: float, *, require_verified_payoff: bool,
-) -> tuple[float | None, str]:
-    if require_verified_payoff and pd.isna(reported):
+def _terminal_return(reported: object, price: object, entry: float) -> tuple[float | None, str]:
+    """The outcome of a delisted position for every caller: only a reported total loss (-1) is verified (H-32)."""
+
+    if pd.isna(reported):
         return None, "delisting_terminal_payoff_unverified"
     value, status = _delisting_outcome(reported, price, entry)
-    if require_verified_payoff and value is not None and value != -1.0:
+    if value is not None and value != -1.0:
         return None, "delisting_return_holding_period_basis_unverified"
     return value, status
 
@@ -1505,9 +1770,15 @@ def _delisting_outcome(reported_return: object, terminal_price: object, entry: f
 
 def _forward_returns(
     frame: pd.DataFrame, cutoffs: Sequence[pd.Timestamp], targets: Sequence[date | None],
-    *, outcome_known_by: pd.Timestamp | None = None, price_multiplier: PriceMultiplier | None = None,
+    *, entries: Sequence[date | None] | None = None, outcome_known_by: pd.Timestamp | None = None,
+    price_multiplier: PriceMultiplier | None = None,
 ) -> list[tuple[float | None, str]]:
-    """Resolve stamped forward returns for one instrument, batching the unique-session case."""
+    """Resolve stamped forward returns for one instrument, batching the unique-session case.
+
+    ``entries=None``: the entry is the latest close known at the cut-off (a label from the last known price is a
+    prediction target, not a traded return).  With ``entries`` the entry is the close of that session (``None``: the
+    window has not matured), whatever its stamp: an execution price is an outcome.
+    """
     dates = frame["_date"] if "_date" in frame else frame["date"].map(_date_value)
     frame, dates = frame.loc[dates.notna()], dates.loc[dates.notna()]
     known = pd.to_datetime(
@@ -1518,8 +1789,9 @@ def _forward_returns(
     if outcome_known_by is not None or dates.duplicated().any():
         evidence = frame.assign(_date=dates.to_numpy(), _known=pd.to_datetime(known, utc=True))
         return [
-            _forward_return_with_revisions(evidence, cutoff, target, outcome_known_by, price_multiplier)
-            for cutoff, target in zip(cutoffs, targets, strict=True)
+            _forward_return_with_revisions(evidence, cutoff, target, outcome_known_by, price_multiplier, entry)
+            if entries is None or entry is not None else (None, "forward_price_window_not_matured")
+            for cutoff, target, entry in zip(cutoffs, targets, entries if entries is not None else [None] * len(targets), strict=True)
         ]
     days = pd.to_datetime(dates).to_numpy(dtype="datetime64[D]").view(np.int64)
     order = np.argsort(days, kind="stable")
@@ -1531,14 +1803,32 @@ def _forward_returns(
 
     cut_days = np.array([cutoff.date() for cutoff in cutoffs], dtype="datetime64[D]").view(np.int64)
     cut_stamps = np.array([cutoff.value for cutoff in cutoffs], dtype=np.int64)
-    usable = (days[None, :] <= cut_days[:, None]) & (stamps[None, :] <= cut_stamps[:, None])
-    entry_rows = np.where(usable, np.arange(len(days)), -1).max(axis=1, initial=-1)
-    future_starts = np.searchsorted(days, cut_days, "right")
+    if entries is None:
+        usable = (days[None, :] <= cut_days[:, None]) & (stamps[None, :] <= cut_stamps[:, None])
+        entry_rows = np.where(usable, np.arange(len(days)), -1).max(axis=1, initial=-1)
+        future_starts = np.searchsorted(days, cut_days, "right")
     results: list[tuple[float | None, str]] = []
     for position, target in enumerate(targets):
-        entry_row = entry_rows[position]
+        if entries is None:
+            entry_row, unavailable, fx_cutoff = entry_rows[position], "entry_price_unavailable_at_decision_time", cutoffs[position]
+            first_row = start = future_starts[position]
+            shifted = False
+        else:
+            if entries[position] is None:
+                results.append((None, "forward_price_window_not_matured"))
+                continue
+            entry_day = np.datetime64(entries[position], "D").astype(np.int64)
+            first_row = int(np.searchsorted(days, entry_day, "left"))  # the entry session, else the next own close
+            unavailable = "entry_session_price_unavailable"
+            if first_row == len(days) or days[first_row] - entry_day > _MAX_SESSION_SHIFT_DAYS or (
+                    target is not None and days[first_row] >= np.datetime64(target, "D").astype(np.int64)):
+                results.append((None, unavailable))
+                continue
+            start, entry_row = first_row + 1, first_row  # dates are unique on this path
+            shifted = bool(days[first_row] != entry_day)
+            fx_cutoff = _outcome_fx_cutoff(pd.Timestamp(int(days[first_row]), unit="D").date(), None)
         if entry_row < 0 or not np.isfinite(close[entry_row]) or close[entry_row] <= 0:
-            results.append((None, "entry_price_unavailable_at_decision_time"))
+            results.append((None, unavailable))
             continue
         if target is None:
             results.append((None, "forward_price_window_not_matured"))
@@ -1547,29 +1837,29 @@ def _forward_returns(
         if price_multiplier is not None:
             entry = _price_in_return_currency(
                 entry, None if currencies is None else currencies[entry_row],
-                pd.Timestamp(int(days[entry_row]), unit="D").date(), cutoffs[position], price_multiplier,
+                pd.Timestamp(int(days[entry_row]), unit="D").date(), fx_cutoff, price_multiplier,
             )
         if entry is None:
             results.append((None, "entry_fx_unavailable"))
             continue
         target_day = np.datetime64(target, "D").astype(np.int64)
-        start = future_starts[position]
         low = max(int(np.searchsorted(days, target_day, "left")), start)
         end = max(int(np.searchsorted(days, target_day, "right")), start)
-        first = int(np.searchsorted(flagged, start))
+        if entries is not None and end == low and low > start and target_day - days[low - 1] <= _MAX_SESSION_SHIFT_DAYS:
+            low, shifted = low - 1, True  # no own close on the exit session: the last own close inside the window
+        first = int(np.searchsorted(flagged, first_row))
         if first < len(flagged) and flagged[first] < end:  # delisted inside the window
             terminal_day = days[flagged[first]]
             terminal = flagged[np.searchsorted(days[flagged], terminal_day, "right") - 1]
-            results.append(_terminal_return(
-                None if reported is None else reported[terminal], float(close[terminal]), entry,
-                require_verified_payoff=price_multiplier is not None,
-            ))
+            results.append(_terminal_return(None if reported is None else reported[terminal], float(close[terminal]), entry))
         elif end - low != 1 or not (np.isfinite(close[low]) and close[low] > 0):
             results.append((None, "target_price_unavailable"))
         else:
-            results.append(_target_return(
-                float(close[low]), None if currencies is None else currencies[low], target, entry, None, price_multiplier,
-            ))
+            value, status = _target_return(
+                float(close[low]), None if currencies is None else currencies[low],
+                pd.Timestamp(int(days[low]), unit="D").date(), entry, None, price_multiplier,
+            )
+            results.append((value, "available_session_shifted" if shifted and status == "available" else status))
     return results
 
 
@@ -1650,13 +1940,35 @@ def _point_in_time_costs(
     return [None if math.isnan(value) else float(value) for value in found]
 
 
-def _outcome_for_date(frame: pd.DataFrame, decision_date: str) -> float | None:
-    if not isinstance(frame, pd.DataFrame) or not {"decision_date", "net_return"}.issubset(frame.columns):
+_COMPARATOR_ORDER = [
+    "decision_date", "net_return", "forward_window_start", "forward_window_end", "currency", "comparator_id", "return_basis",
+]
+_COMPARATOR_COLUMNS = set(_COMPARATOR_ORDER)
+
+
+def _outcome_for_date(
+    frame: pd.DataFrame, decision_date: str, entry: date | None, target: date | None, currency: str | None,
+) -> float | None:
+    """The comparator return of one decision date, only when its row is bound to the window of the stock return.
+
+    A frame without the window columns (a cash table made before the execution delay) gives no comparator.
+    """
+
+    if entry is None or target is None or not _has_columns(frame, _COMPARATOR_COLUMNS) or frame["comparator_id"].nunique() != 1:
         return None
     rows = frame.loc[frame["decision_date"].astype(str).eq(str(decision_date))]
-    if len(rows) != 1 or not _finite(rows.iloc[0]["net_return"]):
+    if len(rows) != 1:
         return None
-    return float(rows.iloc[0]["net_return"])
+    row = rows.iloc[0]
+    value = row["net_return"]
+    if (
+        _date_value(row["forward_window_start"]) != entry or _date_value(row["forward_window_end"]) != target
+        or row["return_basis"] != "simple_total_return"
+        or (currency is not None and row["currency"] != currency)
+        or not _finite(value) or float(value) < -1.0
+    ):
+        return None
+    return float(value)
 
 
 def _frozen_config_hashes(
@@ -1702,12 +2014,18 @@ def _empty_validation(replay: RankReplayReport, holdout: tuple[str, ...], reason
     )
 
 
+def _record_id_matches(record: Mapping[str, object]) -> bool:
+    body = {key: value for key, value in record.items() if key != "record_id"}
+    return record.get("record_id") == "rankpromo_" + hashlib.sha256(_canonical_json(body)).hexdigest()[:20]
+
+
 def _valid_promotion_record(record: Mapping[str, object] | None) -> bool:
     if not isinstance(record, Mapping):
         return False
     pit = record.get("pit_availability")
     return bool(
-        record.get("schema_version") == 1
+        record.get("schema_version") == 2
+        and _record_id_matches(record)
         and isinstance(record.get("record_id"), str)
         and bool(str(record.get("record_id")).strip())
         and isinstance(record.get("validation_id"), str)
@@ -1730,7 +2048,8 @@ def _valid_stay_on_v3_record(record: Mapping[str, object] | None) -> bool:
         return False
     pit = record.get("pit_availability")
     return bool(
-        record.get("schema_version") == 1
+        record.get("schema_version") == 2
+        and _record_id_matches(record)
         and record.get("status") == "stay_on_v3"
         and record.get("selected_rank") == "v3"
         and isinstance(record.get("record_id"), str)
@@ -1830,8 +2149,19 @@ def _finite_or(value: object, default: float) -> float:
     return float(value) if _finite(value) else default
 
 
+def _blank(value: object) -> bool:
+    return (
+        value is None or value is pd.NaT
+        or (not isinstance(value, str) and pd.isna(value))
+        or (isinstance(value, str) and value.strip() == "")
+    )
+
+
 def _true_flag(value: object) -> bool:
     return value is True or (isinstance(value, bool) and value) or str(value).casefold() == "true"
+
+
+membership_flag_true = _true_flag  # the one completeness-flag parser (the service reads it too)
 
 
 def _has_columns(frame: pd.DataFrame, columns: set[str]) -> bool:
@@ -1860,7 +2190,7 @@ def _bucket_means(frame: pd.DataFrame, buckets: int) -> list[float]:
 
 
 def _overlap_lag(decision_times: Sequence[object], holding_period_sessions: int) -> int:
-    """Return Newey-West truncation lag when decision dates overlap within the holding period."""
+    """Fallback without label windows: later decisions inside the holding period, by calendar days."""
     if holding_period_sessions <= 1 or len(decision_times) < 3:
         return 0
     parsed = sorted(ts for ts in (_aware_timestamp(item) for item in decision_times) if ts is not None)
@@ -1880,36 +2210,52 @@ def _overlap_lag(decision_times: Sequence[object], holding_period_sessions: int)
     return min(overlaps, max(0, holding_period_sessions - 1), len(parsed) - 2)
 
 
-def _t_stat(values: Sequence[float], *, max_lag: int = 0) -> float | None:
-    if len(values) < 2:
+def _decision_windows(rows: pd.DataFrame) -> dict[str, tuple[pd.Timestamp, pd.Timestamp]] | None:
+    """Label window of each decision time (the union over its rows); None when the frame has no window columns."""
+
+    if not {"forward_window_start", "forward_window_end"} <= set(rows.columns):
         return None
-    xs = [float(value) for value in values]
-    if not all(math.isfinite(x) for x in xs):
-        return None
-    n = len(xs)
-    mean = fmean(xs)
-    if max_lag <= 0:
-        scale = stdev(xs)
-        if not math.isfinite(scale) or scale <= 0:
-            return None
-        value = mean / (scale / math.sqrt(n))
-        return value if math.isfinite(value) else None
-    centered = [x - mean for x in xs]
-    gamma0 = sum(c * c for c in centered) / n
-    if not math.isfinite(gamma0) or gamma0 <= 0.0:
-        return None
-    lags = min(max_lag, n - 1)
-    lrv = gamma0
-    for lag in range(1, lags + 1):
-        weight = 1.0 - lag / (lags + 1)
-        cov = sum(centered[idx] * centered[idx - lag] for idx in range(lag, n)) / n
-        lrv += 2.0 * weight * cov
-    # Finite-sample adjustment n / (n - 1); guard against negative spectral density estimates.
-    adjusted = lrv * (n / (n - 1))
-    if not math.isfinite(adjusted) or adjusted <= 0.0:
-        return None
-    value = mean / math.sqrt(adjusted / n)
-    return value if math.isfinite(value) else None
+    frame = pd.DataFrame({
+        "time": rows["decision_time"].astype(str),
+        "start": pd.to_datetime(rows["forward_window_start"], errors="coerce", utc=True),
+        "end": pd.to_datetime(rows["forward_window_end"], errors="coerce", utc=True),
+    }).dropna()
+    grouped = frame.groupby("time").agg(start=("start", "min"), end=("end", "max"))
+    return {str(time): (row.start, row.end) for time, row in grouped.iterrows()}
+
+
+def _overlap_count(windows: Sequence[tuple[pd.Timestamp, pd.Timestamp]]) -> int:
+    """Largest number of later decisions whose window starts before this window ends (exact, T-D02 columns)."""
+
+    ordered = sorted(windows)
+    return max(
+        (sum(1 for later in ordered[index + 1:] if later[0] < end) for index, (_, end) in enumerate(ordered)),
+        default=0,
+    )
+
+
+def _overlap_stride(
+    times: Sequence[object],
+    windows: Mapping[str, tuple[pd.Timestamp, pd.Timestamp]] | None,
+    holding_period_sessions: int,
+) -> tuple[int, str]:
+    """Stride of the non-overlapping decisions: exact from the label windows, else the calendar approximation."""
+
+    keys = [str(item) for item in times]
+    if windows is not None and all(key in windows for key in keys):
+        return _overlap_count([windows[key] for key in keys]) + 1, "exact_windows"
+    return _overlap_lag(times, holding_period_sessions) + 1, "calendar_approximation"
+
+
+def _t_value(
+    values: Sequence[float],
+    times: Sequence[object],
+    windows: Mapping[str, tuple[pd.Timestamp, pd.Timestamp]] | None,
+    holding_period_sessions: int,
+) -> float | None:
+    stride, _ = _overlap_stride(times, windows, holding_period_sessions)
+    result = mean_inference(values, stride=stride)
+    return result.t_statistic() if result.status == "available" else None
 
 
 def _turnover(rows: pd.DataFrame, top_n: int) -> list[float]:
@@ -2042,6 +2388,7 @@ def window_decision_times(
     *,
     step_sessions: int,
     holding_period_sessions: int,
+    execution_delay_sessions: int,
     end: date | None = None,
 ) -> tuple[tuple[str, ...], dict[str, str]]:
     """Non-overlapping decision times for the last ``years`` years, plus excluded dates.
@@ -2068,7 +2415,7 @@ def window_decision_times(
         text = _session_end(day).isoformat().replace("+00:00", "Z")
         if position + 1 < needed:
             excluded[text] = "insufficient_price_history_for_indicator_lookback"
-        elif len(sessions) - position - 1 < holding_period_sessions:
+        elif len(sessions) - position - 1 < holding_period_sessions + execution_delay_sessions:
             excluded[text] = "forward_window_not_matured"
         else:
             times.append(text)
@@ -2135,6 +2482,8 @@ def _unsorted_series_evidence(
 def price_momentum_risk_evidence(
     prices: pd.DataFrame,
     decision_times: Sequence[datetime | date | str],
+    *,
+    population: Mapping[str, frozenset[str]] | None = None,
 ) -> tuple[pd.DataFrame, dict[str, dict[str, str]]]:
     """Point-in-time momentum and risk scores from stored adjusted closes.
 
@@ -2142,7 +2491,9 @@ def price_momentum_risk_evidence(
     risk the canonical annualised realised volatility.  Scores are
     cross-sectional percentile ranks at each cutoff (risk inverted so a higher
     score means lower risk).  Instruments without the full lookback or with a
-    stale last close are omitted and listed per cutoff; nothing is filled.
+    stale last close get a row without scores at that cutoff and are listed per cutoff; nothing is filled.
+    With ``population`` (cut-off text -> member ids) the percentile ranks run over the members of that cut-off only,
+    and a cut-off without an entry gets no rows.
 
     Both indicators are causal, so each is computed once over all rows of an
     instrument and read at its last row known at the cut-off.  The compiled
@@ -2235,11 +2586,22 @@ def price_momentum_risk_evidence(
             )
         if reasons:
             skipped[text] = reasons
-        if not cross:
+        members = None
+        if population is not None:
+            members = population.get(text)
+            if members is None:
+                continue
+            cross = [row for row in cross if row["instrument_id"] in members]
+        scored = pd.DataFrame(cross, columns=["instrument_id", "momentum_raw", "volatility_raw"])
+        scored["momentum_score"] = scored["momentum_raw"].rank(method="average", pct=True)
+        scored["risk_score"] = 1.0 - scored["volatility_raw"].rank(method="average", pct=True) + 1.0 / max(len(scored), 1)
+        # X-04: a skipped instrument gets a row without scores, so the replay never reaches back to its row of an
+        # earlier cut-off; with a population only its members get one
+        unscored = pd.DataFrame({"instrument_id": sorted(reasons if members is None else set(reasons) & members)})
+        unscored = unscored.reindex(columns=scored.columns)
+        block = unscored if scored.empty else scored if unscored.empty else pd.concat([scored, unscored], ignore_index=True)
+        if block.empty:
             continue
-        block = pd.DataFrame(cross)
-        block["momentum_score"] = block["momentum_raw"].rank(method="average", pct=True)
-        block["risk_score"] = 1.0 - block["volatility_raw"].rank(method="average", pct=True) + 1.0 / len(block)
         block["effective_at"] = text
         block["known_at"] = text
         block["quality_score"] = float("nan")
@@ -2333,26 +2695,37 @@ def forward_comparator_frame(
     decision_times: Sequence[datetime | date | str],
     holding_period_sessions: int,
     *,
+    execution_delay_sessions: int,
     price_multiplier: PriceMultiplier | None = None,
 ) -> pd.DataFrame:
-    """Forward holding-period returns of one stored instrument (benchmark comparator)."""
+    """Forward holding-period returns of one stored instrument (benchmark comparator), bound to their window.
+
+    Each row carries the entry and exit session of its return: the replay uses the row only when they equal the
+    window of the stock return it is compared with.
+    """
 
     rows: list[dict[str, object]] = []
     if _has_columns(prices, {"instrument_id", "date", "adjusted_close"}):
         cutoffs = _decision_times(decision_times)
         dates = _map_repeated(prices["date"], _date_value)
-        sessions = sorted(set(dates.dropna()))  # the target session counts sessions of all instruments
-        targets = []
-        for cutoff in cutoffs:
-            position = bisect_right(sessions, cutoff.date()) + holding_period_sessions - 1
-            targets.append(sessions[position] if position < len(sessions) else None)
+        sessions = sorted(set(dates.dropna()))  # the sessions count those of all instruments
+        windows = [_window_sessions(sessions, cutoff, execution_delay_sessions, holding_period_sessions) for cutoff in cutoffs]
         own = prices["instrument_id"].astype(str).eq(str(instrument_id)).to_numpy()
         frame = with_price_stamps(prices.loc[own]).assign(_date=dates.to_numpy()[own])
-        returns = _forward_returns(frame, cutoffs, targets, price_multiplier=price_multiplier)
-        for cutoff, (value, status) in zip(cutoffs, returns):
+        returns = _forward_returns(
+            frame, cutoffs, [target for _, target in windows], entries=[entry for entry, _ in windows],
+            price_multiplier=price_multiplier,
+        )
+        entry_currency = dict(zip(frame["_date"], frame["currency"])) if "currency" in frame else {}
+        for cutoff, (entry, target), (value, status) in zip(cutoffs, windows, returns):
             if value is not None and status.startswith("available"):
-                rows.append({"decision_date": cutoff.date().isoformat(), "net_return": float(value)})
-    return pd.DataFrame(rows, columns=["decision_date", "net_return"])
+                rows.append({
+                    "decision_date": cutoff.date().isoformat(), "net_return": float(value),
+                    "forward_window_start": entry.isoformat(), "forward_window_end": target.isoformat(),
+                    "currency": "EUR" if price_multiplier is not None else entry_currency.get(entry),
+                    "comparator_id": str(instrument_id), "return_basis": "simple_total_return",
+                })
+    return pd.DataFrame(rows, columns=_COMPARATOR_ORDER)
 
 
 def fixed_terminal_holdout(
@@ -2383,6 +2756,7 @@ def run_stored_rank_validation(
     policy: RankValidationPolicy,
     holdout_fraction: float = _HOLDOUT_FRACTION,
     inputs: ReplayInputs | None = None,
+    holdout_release: Collection[str] | None = None,
 ) -> tuple[RankReplayReport, RankValidationReport]:
     """Fix the holdout from requested dates, then replay and validate.
 
@@ -2415,7 +2789,8 @@ def run_stored_rank_validation(
             replay, holdout, f"terminal holdout dates without replay evidence: {', '.join(missing)}"
         )
     return replay, evaluate_rank_validation(
-        replay, holdout_decision_times=holdout, prices=stamped, policy=policy, inputs=inputs
+        replay, holdout_decision_times=holdout, prices=stamped, policy=policy, inputs=inputs,
+        holdout_release=holdout_release,
     )
 
 
@@ -2481,7 +2856,7 @@ def cutover_consumer_evidence(
 
 
 _REPORT_METRIC_KEYS = (
-    "status", "reason", "decision_count", "rank_ic_count", "benchmark_decision_count", "cash_decision_count",
+    "status", "reason", "decision_count", "top_return_unavailable_dates", "duplicate_instrument_dates", "rank_ic_count", "benchmark_decision_count", "cash_decision_count",
     "instrument_observation_count", "rank_ic_mean", "rank_ic_t",
     "rank_ic_mde", "rank_ic_ci", "rank_ic_positive_fraction", "top_net_return_mean", "bottom_net_return_mean", "benchmark_net_mean",
     "cash_net_mean", "excess_vs_benchmark", "excess_vs_cash", "top_minus_bottom_mean", "top_minus_bottom_t",
@@ -2558,11 +2933,16 @@ __all__ = [
     "select_challenger",
     "attach_fundamental_evidence",
     "champion_monitoring_registration",
+    "composite_percentile",
+    "value_challengers",
+    "value_dependence",
     "cutover_consumer_evidence",
     "decision_doc_entry",
     "fixed_terminal_holdout",
     "forward_comparator_frame",
+    "active_members",
     "lookback_sessions_required",
+    "membership_flag_true",
     "price_knowledge_gap",
     "price_momentum_risk_evidence",
     "rank_validation_report_dict",

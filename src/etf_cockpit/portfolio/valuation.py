@@ -343,6 +343,7 @@ def calculate_money_weighted_return(
     *,
     start: date | datetime | pd.Timestamp | str | None = None,
     end: date | datetime | pd.Timestamp | str | None = None,
+    calendar: str = DEFAULT_PERFORMANCE_CALENDAR,
 ) -> dict[str, object]:
     """Calculate a de-annualised XIRR period return, with Modified Dietz fallback."""
     selected, reason = _select_period(snapshots, start, end)
@@ -352,7 +353,7 @@ def calculate_money_weighted_return(
         return _unavailable_result("At least two complete daily snapshots are required for MWR.")
     start_date = pd.Timestamp(selected.iloc[0]["date"])
     end_date = pd.Timestamp(selected.iloc[-1]["date"])
-    expected_dates = expected_session_dates(start_date, end_date)
+    expected_dates = expected_session_dates(start_date, end_date, calendar)
     missing_dates = expected_dates.difference(pd.DatetimeIndex(selected["date"]))
     if not missing_dates.empty:
         missing_dates_text = ", ".join(missing_dates.strftime("%Y-%m-%d"))
@@ -373,7 +374,7 @@ def calculate_money_weighted_return(
     ordered = sorted(cashflows.items())
     signs = [1 if amount > 0 else -1 for _, amount in ordered if amount != 0]
     changes = sum(left != right for left, right in zip(signs, signs[1:]))
-    annualized = _xirr(ordered, elapsed_days) if changes == 1 else None
+    annualized = _xirr(ordered, elapsed_days) if changes >= 1 else None
     if annualized is not None:
         try:
             period_value = float(math.expm1(math.log1p(annualized) * elapsed_days / 365.0))
@@ -405,10 +406,12 @@ def calculate_money_weighted_return(
     }
 
 
-def summarise_portfolio_valuation_history(snapshots: pd.DataFrame) -> dict[str, object]:
+def summarise_portfolio_valuation_history(
+    snapshots: pd.DataFrame, calendar: str = DEFAULT_PERFORMANCE_CALENDAR
+) -> dict[str, object]:
     """Expose persisted daily snapshots with reproducible inception results."""
-    twr = link_time_weighted_return(snapshots)
-    mwr = calculate_money_weighted_return(snapshots)
+    twr = link_time_weighted_return(snapshots, calendar=calendar)
+    mwr = calculate_money_weighted_return(snapshots, calendar=calendar)
     if snapshots.empty:
         status = "unavailable"
     elif twr["status"] != "available":
@@ -642,7 +645,11 @@ def _complete(snapshots: pd.DataFrame) -> bool:
 
 
 def _xirr(cashflows: list[tuple[pd.Timestamp, float]], elapsed_days: int = 0) -> float | None:
-    """Canonical ACT/365F XIRR solver with overflow safety and multi-root ambiguity rejection."""
+    """Canonical ACT/365F XIRR solver with overflow safety and multi-root ambiguity rejection.
+
+    More than one sign change is searched on a fixed grid over (-1, 1e6]. ``None`` means no root or more than one
+    root on the grid. The grid does not prove that the root is unique between two grid points or outside the grid.
+    """
     ordered = sorted(
         [(when, float(amount)) for when, amount in cashflows if math.isfinite(float(amount)) and float(amount) != 0.0],
         key=lambda item: item[0],

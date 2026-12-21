@@ -5,11 +5,19 @@ Helpers that need pandas live in :mod:`etf_cockpit.core.pandas_values`.
 
 from __future__ import annotations
 
+import hashlib
 import math
 from collections.abc import Iterable, Mapping
 from datetime import date
 from numbers import Real
 
+
+
+def in_rotation_week(key: str, day: date, weeks: int) -> bool:
+    """Whether ``day`` is in ``key``'s rotation week: a stable hash of ``key`` over the weeks since 0001-01-01 (a Monday),
+    so every key is in rotation exactly once in any ``weeks`` consecutive weeks. No stored state."""
+    week = (day.toordinal() - day.weekday()) // 7
+    return int(hashlib.sha256(str(key).encode("utf-8")).hexdigest(), 16) % weeks == week % weeks
 
 
 def years_before(value: date, years: int) -> date:

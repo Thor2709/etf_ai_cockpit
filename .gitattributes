@@ -30,3 +30,5 @@ docs/architecture/application-api-schema.json -text whitespace=cr-at-eol
 docs/architecture/application-api.md -text whitespace=cr-at-eol
 # Generated with LF by scripts/generate_data_dictionary.py and byte-compared by its --check.
 docs/reference/data-dictionary.md text eol=lf
+# The S-01 config hash is the sha256 of the file bytes: the same on every platform.
+configs/target_strategy_s01_v1.yaml text eol=lf

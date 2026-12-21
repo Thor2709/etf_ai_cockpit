@@ -10,11 +10,13 @@ from pathlib import Path
 from typing import Iterable
 
 import pandas as pd
+import pyarrow.parquet as pq
 
 from etf_cockpit.core.atomic_io import sha256_file as _sha256
 from etf_cockpit.core.config import AppConfig
 from etf_cockpit.core.migrations import MIGRATIONS
 from etf_cockpit.data.bitemporal import BitemporalStore
+from etf_cockpit.data.duckdb_store import price_manifest_path
 from etf_cockpit.data.hybrid_platform import HybridPlatform
 
 
@@ -151,6 +153,10 @@ def export_data_health(report: DataHealthReport, destination: Path) -> Path:
 
 
 def _inspect_dataset(dataset: str, root: Path, relative: str, provider: str, required: tuple[str, ...], as_of: date, stale_after_days: int) -> DataHealthRow:
+    if dataset == "prices":  # the committed month store (its manifest), else the single file of older roots
+        manifest = price_manifest_path(root / "data" / "validated" / "prices" / "prices_daily.parquet")
+        if manifest.is_file():
+            return _inspect_file(dataset, manifest, provider, required, as_of, stale_after_days, _price_store_facts)
     return _inspect_file(dataset, root / Path(relative), provider, required, as_of, stale_after_days)
 
 
@@ -161,11 +167,11 @@ def _inspect_latest_csv(dataset: str, directory: Path, provider: str, required: 
     return _inspect_file(dataset, candidates[-1], provider, required, as_of, stale_after_days)
 
 
-def _inspect_file(dataset: str, path: Path, provider: str, required: tuple[str, ...], as_of: date, stale_after_days: int) -> DataHealthRow:
+def _inspect_file(dataset: str, path: Path, provider: str, required: tuple[str, ...], as_of: date, stale_after_days: int, facts=None) -> DataHealthRow:
     if not path.exists():
         return _make_row(dataset, DataHealthStatus.MISSING, path, provider, warnings=("store_missing",), history_root=_history_root(path))
     stat = path.stat()
-    checksum, read_error, columns, row_count, as_of_value = _file_facts(str(path), stat.st_mtime_ns, stat.st_size, required)
+    checksum, read_error, columns, row_count, as_of_value = (facts or _file_facts)(str(path), stat.st_mtime_ns, stat.st_size, required)
     if read_error is not None:
         return _make_row(dataset, DataHealthStatus.CORRUPT, path, provider, row_count=0, checksum=checksum, warnings=(f"read_failed:{read_error}",), history_root=_history_root(path))
     missing = tuple(column for column in required if column not in columns)
@@ -193,6 +199,26 @@ def _file_facts(path_text: str, _mtime_ns: int, _size: int, required: tuple[str,
     if any(column not in frame.columns for column in required):
         return checksum, None, columns, len(frame), None
     return checksum, None, columns, len(frame), _latest_date(frame, required)
+
+
+@functools.lru_cache(maxsize=8)
+def _price_store_facts(manifest_text: str, _mtime_ns: int, _size: int, required: tuple[str, ...]):
+    """As ``_file_facts`` for a month store: the manifest's digest and row total, and the newest month's part only."""
+
+    manifest = Path(manifest_text)
+    try:
+        payload = json.loads(manifest.read_bytes())
+        months = payload["months"]
+        checksum, rows = str(payload["digest"]), int(payload["rows"])
+        if not months:
+            return checksum, None, (), rows, None
+        part = manifest.parent / months[max(months)]["file"]
+        columns = tuple(str(name) for name in pq.read_schema(part).names)
+        if any(column not in columns for column in required):
+            return checksum, None, columns, rows, None
+        return checksum, None, columns, rows, _latest_date(pd.read_parquet(part, columns=list(required)), required)
+    except Exception as exc:
+        return _sha256(manifest), type(exc).__name__, (), 0, None
 
 
 def _inspect_macro(path: Path, as_of: date, stale_after_days: int) -> DataHealthRow:

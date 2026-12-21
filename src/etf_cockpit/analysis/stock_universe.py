@@ -28,6 +28,7 @@ from etf_cockpit.core.frame_signature import columns_key
 from etf_cockpit.core.pandas_values import aware_utc_timestamp_or_none
 from etf_cockpit.core.paths import ROOT
 from etf_cockpit.data import stock_fundamentals as store
+from etf_cockpit.data.validation import _business_days_between
 from etf_cockpit.data.stock_peer_picks import load_user_peers
 
 LIVE_GRACE_DAYS = 5
@@ -51,19 +52,28 @@ def is_non_bank_financial_sector(sector: object) -> bool:
     return any(token in text for token in _NON_BANK_FINANCIAL_TOKENS)
 
 
-def financial_route_reason(sector: object, industry: object = None) -> str | None:
-    """None when the generic metric set applies; else why value and quality are unavailable (a blank industry fails closed)."""
+def financial_route_reason(sector: object, industry: object = None, config: Mapping[str, Any] | None = None) -> str | None:
+    """None when the generic metric set or a configured metric set applies; else why value and quality are unavailable.
+
+    A blank industry, and a financial industry no ``scoring.metric_sets`` entry lists, fail closed (T-A16d, OD-9).
+    ``config`` defaults to the stock config of this install.
+    """
 
     if not is_non_bank_financial_sector(sector):
         return None
     text = "" if _blank(industry) else str(industry).strip().casefold()
     if not text:
         return FINANCIAL_INDUSTRY_MISSING
-    return None if text in FEE_BASED_FINANCIAL_INDUSTRIES else FINANCIAL_SET_NOT_BUILT
+    if text in FEE_BASED_FINANCIAL_INDUSTRIES:
+        return None
+    sets = ((store.load_stock_config() if config is None else config).get("scoring") or {}).get("metric_sets") or {}
+    covered = {str(item).strip().casefold() for spec in sets.values() if isinstance(spec, Mapping) for item in spec.get("industries") or ()}
+    return None if text in covered else FINANCIAL_SET_NOT_BUILT
 
 PEER_METRIC_KEYS = ("pe", "ev_ebit", "ev_sales", "pb", "roe", "ebit_margin", "fcf_yield", "dividend_yield", "revenue_cagr")
 COHORT_METRIC_KEYS = ("pe", "earnings_yield", "fcf_yield", "ebit_ev_yield", "roe", "roic", "ebit_margin", "net_debt_to_ebitda", "fcf_conversion", "revenue_cagr",
-                      "dividend_yield", "gross_profitability", "ffo_yield", "sbc_fcf_yield", "ebit_ev_yield_5y", "fcf_yield_3y")  # the last ones: sector metric-set inputs
+                      "dividend_yield", "gross_profitability", "ffo_yield", "sbc_fcf_yield", "ebit_ev_yield_5y", "fcf_yield_3y",
+                      "ptbv", "rote", "credit_cost", "nii_to_assets", "combined_ratio")  # from dividend_yield on: sector metric-set inputs
 
 
 def live_decision_time(as_of: date | None, now: datetime | None = None) -> datetime:
@@ -123,13 +133,11 @@ def _blank(value: object) -> bool:
 def stock_records(universe_rows: Iterable[Mapping[str, Any]], config: Mapping[str, Any]) -> list[StockRecord]:
     """Analysis membership retains historical stocks; only the refresh path applies current flags."""
 
-    excluded = (config.get("scope", {}) or {}).get("excluded_sectors", [])
-    blocked = {str(item).casefold() for item in excluded}
     records = []
     for row in universe_rows:
         kind = str(row.get("instrument_type") or row.get("asset_type") or "").casefold()
-        if kind != "stock" or str(row.get("sector") or "").casefold() in blocked:
-            continue
+        if kind != "stock":
+            continue  # the sector scope is decided at the decision time in ``build_universe_evidence``
         instrument_id = str(row.get("id") or "")
         if not instrument_id:
             continue
@@ -380,6 +388,9 @@ def market_inputs(
         return MarketInputs(unavailable_reason="no stored price is known at the decision time")
     last = known.iloc[-1]
     price_date = last["date"].date()
+    max_age = int((config.get("reporting", {}) or {}).get("max_valuation_price_age_business_days", 5))
+    if _business_days_between(price_date, decision_time.date()) > max_age:
+        return MarketInputs(unavailable_reason=f"the newest stored price ({price_date.isoformat()}) is more than {max_age} business days before the decision time")
     ambiguous_dates: set[date] = set()
     if {"source", "currency"} <= set(known.columns):
         # Older Yahoo bars can retain the pence label after scaling the values.
@@ -472,12 +483,20 @@ def market_inputs(
     provider_cap = sm._finite((snapshot or {}).get("market_cap_provider"))
     if provider_cap is not None and (snap_time is None or snap_time > decision_time):
         provider_cap = None  # a snapshot not known at the decision time is not independent evidence
+    cap_basis = None if provider_cap is None else f"provider snapshot of {snap_time.date().isoformat()}"
     if provider_cap is not None and snap_time.date() != price_date:
-        # move the dated provider cap to the price date with the split-adjusted close, so a price move alone never vetoes the check
+        # move the dated provider cap to the price date with the split-adjusted close, so a price move alone never vetoes the check;
+        # issuance and buybacks since the snapshot are not evidenced, so the rolled cap stays a gross-error check
+        cap_basis = f"{cap_basis} rolled to the price date by price only (share changes not evidenced)"
         closes = known.set_index(known["date"].dt.date)["close"]
         then = sm._finite(closes[closes.index <= snap_time.date()].iloc[-1]) if (closes.index <= snap_time.date()).any() else None
         now = sm._finite(last["close"])
         provider_cap = None if then is None or now is None or then <= 0 or now <= 0 else provider_cap * now / then
+    max_age = int((config.get("valuation", {}) or {}).get("provider_cap_max_age_days", 400))
+    if provider_cap is not None and (price_date - snap_time.date()).days > max_age:
+        # issuance and buybacks over a long time make the rolled cap wrong in both directions: it is no longer a check
+        provider_cap = None
+        cap_basis = None
     cap_currency = snap_currency or bar_currency
     if provider_cap is not None and reporting_currency and cap_currency:
         reporting_major, _ = sm.minor_unit(reporting_currency, minor)
@@ -498,6 +517,7 @@ def market_inputs(
         shares_fallback=shares,
         shares_fallback_known_at=snap_time,
         market_cap_provider=provider_cap,
+        market_cap_provider_basis=cap_basis if provider_cap is not None else None,
         unavailable_reason=price_reason,
         **_split_events(known),
     )
@@ -513,7 +533,7 @@ def _split_events(frame: pd.DataFrame) -> dict[str, object]:
     ratios = pd.to_numeric(frame["stock_splits"], errors="coerce").to_numpy(dtype=float)
     unevidenced = np.flatnonzero(~evidenced | ~np.isfinite(ratios) | (ratios < 0))
     if not len(unevidenced):  # the stored history carries every action from its first row
-        return {"splits": tuple((day, float(ratio)) for day, ratio in zip(dates, ratios) if ratio > 0), "splits_evidenced_from": date.min}
+        return {"splits": tuple((day, float(ratio)) for day, ratio in zip(dates, ratios) if ratio > 0), "splits_evidenced_from": dates[0]}
     start = int(unevidenced[-1]) + 1  # a split can hide in or before the last unevidenced row
     if start >= len(dates):
         return {"splits": (), "splits_evidenced_from": date.max}
@@ -601,7 +621,7 @@ def build_universe_evidence(
             reporting = known[-1].currency
         if iid.startswith("peer:"):
             frame = pd.DataFrame()
-            market = _market_from_snapshot(snapshot, decision_time)
+            market = _market_from_snapshot(snapshot, decision_time, (cfg.get("reporting", {}) or {}).get("minor_currency_units", {}) or {})
         else:
             frame = _price_frame(price_rows(iid), iid)
             # one id per frame: without the id column it may take the kernel; frames with carried factors take today's path
@@ -616,6 +636,21 @@ def build_universe_evidence(
         profile = result.profiles[iid] = _profile(record, snapshot, fx, cfg, decision_time)
         first[iid] = build_stock_evidence(iid, periods, decision_time, market, analyst_inputs(analyst), cfg, no_data_reason=reason,
                                           sector=getattr(profile, "sector", None), industry=getattr(profile, "industry", None), blocks=blocks)
+    # one sector rule at the decision time: the snapshot known then, else the universe entry (no earlier dated source exists)
+    blocked = {str(item).casefold() for item in (cfg.get("scope", {}) or {}).get("excluded_sectors", [])}
+    out_of_scope: set[str] = set()
+    for record in records:
+        iid = record.instrument_id
+        label = sector_label(getattr(result.profiles[iid], "sector", None))
+        if label.casefold() in blocked:
+            basis = "snapshot_known_at_decision" if sector_label((result.snapshots[iid] or {}).get("sector")) else "universe_current"
+            result.excluded[iid] = f"out_of_scope_sector: {label} ({basis})"
+            out_of_scope.add(iid)
+    if out_of_scope:
+        records = [record for record in records if record.instrument_id not in out_of_scope]
+        for iid in out_of_scope:
+            for table in (result.profiles, result.snapshots, result.periods, result.prices, result.names, first):
+                table.pop(iid, None)
     stale_days = int((cfg.get("reporting", {}) or {}).get("max_balance_staleness_days", 400))
     peer_values = {
         key: {
@@ -634,7 +669,7 @@ def build_universe_evidence(
         for key in COHORT_METRIC_KEYS
     }
     # Financials without the generic route are not scored by the industrial ratios, so they must not shape the cohorts either.
-    candidates = [profile for profile in (result.profiles[r.instrument_id] for r in records) if financial_route_reason(getattr(profile, "sector", None), getattr(profile, "industry", None)) is None]
+    candidates = [profile for profile in (result.profiles[r.instrument_id] for r in records) if financial_route_reason(getattr(profile, "sector", None), getattr(profile, "industry", None), cfg) is None]
     index = PeerIndex(candidates)
     # One cohort per bucket, shared by its members; the stock's own value is in it, and the evidence build skips it.
     cohort_buckets: dict[tuple[str, str] | None, dict[str, dict[str, float]]] = {}
@@ -662,17 +697,17 @@ def build_universe_evidence(
             iid, periods, decision_time, result.prices[iid], analyst_inputs(analysts[iid]), cfg,
             peer_values=scoped, cohort_values=cohorts, no_data_reason=reasons[iid],
             sector=getattr(profile, "sector", None), industry=getattr(profile, "industry", None), blocks=blocks,
-        ), getattr(profile, "sector", None), getattr(profile, "industry", None))
+        ), getattr(profile, "sector", None), getattr(profile, "industry", None), cfg)
     for pid, evidence in first.items():
         if pid.startswith("peer:"):
             result.evidence[pid] = evidence
     return result
 
 
-def with_sector_route(evidence: StockEvidence, sector: object, industry: object = None) -> StockEvidence:
+def with_sector_route(evidence: StockEvidence, sector: object, industry: object = None, config: Mapping[str, Any] | None = None) -> StockEvidence:
     """Financials without the generic route: value and quality are unavailable (analyst revision is sector-neutral)."""
 
-    reason = financial_route_reason(sector, industry)
+    reason = financial_route_reason(sector, industry, config)
     if reason is None:
         return evidence
     unavailable = {}
@@ -699,7 +734,7 @@ def financial_route_why(label: str, reason: str) -> str:
     )
 
 
-def _market_from_snapshot(snapshot: Mapping[str, Any] | None, decision_time: datetime) -> MarketInputs:
+def _market_from_snapshot(snapshot: Mapping[str, Any] | None, decision_time: datetime, minor: Mapping[str, Any]) -> MarketInputs:
     """Market inputs for a user-picked external peer: provider market cap / shares (no price file exists)."""
 
     if not snapshot:
@@ -709,7 +744,9 @@ def _market_from_snapshot(snapshot: Mapping[str, Any] | None, decision_time: dat
     known = sm.as_utc(snapshot.get("known_at"))
     if cap is None or shares is None or shares <= 0 or known is None or known > decision_time:
         return MarketInputs(unavailable_reason="provider market cap is not available for this peer")
-    return MarketInputs(price=cap / shares, price_currency=str(snapshot.get("quote_currency") or "") or None, price_date=known.date(), shares_fallback=shares, shares_fallback_known_at=known)
+    # the provider cap is in the major unit, so the price is too: a minor-unit quote label would read it 100 times too low
+    price_currency = sm.minor_unit(str(snapshot.get("quote_currency") or ""), minor)[0] or None
+    return MarketInputs(price=cap / shares, price_currency=price_currency, price_date=known.date(), shares_fallback=shares, shares_fallback_known_at=known)
 
 
 _CACHE: dict[str, Any] = {}

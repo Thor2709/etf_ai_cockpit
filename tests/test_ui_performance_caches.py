@@ -405,9 +405,12 @@ def test_operational_evidence_frame_is_built_once_per_rows_list_and_copied() -> 
     assert first["execution_delay_sessions"].dtype == object
     assert first["execution_delay_sessions"].tolist() == [1, None]
     first.loc[0, "instrument_id"] = "tampered"  # a caller edit must not leak into later reads
+    before = reads["n"]
     second = report.operational_evidence
+    after_second = reads["n"]
     third = report.operational_evidence
-    assert reads["n"] == built_reads  # rows were not re-read: the cached frame served both calls
+    # T-G02 (SW-C03): the cache key is the content, so each read passes the rows once for the key (and never builds the frame again).
+    assert after_second - before == reads["n"] - after_second < built_reads
     assert second["instrument_id"].tolist() == third["instrument_id"].tolist() == ["AAA", "BBB"]
     assert second is not third
 
