@@ -46,8 +46,20 @@ def test_release_readiness_fails_closed_for_non_object_status_root(tmp_path, mon
     status.mkdir(parents=True)
     (status / "CURRENT_STATUS.json").write_text("[]", encoding="utf-8")
     monkeypatch.setattr(release_readiness, "ROOT", tmp_path)
+    monkeypatch.setattr(release_readiness, "CODE_CONFIG_DIR", tmp_path / "configs")
     snapshot = build_snapshot()
     state = AppState(snapshot=snapshot, selected_etf=snapshot.config.ui.default_etf)
     assert "Readiness projection unavailable; activation remains blocked." in _text(
         release_readiness_page(None, state)
     )
+
+
+def test_release_readiness_uses_code_programme_evidence_with_a_separate_data_root(tmp_path, monkeypatch) -> None:
+    snapshot = build_snapshot()
+    state = AppState(snapshot=snapshot, selected_etf=snapshot.config.ui.default_etf)
+    monkeypatch.setattr(release_readiness, "ROOT", tmp_path)
+    text = _text(release_readiness_page(None, state))
+    assert "canonical records loaded" in text
+    assert "Readiness projection unavailable" not in text
+    assert "signed ISSUE-0152 release manifest evidence is not present" in text
+    assert "execution_allowed=false" in text

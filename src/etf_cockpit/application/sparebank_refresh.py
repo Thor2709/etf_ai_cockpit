@@ -8,11 +8,11 @@ import hashlib
 import json
 from pathlib import Path
 from typing import Callable, Mapping
-from urllib.parse import urlencode, urljoin, urlparse
+from urllib.parse import urlencode
 
 from etf_cockpit.core.atomic_io import atomic_write_json
 from etf_cockpit.core.paths import ROOT
-from etf_cockpit.data.esef_provider import BASE_URL, FilingsXbrlOrgProvider
+from etf_cockpit.data.esef_provider import FilingsXbrlOrgProvider
 from etf_cockpit.data.universe_store import UniverseRecord, is_valid_isin, load_sparebank_records
 from etf_cockpit.application.official_filing_import import import_official_filing
 
@@ -21,74 +21,17 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def _official_url(url: str) -> str:
-    parsed = urlparse(urljoin(BASE_URL, url))
-    if parsed.scheme != "https" or parsed.hostname != "filings.xbrl.org":
-        raise ValueError("official filing API returned a URL outside filings.xbrl.org")
-    return parsed.geturl()
-
-
 class OfficialFilingClient:
-    """Small, bounded extension of the existing filings provider for paging and entities."""
+    """Resolve issuer identity and use the shared ESEF filing provider."""
 
     def __init__(self, cache_dir: Path, transport: Callable | None = None) -> None:
         self.provider = FilingsXbrlOrgProvider(cache_dir=cache_dir, transport=transport)
 
-    def _json(self, url: str) -> dict[str, object]:
-        response = self.provider._get(_official_url(url))
-        if response.status < 200 or response.status >= 300:
-            raise RuntimeError(f"filings.xbrl.org returned HTTP {response.status}")
-        value = json.loads(response.payload.decode("utf-8"))
-        if not isinstance(value, dict):
-            raise ValueError("filings.xbrl.org returned an invalid JSON object")
-        return value
-
     def filings_for_lei(self, lei: str) -> tuple[dict[str, object], ...]:
-        url = f"{BASE_URL}/api/filings?{urlencode({'filter[entity.identifier]': lei, 'page[size]': '200'})}"
-        seen: set[str] = set()
-        records: list[dict[str, object]] = []
-        while url:
-            url = _official_url(url)
-            if url in seen:
-                raise ValueError("filings API pagination repeated a page")
-            seen.add(url)
-            payload = self._json(url)
-            data = payload.get("data", ())
-            included = payload.get("included", ())
-            included_entities = {
-                str(row.get("id") or "").upper(): row
-                for row in included
-                if isinstance(row, Mapping) and row.get("type") == "entity"
-            } if isinstance(included, list) else {}
-            if not isinstance(data, list):
-                raise ValueError("filings API response has no filing list")
-            for row in data:
-                if not isinstance(row, Mapping):
-                    continue
-                attrs = row.get("attributes") if isinstance(row.get("attributes"), Mapping) else {}
-                rels = row.get("relationships") if isinstance(row.get("relationships"), Mapping) else {}
-                entity = rels.get("entity") if isinstance(rels.get("entity"), Mapping) else {}
-                entity_lei = ""
-                entity_data = entity.get("data") if isinstance(entity.get("data"), Mapping) else {}
-                entity_lei = str(entity_data.get("id") or "").strip().upper()
-                if not entity_lei:
-                    links = entity.get("links") if isinstance(entity.get("links"), Mapping) else {}
-                    related = str(links.get("related") or "").strip()
-                    if related:
-                        entity_lei = urlparse(urljoin(BASE_URL, related)).path.rstrip("/").split("/")[-1].upper()
-                entity_lei = entity_lei or lei.upper()
-                if not entity_lei:
-                    fxo_id = str(attrs.get("fxo_id") or "")
-                    entity_lei = fxo_id[:20].upper() if len(fxo_id) > 20 and fxo_id[20:21] == "-" else ""
-                if entity_lei in included_entities:
-                    entity_attrs = included_entities[entity_lei].get("attributes")
-                    if isinstance(entity_attrs, Mapping):
-                        entity_lei = str(entity_attrs.get("identifier") or entity_attrs.get("lei") or entity_lei).strip().upper()
-                records.append({"id": str(row.get("id") or ""), **dict(attrs), "entity_lei": entity_lei})
-            links = payload.get("links") if isinstance(payload.get("links"), Mapping) else {}
-            next_url = links.get("next")
-            url = _official_url(str(next_url)) if next_url else ""
-        return tuple(records)
+        result = self.provider.list_issuer_filings(lei, history=True, date_added_timezone="UTC")
+        if not result.ok:
+            raise ValueError(result.message)
+        return tuple(result.data.to_dict("records"))
 
     def lookup_lei_by_isin(self, isin: str) -> tuple[str, dict[str, object], str]:
         """Resolve ISIN -> LEI through the GLEIF registry (one exact match required)."""
@@ -188,7 +131,7 @@ def _latest_filing(filings: tuple[dict[str, object], ...], lei: str) -> dict[str
         eligible,
         key=lambda row: (
             str(row.get("period_end") or ""),
-            str(row.get("date_added") or ""),
+            str(row.get("known_at") or row.get("date_added") or ""),
             str(row.get("processed") or ""),
             str(row.get("id") or ""),
         ),
@@ -228,7 +171,7 @@ def _history_filings(filings: tuple[dict[str, object], ...], lei: str) -> tuple[
     ]
     return tuple(sorted(
         eligible,
-        key=lambda row: (str(row.get("date_added") or ""), str(row.get("period_end") or ""), str(row.get("id") or "")),
+        key=lambda row: (str(row.get("known_at") or row.get("date_added") or ""), str(row.get("period_end") or ""), str(row.get("id") or "")),
     ))
 
 
@@ -256,8 +199,9 @@ def _import_history(
         }
         try:
             package = getattr(official, "download")(filing)
+            registry_available_at = _registry_instant(filing.get("known_at") or filing["date_added"])
             atomic_write_json(Path(package.path).with_suffix(".json"), {
-                "data": [{"id": str(filing.get("id") or ""), "attributes": {**dict(filing), "date_added": _registry_instant(filing["date_added"])}}],
+                "data": [{"id": str(filing.get("id") or ""), "attributes": {**dict(filing), "date_added": registry_available_at}}],
                 "source_url": package.source_url,
             })
             imported = importer(
@@ -268,7 +212,7 @@ def _import_history(
                 expected_period=str(filing.get("period_end") or ""),
                 lei=lei,
                 ticker=record.ticker,
-                published_at=_registry_instant(filing["date_added"]),
+                published_at=registry_available_at,
                 expected_sha256=package.sha256,
                 output_dir=output,
                 universe_root=source_root,
@@ -377,11 +321,11 @@ def refresh_sparebanks(
             elif filing is None:
                 reason = "no_filing_found"
             else:
-                filing_date = str(filing["date_added"])
+                filing_date = str(filing.get("known_at") or filing["date_added"])
                 package = getattr(official, "download")(filing)
                 metadata_path = Path(package.path).with_suffix(".json")
                 metadata = {
-                    "data": [{"id": str(filing.get("id") or ""), "attributes": dict(filing)}],
+                    "data": [{"id": str(filing.get("id") or ""), "attributes": {**dict(filing), "date_added": filing_date}}],
                     "source_url": package.source_url,
                 }
                 atomic_write_json(metadata_path, metadata)

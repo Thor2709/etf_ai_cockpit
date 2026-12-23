@@ -61,6 +61,24 @@ class NoFetch:
         raise AssertionError("covered instruments must not construct a provider")
 
 
+def test_staging_validates_both_native_taiwan_fx_legs_at_their_own_known_times():
+    start = date(2024, 1, 3)
+    item = fetch.FetchItem("fx", "TWD/EUR", "TWDEUR=X", "EUR")
+    rates = pd.DataFrame([
+        {"as_of_date": start, "pair": "USD/TWD", "rate": 32.0, "source": "cbc",
+         "ingested_at": "2024-01-04T11:00:00Z", "available_at": "2024-01-04T11:00:00Z",
+         "availability_basis": "live_ingestion", "fetched_at": "2024-01-04T11:00:00Z"},
+        {"as_of_date": start, "pair": "EUR/USD", "rate": 1.1, "source": "ecb",
+         "ingested_at": "2024-01-03T17:00:00Z", "available_at": "2024-01-03T15:00:00Z",
+         "availability_basis": "ecb_publication", "fetched_at": "2024-01-03T17:00:00Z"},
+    ])
+    validated = fetch._validate_frame(rates, item, start, start)
+    assert set(validated["pair"]) == {"EUR/USD", "USD/TWD"}
+    assert fetch._covered(fetch._stored_item(fetch._coverage_groups({"fx": validated}), item), item, start, start)
+    with pytest.raises(ValueError, match="wrong FX pair"):
+        fetch._validate_frame(rates.iloc[:1], item, start, start)
+
+
 class _Response:
     def __init__(self, status, payload=None, text=None, url=""):
         self.status_code, self.url, self.headers = status, url, {}

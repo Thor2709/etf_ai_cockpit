@@ -15,7 +15,7 @@ from etf_cockpit.application import data_readiness as gate
 from tests._pit_listing import listed_since
 
 ROOT = Path(__file__).resolve().parents[1]
-DAYS = [day.date() for day in pd.bdate_range("2024-01-01", periods=40)]
+DAYS = [day.date() for day in pd.bdate_range("2024-01-02", periods=40)]
 START, END = DAYS[0], DAYS[-1]
 STOCKS = ["STK1", "STK2", "STK3"]
 ETFS = ["VWCE", "ETF1"]
@@ -186,14 +186,14 @@ def test_per_gate_results_must_be_stored_for_every_scored_row() -> None:
 
 def test_cli_exits_non_zero_without_stores_and_writes_nothing(tmp_path: Path) -> None:
     result = subprocess.run(
-        [sys.executable, str(ROOT / "scripts" / "data_readiness.py"), "--root", str(tmp_path), "--start", "2024-01-01", "--end", "2024-02-23"],
+        [sys.executable, str(ROOT / "scripts" / "data_readiness.py"), "--root", str(tmp_path), "--start", START.isoformat(), "--end", END.isoformat()],
         capture_output=True, text=True, timeout=300, cwd=ROOT, check=False,
     )
     assert result.returncode == 1, (result.stdout[-400:], result.stderr[-400:])
     summary = json.loads(result.stdout.strip().splitlines()[-1])
     assert summary["status"] == "FAIL" and summary["execution_allowed"] is False
     assert list(tmp_path.iterdir()) == []
-    bad = subprocess.run([sys.executable, str(ROOT / "scripts" / "data_readiness.py"), "--root", str(tmp_path), "--start", "2024-02-23", "--end", "2024-01-01"],
+    bad = subprocess.run([sys.executable, str(ROOT / "scripts" / "data_readiness.py"), "--root", str(tmp_path), "--start", END.isoformat(), "--end", START.isoformat()],
                          capture_output=True, text=True, timeout=300, cwd=ROOT, check=False)
     assert bad.returncode == 2
 

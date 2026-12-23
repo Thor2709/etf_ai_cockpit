@@ -476,12 +476,15 @@ def import_esef_package(
     publish_guard: PublicationScopeFactory | None = None,
     known_at: str | None = None,
     published_on: str | None = None,
+    expected_lei: str | None = None,
+    expected_period: str | None = None,
+    expected_sha256: str | None = None,
 ) -> str:
     """Import a local ESEF report package into the shared facts/inventory stores.
 
-    ``known_at`` sets availability, defaulting to acquisition time. Only the PIT registry
-    import supplies ``published_on`` (its proven ``date_added``); acquisition times never
-    imply a publication date or qualify facts as reported share counts. Future times are refused.
+    ``known_at`` sets availability, defaulting to acquisition time. ``published_on`` requires
+    separate publication evidence. A caller with verified filing metadata can also bind the
+    package to its issuer, report period and downloaded bytes before publishing clean facts.
     """
 
     try:
@@ -497,6 +500,14 @@ def import_esef_package(
             return _legacy_unavailable(session, session.last_message)
         if parsed.source_sha256 != source_sha256:
             raise ValueError("ESEF source checksum changed during parsing")
+        if expected_sha256 is not None and parsed.source_sha256 != expected_sha256:
+            raise ValueError("ESEF report-package checksum does not match the acquired filing")
+        if expected_lei is not None or expected_period is not None:
+            from etf_cockpit.application.official_filing_import import _validate_identity_and_period
+
+            if not expected_lei or not expected_period:
+                raise ValueError("ESEF filing identity requires both an LEI and a report period")
+            _validate_identity_and_period(parsed.records, expected_lei, expected_period)
         lei = next((record.entity_lei for record in parsed.records if record.entity_lei and record.entity_lei != "unknown"), "unknown")
         resolved_instrument_id = str(instrument_id or f"esef_unresolved_{lei}").strip()
         if not resolved_instrument_id:

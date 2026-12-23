@@ -24,14 +24,15 @@ stored header's ACCEPTANCE-DATETIME. With the network denied an uncached filing 
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import hashlib
 import re
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 from etf_cockpit.core.values import finite_float_or_none as _number
-from etf_cockpit.data.document_chunks import DocumentChunk, chunk_pages
+from etf_cockpit.data.document_chunks import DocumentChunk, FilingScope, chunk_pages
+from etf_cockpit.data.sec_cik_history import cik_text
 from etf_cockpit.data.sec_edgar_provider import SecEdgarError, SecEdgarProvider, SecEdgarUnavailable
 from etf_cockpit.data.sec_ownership import SecOwnershipUnavailable, _aware, prepare_edgar_environment, serialised_parse
 
@@ -45,6 +46,7 @@ _STAMP = re.compile(
 )
 _DASH = re.compile(r"\s[-\u2013\u2014]{1,2}\s|[\u2013\u2014]")
 _ACCEPTED = re.compile(r"<ACCEPTANCE-DATETIME>[ \t]*(\d{14})[ \t]*(?:\r?\n|$)")
+_HEADER_CIK = re.compile(rb"^[ \t]*CENTRAL INDEX KEY:[ \t]*([0-9]{1,10})[ \t]*\r?$", re.MULTILINE)
 _RELEASE_LABEL = re.compile(r"(?:release[sd]?|announce[sd]?)(?:\s+(?:date|time)(?:\s+and\s+time)?)?\s*(?:[:\-]|on|at)?\s*$", re.IGNORECASE)
 _CALL_WORDS = re.compile(r"call|webcast|conference|dial|join", re.IGNORECASE)
 _MONTHS = "january february march april may june july august september october november december".split()
@@ -142,30 +144,37 @@ def header_known_at(source: bytes) -> datetime:
     return next(iter(instants))
 
 
-def _stored_submission(provider: SecEdgarProvider, cik: str, accession: str, *, store: bool = True) -> tuple[bytes, datetime]:
+def _stored_submission(
+    provider: SecEdgarProvider, cik: str, accession: str, *, store: bool,
+) -> tuple[bytes, datetime, datetime | None]:
     try:
         if store:
-            source = provider.fetch_full_submission(cik, accession).path.read_bytes()
+            document = provider.fetch_full_submission(cik, accession)
+            source, retrieved_at = document.path.read_bytes(), document.retrieved_at
         else:
-            source = provider.read_full_submission(cik, accession)
+            source, retrieved_at = provider.read_full_submission(cik, accession), None
     except SecEdgarUnavailable as exc:
         raise SecFilingDocumentUnavailable("full submission is not cached and the SEC is unreachable") from exc
     except (SecEdgarError, ValueError, OSError) as exc:
         raise SecFilingDocumentUnavailable(f"full submission could not be read: {exc}") from exc
-    return source, header_known_at(source)
+    return source, header_known_at(source), retrieved_at
 
 
 def fetch_8k(provider: SecEdgarProvider, cik: str, accession: str, *, tables: bool = True) -> EightKFiling:
     """Fetch (or read the stored) full submission of a listed 8-K and parse it in memory; a fetched one is not written
     (the 8-K ledger row is the record)."""
-    source, known_at = _stored_submission(provider, cik, accession, store=False)
+    source, known_at, _ = _stored_submission(provider, cik, accession, store=False)
     return parse_8k(source, known_at=known_at, tables=tables)
 
 
 def fetch_10k_section_chunks(provider: SecEdgarProvider, cik: str, accession: str) -> list[DocumentChunk]:
     """Fetch (or read the stored) full submission of a listed 10-K and chunk its risk-factor and MD&A sections."""
-    source, known_at = _stored_submission(provider, cik, accession)
-    return parse_10k_section_chunks(source, known_at=known_at)
+    source, known_at, retrieved_at = _stored_submission(provider, cik, accession, store=True)
+    chunks = parse_10k_section_chunks(source, known_at=known_at, available_at=retrieved_at)
+    scope = chunks[0].filing_scope
+    if scope is None or (scope.issuer_cik, scope.accession) != (cik_text(cik), accession):
+        raise SecFilingDocumentUnavailable("stored 10-K does not match the requested issuer CIK and accession")
+    return chunks
 
 
 @serialised_parse
@@ -201,18 +210,30 @@ def parse_8k(source: bytes, *, known_at: datetime, tables: bool = True) -> Eight
 
 
 @serialised_parse
-def parse_10k_section_chunks(source: bytes, *, known_at: datetime) -> list[DocumentChunk]:
+def parse_10k_section_chunks(
+    source: bytes, *, known_at: datetime, available_at: datetime | None = None,
+) -> list[DocumentChunk]:
     """Risk-factor (page 1) and MD&A (page 2) chunks of one stored 10-K; a missing section adds none."""
     known_at = _aware(known_at, "known_at")
     try:
         ed = _edgar()
         filing = _filing(ed, source, ("10-K", "10-K/A"), known_at)
+        period = filing.sgml().period_of_report
+        scope = None
+        if available_at is not None:
+            if not period:
+                raise SecFilingDocumentUnavailable("stored 10-K has no reporting period")
+            ciks = {cik_text(value.decode("ascii")) for value in _HEADER_CIK.findall(source.split(b"<DOCUMENT>", 1)[0])}
+            if len(ciks) != 1:
+                raise SecFilingDocumentUnavailable("stored 10-K has no unique issuer CIK in the SEC header")
+            scope = FilingScope(ciks.pop(), filing.form, filing.accession_no, date.fromisoformat(period).isoformat())
         report = ed.TenK(filing)
         sections = (("risk_factors", report.risk_factors), ("mda", report.management_discussion))
         when = known_at.isoformat()
         chunks = chunk_pages(
             [(text or "").strip() for _, text in sections], document_sha256=hashlib.sha256(source).hexdigest(),
-            source_id="", published_at=when, known_at=when,
+            source_id="", published_at=when, known_at=when, filing_scope=scope,
+            available_at=available_at.isoformat() if available_at is not None else None,
         )
         chunks = [replace(c, source_id=f"sec:{filing.form}:{filing.accession_no}:{sections[c.page - 1][0]}") for c in chunks]
     except SecFilingDocumentUnavailable:

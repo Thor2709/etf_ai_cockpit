@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import zipfile
+from dataclasses import replace
 from datetime import date, datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,9 +14,79 @@ import pandas as pd
 import pytest
 
 from etf_cockpit.parsers.contracts import RawDocument
+from etf_cockpit.parsers.sec_facts import write_statement_inventory
 
 FIXTURE = Path(__file__).parent / "fixtures" / "official" / "esef_report_package" / "synthetic-ming-2025.xbri"
 LEI = "FAKELEI0000000000001"
+
+
+def test_pit_history_uses_verified_bulk_gleif_map_once_per_issuer(tmp_path: Path, monkeypatch) -> None:
+    from etf_cockpit.application import pit_history, sparebank_refresh
+
+    same, ambiguous, absent = "FR0000121972", "US0378331005", "US5949181045"
+    issuer, other = "969500A1YF1XUYYXS284", "MINO79WLOO247M1IL051"
+    bulk = tmp_path / "gleif-filtered.csv"
+    content = f"LEI,ISIN\n{issuer},{same}\n{issuer},{ambiguous}\n{other},{ambiguous}\n".encode()
+    bulk.write_bytes(content)
+    info = bulk.with_suffix(".csv.meta.json")
+    info.write_text(json.dumps({"sha256": hashlib.sha256(content).hexdigest(), "source_sha256": "a" * 64}))
+    instruments = {"SU": same, "SU-OTHER": same, "AAPL": ambiguous, "MSFT": absent}
+    config = tmp_path / "configs"
+    config.mkdir()
+    (config / "universe_store.json").write_text(json.dumps({"records": [
+        {"instrument_id": instrument, "isin": isin} for instrument, isin in instruments.items()
+    ]}))
+    audit = tmp_path / "audit.csv"
+    audit.write_text("id,type,replay_set\n" + "".join(f"{instrument},stock,A\n" for instrument in instruments))
+    queried = []
+
+    def list_filings(lei):
+        queried.append(lei)
+        return [{"id": "f-2025"}]
+
+    monkeypatch.setenv("ETF_COCKPIT_ROOT", str(tmp_path))
+    monkeypatch.setattr(pit_history, "REQUEST_PAUSE_SECONDS", 0)
+    monkeypatch.setattr(sparebank_refresh, "OfficialFilingClient", lambda _: SimpleNamespace(
+        lookup_lei_by_isin=lambda _: pytest.fail("a bulk run must not query GLEIF per listing"),
+        filings_for_lei=list_filings,
+    ))
+    args = ["--root", str(tmp_path), "--universe-csv", str(audit), "--gleif-isin-map", str(bulk), "--manifest-only"]
+    assert pit_history.main(args) == 0
+    snapshot = json.loads((tmp_path / "data" / "pit_history" / "esef_manifest.json").read_text())
+    assert queried == [issuer]
+    assert snapshot["manifest"]["SU"]["filings"] == snapshot["manifest"]["SU-OTHER"]["filings"] == [{"id": "f-2025"}]
+    assert snapshot["leis"]["SU"]["source_sha256"] == "a" * 64
+    assert "ambiguous" in snapshot["leis"]["AAPL"]["reason"]
+    assert "absent" in snapshot["leis"]["MSFT"]["reason"]
+
+    bulk.write_bytes(content + b"\n")
+    with pytest.raises(ValueError, match="checksum"):
+        pit_history.main(args)
+    assert queried == [issuer]
+
+
+def test_official_filing_client_requires_an_independent_issuer_binding(tmp_path: Path) -> None:
+    from etf_cockpit.application.sparebank_refresh import OfficialFilingClient
+
+    issuer = "969500A1YF1XUYYXS284"
+    filing = {
+        "id": "f-2025",
+        "type": "filing",
+        "attributes": {
+            "period_end": "2025-12-31", "date_added": "2026-03-27", "error_count": 0,
+            "package_url": f"/{issuer}/2025-12-31/ESEF/FR/0/report.zip",
+        },
+    }
+    payload = {"data": [filing], "links": {"next": None}}
+    client = OfficialFilingClient(tmp_path, transport=lambda *_: json.dumps(payload).encode())
+    with pytest.raises(ValueError, match="filing entity does not match"):
+        client.filings_for_lei(issuer)
+
+    filing["relationships"] = {"entity": {"links": {"related": f"/api/entities/{issuer}"}}}
+    (verified,) = client.filings_for_lei(issuer)
+    assert verified["entity_lei"] == issuer
+    assert verified["date_added"] == "2026-03-27"
+    assert verified["known_at"] == "2026-03-27T23:59:59.999999+00:00"
 
 
 def test_refresh_chain_restriction_keeps_restated_sources_out_of_history(monkeypatch) -> None:
@@ -61,6 +132,38 @@ def test_esef_import_is_known_from_the_filing_date_not_the_import_time(tmp_path:
     stamps = set(pd.to_datetime(facts["known_at"], utc=True))
     assert stamps == {pd.Timestamp("2022-03-16T00:00:00Z")}
     assert set(pd.to_datetime(facts["available_at"], utc=True)) == stamps
+
+
+def test_esef_inventory_keeps_the_first_ingestion_time_after_a_repeat_import(tmp_path: Path) -> None:
+    first = datetime(2026, 3, 27, 17, 0, tzinfo=timezone.utc)
+    source = RawDocument(FIXTURE, "https://example.org/report.xbri", first, hashlib.sha256(FIXTURE.read_bytes()).hexdigest(),
+                         "esef_local_import", "esef_report_package", "application/octet-stream", 200)
+    inventory = tmp_path / "inventory.parquet"
+    write_statement_inventory(source, (), inventory, instrument_id="NL_ENTITY")
+    write_statement_inventory(replace(source, retrieved_at=first.replace(hour=18)), (), inventory, instrument_id="NL_ENTITY")
+    assert pd.read_parquet(inventory)["ingested_at"].tolist() == [first.isoformat()]
+
+
+def test_esef_history_rejects_a_package_for_a_different_issuer(tmp_path: Path, monkeypatch) -> None:
+    from etf_cockpit.application import filing_ingestion, filing_ingestion_workflows, pit_history
+    from etf_cockpit.parsers import esef_ixbrl
+
+    monkeypatch.setattr(esef_ixbrl, "_arelle_available", lambda: False)
+    monkeypatch.setattr(filing_ingestion, "RAW_DIR", tmp_path / "raw")
+    facts_path = tmp_path / "statement_facts.parquet"
+    monkeypatch.setattr(filing_ingestion_workflows, "STATEMENT_FACTS_PATH", facts_path)
+    monkeypatch.setattr(filing_ingestion_workflows, "FILINGS_STATEMENTS_PATH", tmp_path / "filings.parquet")
+    issuer = "969500A1YF1XUYYXS284"
+    filing = {"id": "wrong", "entity_lei": issuer, "period_end": "2025-12-31", "date_added": "2026-03-27",
+              "package_url": "https://filings.xbrl.org/report.xbri"}
+    package = SimpleNamespace(path=FIXTURE, sha256=hashlib.sha256(FIXTURE.read_bytes()).hexdigest())
+    outcomes = pit_history.import_generic_history(
+        "SU", issuer, [filing], lambda _: package, tmp_path / "history.jsonl", sleep=lambda _: None,
+    )
+
+    assert outcomes[0]["status"] == "failed"
+    assert "ESEF import unavailable" in outcomes[0]["reason"]
+    assert not facts_path.exists()
 
 
 def _universe(root: Path) -> None:
@@ -170,7 +273,9 @@ def test_backfill_driver_fails_closed_and_is_idempotent(tmp_path: Path) -> None:
     ]
     calls: list[tuple[str, str]] = []
 
-    def importer(_session, path, *, instrument_id, known_at):  # noqa: ANN001
+    def importer(_session, path, *, instrument_id, known_at, expected_lei, expected_period, expected_sha256):  # noqa: ANN001
+        assert instrument_id == "X" and expected_lei == "L" and expected_sha256 == "a" * 64
+        assert expected_period == {"1.xbri": "2022-12-31", "2.xbri": "2023-12-31"}[Path(path).name]
         calls.append((Path(path).name, known_at))
         return "ESEF import complete: 1 facts"
 

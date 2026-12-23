@@ -1,8 +1,7 @@
 """Research report export with a grounding check (INT-26).
 
-Every number is rendered by ``format_metric`` from a ``Metric``; every claim carries a ``chunk_id`` citation.
-Claim, commentary and title text is untrusted (document or model text): it is escaped and never carries
-numeric authority. ``check_grounding`` re-renders each number and resolves each citation; any failure closes.
+Every metric is rendered by ``format_metric``. A verified SEC excerpt needs a complete filing scope and
+the exact text of a stored citation. Free-form claims and supplied metric values remain drafts.
 """
 
 from __future__ import annotations
@@ -35,6 +34,7 @@ class ResearchReport:
     claims: tuple[Claim, ...]
     commentary: str = ""
     currency: str | None = None
+    filing_scope: document_chunks.FilingScope | None = None
 
 
 def build_research_report(
@@ -45,6 +45,7 @@ def build_research_report(
     *,
     commentary: str = "",
     currency: str | None = None,
+    filing_scope: document_chunks.FilingScope | None = None,
 ) -> ResearchReport:
     as_of = document_chunks._utc(as_of)
     keys = [metric.key for metric in metrics]
@@ -52,14 +53,14 @@ def build_research_report(
         raise ValueError("metric keys must be unique")
     if not all(claim.chunk_id and claim.document_sha256 for claim in claims):
         raise ValueError("every claim needs a chunk_id and document_sha256")
-    return ResearchReport(title, as_of, tuple(metrics), tuple(claims), commentary, currency)
+    return ResearchReport(title, as_of, tuple(metrics), tuple(claims), commentary, currency, filing_scope)
 
 
 def render_markdown(report: ResearchReport) -> str:
-    lines = [f"# {_md(report.title)}", "", f"As of {report.as_of}", "", "## Numbers", ""]
+    lines = [f"# {_md(report.title)}", "", f"As of {report.as_of}", "", "## Supplied metrics (draft)", ""]
     for metric in report.metrics:
         lines.append(f"- {_md(metric.label)}: {_metric_token(report, metric, False)} {_md(_detail(metric))}".rstrip())
-    lines += ["", "## Claims", ""]
+    lines += ["", f"## {_claim_heading(report)}", ""]
     lines += [f"- {_md(claim.text)} {_claim_token(claim, False)}" for claim in report.claims]
     if report.commentary:
         lines += ["", "## Commentary (model text, not numeric evidence)", "", f"> {_md(report.commentary)}"]
@@ -80,12 +81,13 @@ def render_html(report: ResearchReport) -> str:
     return (
         f"<!doctype html><html><head><meta charset=\"utf-8\"><title>{esc(report.title)}</title></head><body>"
         f"<h1>{esc(report.title)}</h1><p>As of {esc(report.as_of)}</p>"
-        f"<h2>Numbers</h2><ul>{numbers}</ul><h2>Claims</h2><ul>{claims}</ul>{commentary}</body></html>\n"
+        f"<h2>Supplied metrics (draft)</h2><ul>{numbers}</ul>"
+        f"<h2>{esc(_claim_heading(report))}</h2><ul>{claims}</ul>{commentary}</body></html>\n"
     )
 
 
 def check_grounding(report: ResearchReport, rendered: str, chunk_store: Path, *, html: bool = False) -> dict[str, object]:
-    """Every number must be the metric's own rendering and every citation must resolve; any failure fails closed."""
+    """Check rendering, citation identity and time, and the exact text of any verified SEC excerpts."""
 
     reasons = []
     try:
@@ -97,12 +99,23 @@ def check_grounding(report: ResearchReport, rendered: str, chunk_store: Path, *,
     for token, expected in Counter(tokens).items():
         if rendered.count(token) != expected:
             reasons.append(f"rendered text does not contain {token!r} exactly {expected} time(s)")
+    scope = report.filing_scope
+    if scope is not None and (not all((scope.form, scope.accession, scope.period_end)) or not report.claims):
+        reasons.append("verified excerpts require an issuer, form, accession, reporting period and citation")
+    if scope is not None and rendered != (render_html(report) if html else render_markdown(report)):
+        reasons.append("rendered SEC report does not match the checked excerpts")
     for claim in report.claims:
         chunk = document_chunks.resolve(chunk_store, claim.chunk_id, claim.document_sha256)
         if chunk is None:
             reasons.append(f"citation {claim.chunk_id} does not resolve")
-        elif as_of is not None and chunk.known_at > as_of:
+        elif as_of is not None and max(chunk.published_at, chunk.known_at) > as_of:
             reasons.append(f"citation {claim.chunk_id} was known after the report date")
+        elif scope is not None and not scope.matches(chunk.filing_scope):
+            reasons.append(f"citation {claim.chunk_id} does not match the selected SEC filing")
+        elif scope is not None and (as_of is None or chunk.available_at is None or chunk.available_at > as_of):
+            reasons.append(f"citation {claim.chunk_id} was unavailable locally at the report date")
+        elif scope is not None and claim.text != chunk.text:
+            reasons.append(f"citation {claim.chunk_id} does not contain the exact claimed excerpt")
     return {"status": "failed" if reasons else "ok", "reasons": reasons}
 
 
@@ -138,6 +151,13 @@ def _claim_token(claim: Claim, as_html: bool) -> str:
     if as_html:
         return f"<cite data-chunk=\"{html.escape(claim.chunk_id)}\">{html.escape(claim.chunk_id)}</cite>"
     return f"`cite:{claim.chunk_id}`"
+
+
+def _claim_heading(report: ResearchReport) -> str:
+    scope = report.filing_scope
+    if scope is None:
+        return "Draft claims (citation links only)"
+    return f"Verified SEC excerpts · CIK {scope.issuer_cik} · {scope.form} · {scope.accession} · {scope.period_end}"
 
 
 def _detail(metric: Metric) -> str:

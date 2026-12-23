@@ -77,8 +77,9 @@ from etf_cockpit.signals.simple_scores import (
     simple_scoreboard_frame,
 )
 from etf_cockpit.portfolio.paper_bots_execution import EXECUTION_CONFIG_PATH, _config_file, load_execution_config
+from etf_cockpit.portfolio.valuation import PAPER_BENCHMARK_CALENDAR, expected_session_dates
 
-PIT_POLICY_VERSION = "pit_score_backfill.v2"
+PIT_POLICY_VERSION = "pit_score_backfill.v3"
 CALENDAR_INSTRUMENT_ID = "VWCE"  # the benchmark calendar defines the sessions (as in the paper bots)
 DEFAULT_EVERY_SESSIONS = 5  # weekly
 CHECKPOINT_RUNS = 20  # persist the store after this many newly scored sessions
@@ -138,6 +139,8 @@ def session_dates(prices: pd.DataFrame, start: date, end: date, *, every: int = 
         raise ValueError("every must be at least 1 session")
     if prices.empty or not {"etf_id", "date"}.issubset(prices.columns):
         return []
+    if calendar_id == CALENDAR_INSTRUMENT_ID:
+        return list(expected_session_dates(start, end, PAPER_BENCHMARK_CALENDAR).date[::every])
     dates = sorted({value for value in _as_dates(prices.loc[prices["etf_id"].astype(str).eq(calendar_id), "date"]) if start <= value <= end})
     return dates[::every]
 
@@ -204,6 +207,7 @@ def config_fingerprint(
             "reference_order_value_eur": reference_order_value_eur,
         },
         "calendar_instrument_id": CALENDAR_INSTRUMENT_ID,
+        "benchmark_exchange_calendar": PAPER_BENCHMARK_CALENDAR,
         "universe_hash": universe,
         "formulas": formulas,
         "score_engine_hash": _score_engine_hash(),
@@ -368,6 +372,7 @@ def backfill_score_history(
             "delisting_unverified": delisting_unverified_instruments(eligibility_log),
             "missing_listing_metadata": sorted(set(membership.instrument_ids) - set(config.universe.by_id())),
             "calendar_instrument_id": CALENDAR_INSTRUMENT_ID,
+            "benchmark_exchange_calendar": PAPER_BENCHMARK_CALENDAR,
             "every_sessions": every,
             "configurations": configurations,
             "mixed_configuration": len(fingerprints) > 1,

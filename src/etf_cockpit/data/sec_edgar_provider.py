@@ -342,7 +342,7 @@ class SecEdgarProvider:
         path = self.cache_dir / "filings" / _submission_name(accession_text, payload_sha)
         with publication_scope(publish_guard):
             atomic_write_bytes(path, payload, lambda candidate: None)
-        return RawDocument(path, url, datetime.now(timezone.utc), payload_sha, "sec_edgar", "sec_full_submission",
+        return RawDocument(path, url, datetime.fromtimestamp(path.stat().st_mtime, timezone.utc), payload_sha, "sec_edgar", "sec_full_submission",
                            "text/plain", status)
 
     def read_full_submission(self, cik: str, accession: str) -> bytes:

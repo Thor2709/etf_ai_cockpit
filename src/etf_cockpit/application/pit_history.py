@@ -20,6 +20,8 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
+import io
 import json
 import os
 import time
@@ -44,11 +46,38 @@ def universe_targets(audit_csv: Path) -> list[dict[str, str]]:
     ]
 
 
+def _read_gleif_map(path: Path, wanted_isins: set[str]) -> tuple[dict[str, set[str]], str]:
+    """Load exact matches from a prepared GLEIF CSV and its checksum sidecar."""
+    metadata = json.loads(path.with_suffix(path.suffix + ".meta.json").read_text(encoding="utf-8"))
+    source_sha256 = str(metadata.get("source_sha256") or "").lower()
+    if len(source_sha256) != 64 or any(char not in "0123456789abcdef" for char in source_sha256):
+        raise ValueError("GLEIF source checksum is missing or invalid")
+    matches: dict[str, set[str]] = {}
+    with path.open("rb") as handle:
+        if hashlib.file_digest(handle, "sha256").hexdigest() != metadata.get("sha256"):
+            raise ValueError("GLEIF map checksum does not match the sidecar")
+        handle.seek(0)
+        with io.TextIOWrapper(handle, encoding="utf-8-sig", newline="") as stream:
+            rows = csv.DictReader(stream)
+            if not {"ISIN", "LEI"}.issubset(rows.fieldnames or []):
+                raise ValueError("GLEIF map requires ISIN and LEI columns")
+            for row in rows:
+                isin = str(row.get("ISIN") or "").strip().upper()
+                if isin not in wanted_isins:
+                    continue
+                lei = str(row.get("LEI") or "").strip().upper()
+                if len(lei) != 20 or not lei.isascii() or not lei.isalnum():
+                    raise ValueError(f"Invalid LEI in the GLEIF map for ISIN {isin}")
+                matches.setdefault(isin, set()).add(lei)
+    return matches, source_sha256
+
+
 def resolve_leis(
     targets: Sequence[Mapping[str, str]],
     records: Mapping[str, Mapping[str, object]],
     lookup: Callable[[str], tuple[str, Mapping[str, object], str]],
     *,
+    gleif_map: tuple[dict[str, set[str]], str] | None = None,
     sleep: Callable[[float], None] = time.sleep,
 ) -> dict[str, dict[str, str]]:
     """instrument id -> {"lei", "source"} or {"lei": "", "reason"}; the ISIN must be verified, one GLEIF record exact."""
@@ -67,6 +96,16 @@ def resolve_leis(
             continue
         if not is_valid_isin(isin):
             out[instrument_id] = {"lei": "", "reason": f"lei_unresolved: universe ISIN is not verified ({isin or 'missing'})"}
+            continue
+        if gleif_map is not None:
+            matches, source_sha256 = gleif_map
+            candidates = matches.get(isin, set())
+            if len(candidates) == 1:
+                out[instrument_id] = {"lei": next(iter(candidates)), "source": "GLEIF ISIN-to-LEI bulk map",
+                                      "source_sha256": source_sha256}
+            else:
+                reason = "ambiguous in" if candidates else "absent from"
+                out[instrument_id] = {"lei": "", "reason": f"lei_unresolved: ISIN {isin} {reason} GLEIF bulk map"}
             continue
         if consecutive >= MAX_CONSECUTIVE_ERRORS:
             out[instrument_id] = {"lei": "", "reason": "lei_unresolved: GLEIF abandoned after repeated errors"}
@@ -91,17 +130,25 @@ def build_manifest(
     """instrument id -> every registry filing of its LEI (no filtering by year: the caller decides)."""
 
     manifest: dict[str, dict[str, object]] = {}
+    filings_by_lei: dict[str, list[dict[str, object]]] = {}
     consecutive = 0
     for instrument_id, resolved in leis.items():
         lei = str(resolved.get("lei") or "")
         if not lei:
             manifest[instrument_id] = {"lei": "", "filings": [], "reason": resolved.get("reason", "lei_unresolved")}
             continue
+        if lei in filings_by_lei:
+            filings = filings_by_lei[lei]
+            manifest[instrument_id] = {
+                "lei": lei, "filings": filings, "reason": "" if filings else "no_filing_in_filings_xbrl_org_registry",
+            }
+            continue
         if consecutive >= MAX_CONSECUTIVE_ERRORS:
             manifest[instrument_id] = {"lei": lei, "filings": [], "reason": "registry_abandoned_after_repeated_errors"}
             continue
         try:
             filings = [dict(item) for item in list_filings(lei)]
+            filings_by_lei[lei] = filings
             consecutive = 0
             manifest[instrument_id] = {
                 "lei": lei,
@@ -136,8 +183,8 @@ def import_generic_history(
 ) -> list[dict[str, object]]:
     """Import every filing of one non-Norwegian-certificate issuer, oldest ``date_added`` first.
 
-    known_at is the filing's ``date_added``; a filing without one, without a package or for another LEI is skipped
-    with its reason. Filings already logged as imported are not parsed again.
+    Use the verified registry availability for the historical replay. Skip rows without a
+    verified issuer, date or package. Skip completed imports with a verified package identity.
     """
 
     if importer is None:
@@ -146,7 +193,7 @@ def import_generic_history(
     done = _imported_ids(log_path)
     ordered = sorted(
         filings,
-        key=lambda row: (str(row.get("date_added") or ""), str(row.get("period_end") or ""), str(row.get("id") or "")),
+        key=lambda row: (str(row.get("known_at") or row.get("date_added") or ""), str(row.get("period_end") or ""), str(row.get("id") or "")),
     )
     outcomes: list[dict[str, object]] = []
     consecutive = 0
@@ -159,13 +206,13 @@ def import_generic_history(
             "period_end": str(filing.get("period_end") or ""),
             "date_added": str(filing.get("date_added") or ""),
         }
-        entity = str(filing.get("entity_lei") or lei).strip().upper()
+        entity = str(filing.get("entity_lei") or "").strip().upper()
         if entity != lei:
-            outcome.update(status="skipped", reason="filing belongs to another LEI")
-        elif not outcome["date_added"] or not outcome["period_end"] or not str(filing.get("package_url") or ""):
-            outcome.update(status="skipped", reason="registry record lacks date_added, period_end or package_url")
+            outcome.update(status="skipped", reason="filing does not prove the requested LEI")
+        elif not all((outcome["filing_id"], outcome["date_added"], outcome["period_end"], filing.get("package_url"))):
+            outcome.update(status="skipped", reason="registry record lacks id, date_added, period_end or package_url")
         elif (instrument_id, outcome["filing_id"]) in done:
-            outcome.update(status="already_imported")
+            outcome.update(status="already_imported", identity_verified=True)
         elif consecutive >= MAX_CONSECUTIVE_ERRORS:
             outcome.update(status="skipped", reason="source abandoned after repeated errors")
         else:
@@ -175,11 +222,14 @@ def import_generic_history(
                     _Session(),
                     Path(package.path),  # type: ignore[attr-defined]
                     instrument_id=instrument_id,
-                    known_at=str(outcome["date_added"]).replace(" ", "T"),
+                    known_at=str(filing.get("known_at") or outcome["date_added"]).replace(" ", "T"),
+                    expected_lei=lei,
+                    expected_period=str(outcome["period_end"]),
+                    expected_sha256=package.sha256,  # type: ignore[attr-defined]
                 )
                 if str(message).startswith("ESEF import complete"):
                     consecutive = 0
-                    outcome.update(status="imported", sha256=package.sha256, message=str(message)[:200])  # type: ignore[attr-defined]
+                    outcome.update(status="imported", identity_verified=True, sha256=package.sha256, message=str(message)[:200])  # type: ignore[attr-defined]
                 else:
                     outcome.update(status="failed", reason=str(message)[:300])
             except Exception as exc:
@@ -200,7 +250,7 @@ def _imported_ids(log_path: Path) -> set[tuple[str, str]]:
             row = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if row.get("status") in {"imported", "already_imported"}:
+        if row.get("status") in {"imported", "already_imported"} and row.get("identity_verified") is True:
             done.add((str(row.get("instrument_id")), str(row.get("filing_id"))))
     return done
 
@@ -249,6 +299,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--universe-csv", type=Path, required=True)
     parser.add_argument("--ids", default="", help="comma separated instrument ids (default: every target)")
     parser.add_argument("--manifest-only", action="store_true", help="resolve LEIs and list registry filings; import nothing")
+    parser.add_argument("--gleif-isin-map", type=Path, help="prepared GLEIF ISIN/LEI CSV with its .meta.json checksum sidecar")
     parser.add_argument("--isin-overrides", type=Path, help="sandbox-only verified ISINs (data/pit_history/universe_isin_overrides.json); the universe store is not edited")
     args = parser.parse_args(argv)
     root = Path(args.root).resolve()
@@ -265,7 +316,9 @@ def main(argv: list[str] | None = None) -> int:
 
     overrides = json.loads(args.isin_overrides.read_text(encoding="utf-8")) if args.isin_overrides and args.isin_overrides.is_file() else {}
     records = apply_isin_overrides(records, overrides)
-    leis = resolve_leis(targets, records, client.lookup_lei_by_isin)
+    wanted_isins = {str(records.get(row["id"], {}).get("isin") or "").strip().upper() for row in targets}
+    gleif_map = _read_gleif_map(args.gleif_isin_map, wanted_isins) if args.gleif_isin_map else None
+    leis = resolve_leis(targets, records, client.lookup_lei_by_isin, gleif_map=gleif_map)
     check_override_leis(leis, overrides, records)
     manifest = build_manifest(leis, client.filings_for_lei)
     history_dir.mkdir(parents=True, exist_ok=True)

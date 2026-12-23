@@ -173,6 +173,13 @@ def test_fetched_and_then_stored_submissions_parse_with_known_at_from_the_header
     assert filing.public_announcement_time == "2026-07-30T20:05:00+00:00"
     chunks = sfd.fetch_10k_section_chunks(live, "777001", ACC_10K)
     assert {datetime.fromisoformat(c.known_at) for c in chunks} == {datetime(2026, 2, 27, 21, 30, tzinfo=timezone.utc)}
+    scope = chunks[0].filing_scope
+    assert (scope.issuer_cik, scope.form, scope.accession, scope.period_end) == ("0000777001", "10-K", ACC_10K, "2025-12-31")
+    assert chunks[0].available_at > chunks[0].published_at
+    store_path = tmp_path / "research.sqlite3"
+    assert index_document(store_path, chunks) == len(chunks)
+    assert search(store_path, "competition", as_of=chunks[0].published_at, scope=scope)["status"] == "unavailable"
+    assert search(store_path, "competition", as_of=chunks[0].available_at, scope=scope)["hits"][0]["accession"] == ACC_10K
 
     def denied(_url: str, _headers: dict[str, str]) -> bytes:
         raise URLError("network denied")
@@ -183,4 +190,10 @@ def test_fetched_and_then_stored_submissions_parse_with_known_at_from_the_header
         sfd.fetch_8k(offline, "777001", ACC_8K)
     live.fetch_full_submission("777001", ACC_8K)  # an 8-K stored earlier is still read without a request
     assert sfd.fetch_8k(offline, "777001", ACC_8K) == filing
-    assert [c.source_id for c in sfd.fetch_10k_section_chunks(offline, "777001", ACC_10K)] == [c.source_id for c in chunks]
+    repeat = sfd.fetch_10k_section_chunks(offline, "777001", ACC_10K)
+    assert [c.source_id for c in repeat] == [c.source_id for c in chunks]
+    assert repeat[0].available_at == chunks[0].available_at
+    assert index_document(store_path, repeat) == 0
+    assert search(store_path, "competition", as_of=chunks[0].available_at, scope=scope)["hits"][0]["available_at"] == chunks[0].available_at
+    with pytest.raises(sfd.SecFilingDocumentUnavailable, match="does not match the requested issuer"):
+        sfd.fetch_10k_section_chunks(offline, "777002", ACC_10K)

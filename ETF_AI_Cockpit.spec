@@ -24,6 +24,10 @@ flet_directory = package_directory('flet')
 spec_root = Path(globals().get('SPECPATH', Path.cwd())).resolve()
 sys.path.insert(0, str(spec_root / 'src'))
 version_file = spec_root / 'packaging' / 'windows_version_info.txt'
+programme_data = [
+    (str(spec_root / 'issues' / 'issue_registry.json'), 'issues'),
+    (str(spec_root / 'docs' / 'product-completion' / 'CURRENT_STATUS.json'), 'docs/product-completion'),
+]
 runtime_binaries = []
 for package_name in ('numpy', 'scipy', 'pandas', 'pyarrow'):
     directory = package_directory(package_name).parent / f'{package_name}.libs'
@@ -34,7 +38,7 @@ a = Analysis(
     ['src\\etf_cockpit\\main.py'],
     pathex=['src', str(flet_web_directory.parent)],
     binaries=runtime_binaries,
-    datas=[('configs', 'configs'), ('models/lightgbm', 'models/lightgbm'), ('models/cached', 'models/cached'), (str(flet_web_directory), 'flet_web'), (str(flet_directory / 'controls' / 'material' / 'icons.json'), 'flet/controls/material'), ('src/etf_cockpit/app/assets/icons', 'etf_cockpit/app/assets/icons'), ('src/etf_cockpit/app/assets/fonts', 'etf_cockpit/app/assets/fonts'), ('src/etf_cockpit/app/assets/background', 'etf_cockpit/app/assets/background')] + collect_data_files('etf_cockpit', include_py_files=False) + [('src/etf_cockpit/app/assets/globe', 'etf_cockpit/app/assets/globe'), ('src/etf_cockpit/app/assets/geo', 'etf_cockpit/app/assets/geo')],
+    datas=[('configs', 'configs'), ('models/lightgbm', 'models/lightgbm'), ('models/cached', 'models/cached'), (str(flet_web_directory), 'flet_web'), (str(flet_directory / 'controls' / 'material' / 'icons.json'), 'flet/controls/material'), ('src/etf_cockpit/app/assets/icons', 'etf_cockpit/app/assets/icons'), ('src/etf_cockpit/app/assets/fonts', 'etf_cockpit/app/assets/fonts'), ('src/etf_cockpit/app/assets/background', 'etf_cockpit/app/assets/background')] + collect_data_files('etf_cockpit', include_py_files=False) + [('src/etf_cockpit/app/assets/globe', 'etf_cockpit/app/assets/globe'), ('src/etf_cockpit/app/assets/geo', 'etf_cockpit/app/assets/geo')] + programme_data,
     hiddenimports=['flet_web', 'flet_web.patch_index', 'flet_web.uploads', 'flet_web.fastapi', 'flet_web.fastapi.app', 'flet_web.fastapi.flet_app', 'flet_web.fastapi.flet_app_manager', 'flet_web.fastapi.flet_fastapi', 'flet_web.fastapi.flet_oauth', 'flet_web.fastapi.oauth_state', 'flet_web.fastapi.serve_fastapi_web_app', 'fastapi', 'fastapi.staticfiles', 'starlette', 'starlette.middleware.base', 'uvicorn', 'uvicorn.loops.auto', 'uvicorn.lifespan.on', 'uvicorn.protocols.http.auto', 'uvicorn.protocols.websockets.websockets_sansio_impl', 'yfinance', 'curl_cffi', 'bs4', 'peewee', 'multitasking', 'platformdirs', 'pandas._libs._cyutility'],
     hookspath=[],
     hooksconfig={},

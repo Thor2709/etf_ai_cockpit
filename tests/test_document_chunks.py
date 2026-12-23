@@ -36,3 +36,43 @@ def test_reindex_keeps_ids_a_new_chunker_adds_rows_and_a_bad_citation_fails_clos
     assert store.resolve(path, first[1].chunk_id, "a" * 64) == first[1]
     assert store.resolve(path, newer[1].chunk_id, "a" * 64) == newer[1]
     assert store.resolve(path, first[1].chunk_id, "c" * 64) is None
+
+
+def test_issuer_scope_filters_before_ranking_and_survives_hybrid_fallback(tmp_path, monkeypatch) -> None:
+    from etf_cockpit.data import document_embeddings
+
+    cutoff = "2026-04-01T00:00:00Z"
+    published = "2026-03-01T00:00:00Z"
+    alpha = store.FilingScope("1", "10-K", "0000000001-26-000001", "2025-12-31")
+    beta = store.FilingScope("2", "10-K", "0000000002-26-000001", "2025-12-31")
+    amendment = store.FilingScope("1", "10-K/A", "0000000001-26-000002", "2025-12-31")
+    path = tmp_path / "data" / store.CHUNK_STORE_NAME
+    for sha, scope, when, content in (
+        ("a", alpha, published, "Alpha revenue. Other long textual disclosures."),
+        ("b", beta, published, "Alpha revenue Alpha revenue Alpha revenue."),
+        ("c", amendment, "2026-06-01T00:00:00Z", "Alpha revenue Alpha revenue amended."),
+        ("d", None, published, "Alpha revenue Alpha revenue Alpha revenue Alpha revenue."),
+    ):
+        store.index_document(path, store.chunk_pages(
+            [content], document_sha256=sha * 64, source_id=sha,
+            published_at=published, known_at=when, filing_scope=scope,
+        ))
+
+    assert search_document_chunks(tmp_path, "Alpha revenue", as_of=cutoff, limit=1)["hits"][0]["source_id"] != "a"
+    monkeypatch.setattr(document_embeddings, "HYBRID_ENABLED", True)
+    monkeypatch.setattr(document_embeddings, "EMBEDDING_MODEL_DIR", tmp_path / "missing-model")
+    scoped = search_document_chunks(
+        tmp_path, "Alpha revenue", as_of=cutoff, issuer_cik="1", mode="hybrid", limit=1,
+    )
+    assert scoped["mode_used"] == "lexical"
+    assert [hit["source_id"] for hit in scoped["hits"]] == ["a"]
+    assert scoped["hits"][0]["issuer_cik"] == "0000000001"
+    assert search_document_chunks(tmp_path, "Alpha revenue", as_of=cutoff, issuer_cik="3")["status"] == "unavailable"
+    assert search_document_chunks(
+        tmp_path, "Alpha revenue", as_of=cutoff, issuer_cik="1", form="10-K/A",
+    )["status"] == "unavailable"
+    assert search_document_chunks(
+        tmp_path, "Alpha revenue", as_of="2026-07-01T00:00:00Z", issuer_cik="1",
+        accession=amendment.accession,
+    )["hits"][0]["source_id"] == "c"
+    assert search_document_chunks(tmp_path, "operating margin", as_of=cutoff, issuer_cik="1")["status"] == "unavailable"

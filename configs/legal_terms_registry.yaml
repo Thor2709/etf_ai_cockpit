@@ -173,6 +173,15 @@ sources:
     audit_export: allowed_with_attribution
     attribution: "Source: ECB. Retain the series key, dataflow, fetch time and checksum."
     review_note: "Keep ECB statistics and metadata unmodified when shown or exported, and derived figures must not be presented as ECB statistics. Series with third-party data need that owner's prior permission before reuse. The API has no vintage history, so rows are known from the fetch time only; confirm the current ECB terms of use at acquisition."
+  - source_id: cbc
+    source_kind: official_public_api
+    terms_status: recorded_restricted
+    terms_reference: "Open Government Data License v1.0 for CBC interbank closing rates, dataset 7232."
+    permitted_cache: local_replay
+    redistribution: attribution_required
+    audit_export: allowed_with_attribution
+    attribution: "Source: Central Bank of the Republic of China (Taiwan), underlying data from Taipei Forex Inc."
+    review_note: "Retain the native Taiwan dollar per US dollar rate and its local acquisition time. Derived EUR rates cite both legs."
   - source_id: fred_ice_bofa
     source_kind: optional_official_api
     terms_status: recorded_restricted

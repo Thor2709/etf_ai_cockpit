@@ -32,10 +32,10 @@ from etf_cockpit.parsers.contracts import RawDocument
 COMPANYFACTS_BULK_URL = "https://www.sec.gov/Archives/edgar/daily-index/xbrl/companyfacts.zip"
 SUBMISSIONS_BULK_URL = "https://www.sec.gov/Archives/edgar/daily-index/bulkdata/submissions.zip"
 MAX_BULK_BYTES = 8 * 1024 * 1024 * 1024
-# The SEC has historically published more than 780,000 submissions JSON
-# members.  Keep a bounded ceiling with headroom for that known shape while
-# rejecting pathological central directories before ZipInfo allocation.
-MAX_BULK_MEMBERS = 1_000_000
+# The official submissions ZIP contained 1,004,040 members on 2026-12-23.
+# Keep bounded headroom and validate the directory before ZipInfo allocation.
+SEC_SUBMISSIONS_MAX_MEMBERS = 1_050_000
+MAX_BULK_MEMBERS = SEC_SUBMISSIONS_MAX_MEMBERS
 MAX_CENTRAL_DIRECTORY_BYTES = 256 * 1024 * 1024
 MAX_BULK_COMPRESSION_RATIO = 200.0
 _CHUNK_BYTES = 1024 * 1024
@@ -46,12 +46,12 @@ _PARTIAL_SCHEMA_VERSION = 2
 # submissions has separate directory/member headroom for its all-filer history.
 _DATASET_LIMITS = {
     "companyfacts": (8 * 1024**3, 50_000, 32 * 1024**2),
-    "submissions": (8 * 1024**3, 1_000_000, 256 * 1024**2),
+    "submissions": (8 * 1024**3, SEC_SUBMISSIONS_MAX_MEMBERS, 256 * 1024**2),
     # N-PORT quarterly archives are larger than the other fund archive. Keep
     # them under the existing global bulk limits while retaining the same
     # bounded ZIP validation as every other dataset.
-    "nport": (MAX_BULK_BYTES, MAX_BULK_MEMBERS, MAX_CENTRAL_DIRECTORY_BYTES),
-    "ncen": (MAX_BULK_BYTES, MAX_BULK_MEMBERS, MAX_CENTRAL_DIRECTORY_BYTES),
+    "nport": (MAX_BULK_BYTES, 1_000_000, MAX_CENTRAL_DIRECTORY_BYTES),
+    "ncen": (MAX_BULK_BYTES, 1_000_000, MAX_CENTRAL_DIRECTORY_BYTES),
 }
 
 

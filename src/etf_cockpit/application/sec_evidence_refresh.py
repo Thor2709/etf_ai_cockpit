@@ -7,8 +7,8 @@ earnings rows. For the target positions, the latest 10-K risk-factor and MD&A se
 document chunk store (cache-first). A parsed 8-K (one with period evidence) and a stored Form 4 are never fetched again; a failed
 8-K filed in the last 120 days is retried on the next run and its release time then becomes a new
 earnings-row revision; an older 8-K is never fetched, so its earnings rows keep the release time unavailable. Without
-edgartools no filing document is downloaded. Every provider or target error becomes a reason in the
-returned dict; the script holds the top-level guard, so the weekly job exit code is unchanged. Prices are passed empty: the stored prices carry no per-bar ``known_at``, so the filing
+edgartools no filing document is downloaded. The report records reasons and marks the refresh incomplete
+after a provider or filing failure. Prices are passed empty: the stored prices carry no per-bar ``known_at``, so the filing
 reaction stays unavailable and is not stored. Eight workers fetch and parse targets at once under the
 provider's one shared rate limit; the main thread alone reads and writes the ledger, in target order,
 so the stored rows and the report are those of a serial run.
@@ -104,7 +104,7 @@ def refresh_sec_evidence(
     provider: SecEdgarProvider | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """Store new SEC evidence for every US stock target; returns counts and a reason per target with a gap."""
+    """Store SEC evidence and return counts, target reasons, and a flag for an incomplete refresh."""
 
     root = Path(root or ROOT)
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
@@ -116,11 +116,12 @@ def refresh_sec_evidence(
     )
     if only_ids:
         targets = [t for t in targets if t.instrument_id in only_ids]
-    report: dict[str, Any] = {"earnings_rows": 0, "insider_rows": 0, "ten_k_chunks": 0, "reasons": {}}
+    report: dict[str, Any] = {"earnings_rows": 0, "insider_rows": 0, "ten_k_chunks": 0, "reasons": {}, "incomplete": False}
     if provider is None:
         try:
             provider = sec_provider(root)
         except ValueError:
+            report["incomplete"] = True
             report["reasons"] = {t.instrument_id: "no valid SEC User-Agent configured (set ETF_COCKPIT_SEC_EDGAR_USER_AGENT)" for t in targets}
             return report
     snapshots = sf.read_snapshots(root)
@@ -149,11 +150,12 @@ def refresh_sec_evidence(
         def finish() -> None:  # main thread, in target order: every ledger write and progress message
             target, snap, known, job = ahead.popleft()
             try:
-                reasons = _record_target(ledger, root, target.instrument_id, snap, job.result(), known[1], run_id, report, now)
+                gaps = _record_target(ledger, root, target.instrument_id, snap, job.result(), known[1], run_id, report, now)
             except Exception as exc:  # one target never stops the weekly job
-                reasons = [f"unexpected: {_why(exc)}"]
-            if reasons:
-                report["reasons"][target.instrument_id] = "; ".join(reasons)
+                gaps = [_Gap(f"unexpected: {_why(exc)}", incomplete=True)]
+            if gaps:
+                report["incomplete"] |= any(gap.incomplete for gap in gaps)
+                report["reasons"][target.instrument_id] = "; ".join(gap.reason for gap in gaps)
             if progress:
                 progress(f"SEC evidence {target.instrument_id}: {report['reasons'].get(target.instrument_id, 'ok')}")
 
@@ -166,14 +168,20 @@ def refresh_sec_evidence(
     return report
 
 
+@dataclasses.dataclass(frozen=True)
+class _Gap:
+    reason: str
+    incomplete: bool = False
+
+
 @dataclasses.dataclass
 class _Fetched:
     """One target's SEC documents, fetched and parsed in a worker; nothing here is stored yet."""
 
     facts_path: Path  # parsed in the main thread: a few large companyfacts never wait in memory
     submissions: dict[str, Any]
-    reasons: list[str]
-    form4: list[InsiderFiling | str] = dataclasses.field(default_factory=list)  # filing order: a filing or its reason
+    gaps: list[_Gap]
+    form4: list[InsiderFiling | _Gap] = dataclasses.field(default_factory=list)
     eight_ks: list[tuple[str, EightKFiling | Exception]] = dataclasses.field(default_factory=list)
     ten_k: tuple[str, list | Exception] | None = None
 
@@ -188,24 +196,26 @@ def _known_filings(ledger: BitemporalStore, iid: str) -> tuple[set[str], dict[st
 def _fetch_target(
     provider: SecEdgarProvider, target: Any, snap: dict[str, Any], in_positions: bool,
     known: tuple[set[str], dict[str, Any]], now: datetime, cik_locks: dict[str, threading.Lock],
-) -> _Fetched | list[str]:
-    """Worker: every SEC request and parse of one target, without the ledger; a list is the target's only reasons."""
+) -> _Fetched | _Gap:
+    """Fetch and parse one target without reading or writing the ledger."""
 
     if str(snap.get("country") or "").strip().upper() not in _US:
-        return ["non_us_issuer"]
+        return _Gap("non_us_issuer")
     cik = target.cik or snap.get("cik")
     if not cik:
-        return ["no SEC CIK resolved"]
+        return _Gap("no SEC CIK resolved")
     with cik_locks.setdefault(str(cik).lstrip("0"), threading.Lock()):  # share classes never fetch one CIK at once
         try:
             facts_path = provider.fetch_companyfacts(cik).path
             submissions = json.loads(provider.fetch_submissions(cik).path.read_bytes())
         except Exception as exc:
-            return [f"SEC companyfacts/submissions unavailable: {_why(exc)}"]
+            return _Gap(f"SEC companyfacts/submissions unavailable: {_why(exc)}", incomplete=True)
         acceptances = acceptance_index(submissions)
         filings = _filing_rows(submissions)
         if find_spec("edgar") is None:  # the document fetches have no use without it: never download them
-            return _Fetched(facts_path, submissions, ["SEC filing documents skipped: edgartools is not installed (optional `sec` extra)"])
+            return _Fetched(facts_path, submissions, [
+                _Gap("SEC filing documents skipped: edgartools is not installed (optional `sec` extra)", incomplete=True),
+            ])
         fetched = _Fetched(facts_path, submissions, [], _fetch_form4(provider, cik, filings, acceptances, known[0], now))
         since = (now - timedelta(days=_EIGHT_K_DAYS)).date().isoformat()
         for row in filings:
@@ -230,21 +240,21 @@ def _fetch_target(
 
 
 def _record_target(
-    ledger: BitemporalStore, root: Path, iid: str, snap: dict[str, Any], fetched: _Fetched | list[str],
+    ledger: BitemporalStore, root: Path, iid: str, snap: dict[str, Any], fetched: _Fetched | _Gap,
     parsed: dict[str, Any], run_id: str, report: dict[str, Any], now: datetime,
-) -> list[str]:
-    """Main thread: store one fetched target in the serial order; returns its reasons."""
+) -> list[_Gap]:
+    """Store one fetched target in the serial order and return its gaps."""
 
-    if isinstance(fetched, list):
-        return fetched
+    if isinstance(fetched, _Gap):
+        return [fetched]
     try:
         facts = json.loads(fetched.facts_path.read_bytes())
     except Exception as exc:
-        return [f"SEC companyfacts/submissions unavailable: {_why(exc)}"]
-    reasons = list(fetched.reasons)
+        return [_Gap(f"SEC companyfacts/submissions unavailable: {_why(exc)}", incomplete=True)]
+    gaps = list(fetched.gaps)
     for item in fetched.form4:
-        if isinstance(item, str):
-            reasons.append(item)
+        if isinstance(item, _Gap):
+            gaps.append(item)
             continue
         record_insider_filing(ledger, iid, item, run_id=run_id)
         report["insider_rows"] += 1
@@ -254,12 +264,12 @@ def _record_target(
                 raise item
             parsed[accession] = _record_8k(ledger, iid, accession, item, run_id, revision=2 if accession in parsed else 1, revised_at=now)
         except Exception as exc:  # retried on the next run: only a parsed 8-K is stored
-            reasons.append(f"8-K {accession}: {_why(exc)}")
+            gaps.append(_Gap(f"8-K {accession}: {_why(exc)}", incomplete=True))
     eight_ks = [_eight_k(value) for value in parsed.values()]
     empty = pd.DataFrame(columns=_PRICE_COLUMNS)
     result = compute_earnings_events(iid, facts, fetched.submissions, empty, empty, country=snap.get("country"), eight_ks=eight_ks)
     if result["status"] != "available":
-        reasons.append(str(result["reason"]))
+        gaps.append(_Gap(str(result["reason"])))
     before = len(ledger.observations(EARNINGS_DATASET, entity_id=iid))
     record_earnings_events(ledger, iid, result["events"], run_id=run_id, revised_at=now)
     report["earnings_rows"] += len(ledger.observations(EARNINGS_DATASET, entity_id=iid)) - before
@@ -270,8 +280,8 @@ def _record_target(
                 raise chunks
             report["ten_k_chunks"] += index_document(root / "data" / CHUNK_STORE_NAME, chunks)
         except Exception as exc:
-            reasons.append(f"10-K {latest}: {_why(exc)}")
-    return reasons
+            gaps.append(_Gap(f"10-K {latest}: {_why(exc)}", incomplete=True))
+    return gaps
 
 
 def _record_8k(ledger: BitemporalStore, instrument_id: str, accession: str, filing: EightKFiling, run_id: str,
@@ -307,10 +317,10 @@ def _filing_rows(submissions: dict[str, Any]) -> list[dict[str, str]]:
 
 def _fetch_form4(
     provider: SecEdgarProvider, cik: str, filings: list[dict[str, str]], acceptances: dict, stored: set[str], now: datetime,
-) -> list[InsiderFiling | str]:
-    """Fetch and parse each Form 4 filed in the last 120 days that is not stored yet; a str is why one is missing."""
+) -> list[InsiderFiling | _Gap]:
+    """Fetch each new Form 4 from the last 120 days and report any gaps."""
 
-    out: list[InsiderFiling | str] = []
+    out: list[InsiderFiling | _Gap] = []
     since = (now - timedelta(days=_FORM4_DAYS)).date().isoformat()
     for row in filings:
         accession = row["accession"]
@@ -318,7 +328,7 @@ def _fetch_form4(
             continue
         accepted = (acceptances.get(accession) or {}).get("accepted")
         if not accepted:
-            out.append(f"Form 4 {accession}: no acceptance time")
+            out.append(_Gap(f"Form 4 {accession}: no acceptance time"))
             continue
         name = re.sub(r"^xslF345X\d\d/", "", row["primaryDocument"])
         url = f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/{accession.replace('-', '')}/{name}"
@@ -326,7 +336,7 @@ def _fetch_form4(
             xml = provider.fetch_filing_document(url).path.read_bytes()
             out.append(parse_ownership_xml(xml, accession=accession, known_at=datetime.fromisoformat(accepted)))
         except Exception as exc:
-            out.append(f"Form 4 {accession}: {_why(exc)}")
+            out.append(_Gap(f"Form 4 {accession}: {_why(exc)}", incomplete=True))
     return out
 
 

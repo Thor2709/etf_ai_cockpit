@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from etf_cockpit.analysis.stock_metrics import Metric
 from etf_cockpit.application import research_report as rr
 from etf_cockpit.application.stock_views import format_metric
@@ -54,3 +56,40 @@ def test_a_real_chunk_id_resolves_a_bad_one_fails_and_nothing_is_written_when_un
     assert not (tmp_path / "out" / "bad.md").exists()
     assert rr.write_report(good, tmp_path / "out" / "good.html", path)["status"] == "written"
     assert "<h1>Fund</h1>" in (tmp_path / "out" / "good.html").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("extension", ["md", "html"])
+def test_verified_filing_excerpt_requires_matching_issuer_scope_and_exact_cited_text(tmp_path, extension) -> None:
+    path, _ = _chunk_store(tmp_path)
+    published = "2026-03-01T00:00:00Z"
+    cutoff = "2026-04-01T00:00:00Z"
+    alpha = store.FilingScope("1", "10-K", "0000000001-26-000001", "2025-12-31")
+    beta = store.FilingScope("2", "10-K", "0000000002-26-000001", "2025-12-31")
+
+    def index(scope, text, sha, known_at=published):
+        chunks = store.chunk_pages([text], filing_scope=scope, document_sha256=sha * 64, source_id="sec",
+                                   published_at=published, known_at=known_at)
+        store.index_document(path, chunks)
+        return chunks[0]
+
+    good = index(alpha, "Consolidated revenue for FY2025 was USD 8 million.", "c")
+    other = index(beta, "Consolidated revenue for FY2025 was USD 250 million.", "b")
+    future = index(alpha, good.text, "d", "2026-05-01T00:00:00Z")
+    wrong_period = index(store.FilingScope("1", "10-K", "0000000001-25-000001", "2024-12-31"), good.text, "e")
+
+    def write(chunk, text, name):
+        report = rr.build_research_report(
+            "Alpha", cutoff, (), (rr.Claim(text, chunk.chunk_id, chunk.document_sha256),), filing_scope=alpha,
+        )
+        return rr.write_report(report, tmp_path / f"{name}.{extension}", path)
+
+    assert write(good, good.text, "positive")["status"] == "written"
+    for chunk, text, name in (
+        (other, other.text, "issuer"),
+        (good, good.text.replace("8 million", "8 billion"), "unit"),
+        (good, good.text.replace("USD", "EUR"), "currency"),
+        (future, future.text, "future"),
+        (wrong_period, wrong_period.text, "period"),
+    ):
+        assert write(chunk, text, name)["status"] == "unavailable"
+        assert not (tmp_path / f"{name}.{extension}").exists()

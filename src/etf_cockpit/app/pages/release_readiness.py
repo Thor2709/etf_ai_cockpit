@@ -11,12 +11,14 @@ from etf_cockpit.app.components.shell.page_view import PageChrome, PageView
 from etf_cockpit.app.state import AppState
 from etf_cockpit.application.quality_programme import load_quality_programme_report
 from etf_cockpit.application.ui_facade import legal_terms_report, release_certification_report
-from etf_cockpit.core.paths import ROOT
+from etf_cockpit.core.paths import CODE_CONFIG_DIR, ROOT
 
 
 def release_readiness_page(page: ft.Page | None, state: AppState) -> PageView:
+    code_root = CODE_CONFIG_DIR.parent
+    projection_path = code_root / "docs" / "product-completion" / "CURRENT_STATUS.json"
     try:
-        certification = release_certification_report(ROOT)
+        certification = release_certification_report(ROOT, code_root=code_root)
     except Exception as exc:
         certification = {
             "status": "blocked",
@@ -34,7 +36,7 @@ def release_readiness_page(page: ft.Page | None, state: AppState) -> PageView:
         legal = {"status": "unavailable", "review_status": "unavailable", "registry_sha256": None, "unavailable_reason": f"Legal terms evidence unavailable: {type(exc).__name__}"}
     quality = load_quality_programme_report(ROOT)
     try:
-        projection = json.loads((ROOT / "docs" / "product-completion" / "CURRENT_STATUS.json").read_text(encoding="utf-8"))
+        projection = json.loads(projection_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         projection = None
 
@@ -102,7 +104,7 @@ def release_readiness_page(page: ft.Page | None, state: AppState) -> PageView:
                 *readiness_rows,
                 kit.Disclosure(
                     "Evidence references",
-                    f"release_commit={certification.get('release_commit') or 'Unavailable'}\nregistry_sha256={certification.get('registry_sha256') or 'Unavailable'}\nreadiness_projection={ROOT / 'docs' / 'product-completion' / 'CURRENT_STATUS.json'}\n"
+                    f"release_commit={certification.get('release_commit') or 'Unavailable'}\nregistry_sha256={certification.get('registry_sha256') or 'Unavailable'}\nreadiness_projection={projection_path}\n"
                     + ("Readiness projection unavailable; activation remains blocked.\n" if not isinstance(projection, dict) else "")
                     + f"certification_issue={certification.get('issue_id') or 'Unavailable'}\nexecution_allowed=false",
                 ),

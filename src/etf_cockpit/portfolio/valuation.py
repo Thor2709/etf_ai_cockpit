@@ -21,6 +21,7 @@ VALUATION_MODEL_VERSION = "portfolio-valuation.v1"
 # Documented default: the sessions a period must cover come from this exchange
 # calendar (NYSE), not from generic weekdays. Pass ``calendar`` to override.
 DEFAULT_PERFORMANCE_CALENDAR = "XNYS"
+PAPER_BENCHMARK_CALENDAR = "XETR"  # VWCE.DE
 SNAPSHOT_COLUMNS = (
     "date",
     "cash_value",

@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from datetime import date, datetime, timezone
 import hashlib
-import json
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
@@ -28,7 +27,10 @@ def validate_research_batch(items: Iterable[Mapping[str, Any]]) -> tuple[dict[st
     return rows
 
 
-def search_document_chunks(root: Path, query: str, *, as_of: str, limit: int = 10, mode: str = "lexical") -> dict[str, object]:
+def search_document_chunks(
+    root: Path, query: str, *, as_of: str, limit: int = 10, mode: str = "lexical",
+    issuer_cik: str | None = None, form: str | None = None, accession: str | None = None, period_end: str | None = None,
+) -> dict[str, object]:
     """Search the local document chunk store (INT-23); hit text stays untrusted.
 
     ``mode="hybrid"`` fuses lexical and dense rankings only while ``HYBRID_ENABLED`` is set and the
@@ -36,20 +38,23 @@ def search_document_chunks(root: Path, query: str, *, as_of: str, limit: int = 1
     """
 
     from etf_cockpit.data import document_embeddings
-    from etf_cockpit.data.document_chunks import CHUNK_STORE_NAME, search
+    from etf_cockpit.data.document_chunks import CHUNK_STORE_NAME, FilingScope, search
 
     if mode not in {"lexical", "hybrid"}:
         raise ValueError("mode must be 'lexical' or 'hybrid'")
+    if issuer_cik is None and any(value is not None for value in (form, accession, period_end)):
+        raise ValueError("filing filters require a verified issuer CIK")
+    scope = FilingScope(issuer_cik, form, accession, period_end) if issuer_cik is not None else None
     path = Path(root) / "data" / CHUNK_STORE_NAME
     reason = None
     if mode == "hybrid":
         reason = "hybrid retrieval is disabled until the evaluation shows it is not worse than lexical"
         if document_embeddings.HYBRID_ENABLED:
-            hybrid = document_embeddings.hybrid_search(path, query, as_of=as_of, limit=limit)
+            hybrid = document_embeddings.hybrid_search(path, query, as_of=as_of, limit=limit, scope=scope)
             if hybrid["status"] == "available":
                 return {**hybrid, "mode_used": "hybrid"}
             reason = str(hybrid["reason"])
-    return {**search(path, query, as_of=as_of, limit=limit), "mode_used": "lexical", "fallback_reason": reason}
+    return {**search(path, query, as_of=as_of, limit=limit, scope=scope), "mode_used": "lexical", "fallback_reason": reason}
 
 
 def index_imported_pdf(root: Path, pdf_path: Path, *, source_id: str) -> int | None:

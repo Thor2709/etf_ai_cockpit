@@ -15,12 +15,26 @@ from etf_cockpit.data.replay_membership import MEMBERSHIP_POLICY, ListingHistory
 from etf_cockpit.core.config import load_config
 from etf_cockpit.data import score_history_backfill as store
 from etf_cockpit.portfolio import paper_bots, paper_bots_execution as execution
+from etf_cockpit.portfolio import paper_bots_readiness as readiness
 from tests._pit_listing import verified_listing_history  # noqa: F401 (autouse)
 from tests.test_paper_bots import _rows
 from tests.test_paper_bots_execution import _allow, _book, _exec_config, _history_with_columns, _records
 
 AS_OF = date(2022, 6, 30)
 CALENDAR = list(pd.bdate_range("2021-01-04", "2022-12-30"))
+
+
+def test_backfill_and_readiness_use_xetra_sessions_even_if_all_bars_are_missing() -> None:
+    start, holiday, gap, end = (date(2026, 4, 30), date(2026, 5, 1), date(2026, 5, 4), date(2026, 5, 5))
+    prices = pd.DataFrame(
+        [("VWCE", start, 100.0), ("VWCE", end, 102.0), ("US", holiday, 51.0)],
+        columns=["etf_id", "date", "adjusted_close"],
+    )
+    context = readiness._Context(readiness.ReadinessInputs(prices=prices, reconstructed_prices=True), readiness.load_thresholds())
+    assert score_backfill.session_dates(prices, start, end, every=1) == [start, gap, end]
+    assert context.schedule(start, end) == [start, gap, end]
+    coverage = readiness._benchmark_sessions_check(context, start, end)
+    assert not coverage.passed and coverage.counts == {"sessions": 3, "benchmark_sessions": 2}
 
 
 def _config():

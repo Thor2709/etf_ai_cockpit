@@ -1,11 +1,10 @@
 """Refresh normal-stock fundamentals from free sources (SEC EDGAR when configured, then yfinance).
 
 Usage: python scripts/refresh_stock_fundamentals.py [--root PATH] [--ids A,B]
-Read-only fetches; writes data/clean/stock_*.parquet under the chosen root. The SEC evidence refresh (Form 4,
-8-K, 10-K) is parked (OD-8: only the UI stock page reads it, so it shows "not refreshed"); SEC companyfacts still
-refresh in the fundamentals step.
+Read-only fetches write data/clean/stock_*.parquet under the chosen root. Use --include-sec-evidence to also refresh
+SEC filing evidence (Form 4, 8-K and 10-K). SEC companyfacts refresh in the fundamentals step.
 A full run (no --ids, no --sources) then refreshes the ETF reference data; its errors never change the exit code.
-Exit code 1 when too many fetches of one source failed: the rows are stored, but the weekly job does not mark the week done.
+Exit code 1 when the fundamentals refresh or a requested SEC filing evidence refresh is incomplete.
 """
 
 from __future__ import annotations
@@ -20,6 +19,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", default=os.environ.get("ETF_COCKPIT_ROOT"), help="data root (defaults to ETF_COCKPIT_ROOT)")
     parser.add_argument("--ids", default="", help="comma separated instrument ids (default: all normal stocks)")
+    parser.add_argument("--include-sec-evidence", action="store_true", help="refresh SEC Form 4, 8-K and 10-K evidence")
     parser.add_argument(
         "--sources",
         default="",
@@ -74,7 +74,21 @@ def main() -> int:
                 print(message)
         except Exception as exc:  # the stock refresh above already ran: keep its exit code
             print(f"ETF reference data refresh unavailable: {type(exc).__name__}: {exc}")
-    return 1 if report.heavy_failure else 0
+    evidence_incomplete = False
+    if args.include_sec_evidence and (chain is None or "sec_edgar" in chain):
+        from etf_cockpit.application.sec_evidence_refresh import refresh_sec_evidence
+
+        try:
+            if provider is None:
+                raise ValueError("no valid SEC provider configured")
+            evidence = refresh_sec_evidence(config, only_ids=only, provider=provider, progress=print)
+            print(f"SEC filings: {evidence['earnings_rows']} earnings rows, {evidence['insider_rows']} insider rows, "
+                  f"{evidence['ten_k_chunks']} 10-K chunks")
+            evidence_incomplete = evidence["incomplete"]
+        except Exception as exc:
+            print(f"SEC filing evidence unavailable: {type(exc).__name__}: {str(exc)[:160]}")
+            evidence_incomplete = True
+    return 1 if report.heavy_failure or evidence_incomplete else 0
 
 
 if __name__ == "__main__":

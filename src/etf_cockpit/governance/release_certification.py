@@ -146,12 +146,15 @@ def _legal_terms_review_status(root: Path, legal_record: dict[str, Any] | None) 
     return "passed", label, None
 
 
-def release_certification_report(root: Path) -> dict[str, Any]:
+def release_certification_report(root: Path, *, code_root: Path | None = None) -> dict[str, Any]:
     """Build a deterministic, local-only certification report."""
 
     root = Path(root).resolve()
-    registry, registry_sha256, load_failures = _load_registry(root)
-    release_commit = _git_value(root, "rev-parse", "HEAD")
+    source = Path(code_root).resolve() if code_root is not None else root
+    registry, registry_sha256, load_failures = _load_registry(source)
+    release_commit = _git_value(source, "rev-parse", "HEAD")
+    if code_root is not None and _git_value(source, "status", "--porcelain", "--untracked-files=no"):
+        release_commit = "unavailable"
     report: dict[str, Any] = {
         "schema_version": CERTIFICATION_SCHEMA_VERSION,
         "issue_id": CERTIFICATION_ISSUE_ID,

@@ -307,6 +307,7 @@ def _fake_yahoo(monkeypatch, records: dict[str, dict], *, failing_batch: int | N
     from etf_cockpit.data import yfinance_provider as yp
 
     calls: Counter = Counter()
+    calls_lock = threading.Lock()
     series = {"timeseries": {"result": [{"meta": {"type": ["annualTotalRevenue"]}, "timestamp": [1735603200],
                                           "annualTotalRevenue": [{"asOfDate": "2024-12-31", "reportedValue": {"raw": 500.0}}]}]}}
 
@@ -315,21 +316,25 @@ def _fake_yahoo(monkeypatch, records: dict[str, dict], *, failing_batch: int | N
             pass
 
         def get_raw_json(self, url, params, timeout=30):
-            calls["batch quote"] += 1
-            if calls["batch quote"] == failing_batch:
-                raise OSError("offline")
+            with calls_lock:
+                calls["batch quote"] += 1
+                if calls["batch quote"] == failing_batch:
+                    raise OSError("offline")
             symbols = params["symbols"].split(",")
             return {"quoteResponse": {"result": [copy.deepcopy(records[s]) for s in symbols if s in records], "error": None}}
 
     def per_stock(url: str, params: dict) -> dict:
         if "quoteSummary" in url:
-            calls["quoteSummary"] += 1
+            with calls_lock:
+                calls["quoteSummary"] += 1
             return _summary(params["symbol"])
         if "/v7/" in url:
-            calls["per-stock quote"] += 1
+            with calls_lock:
+                calls["per-stock quote"] += 1
             symbol = params["symbols"]
             return {"quoteResponse": {"result": [copy.deepcopy(records[symbol])] if symbol in records else [], "error": None}}
-        calls["statements"] += 1
+        with calls_lock:
+            calls["statements"] += 1
         return copy.deepcopy(series)
 
     monkeypatch.setattr(yp, "_import_yfinance", lambda: SimpleNamespace(data=SimpleNamespace(YfData=BatchData)))
