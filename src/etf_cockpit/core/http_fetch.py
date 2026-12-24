@@ -68,6 +68,8 @@ def requests_get_checked(
         if not isinstance(status, int) or status not in REDIRECT_STATUSES:
             return response
         headers = getattr(response, "headers", None) or {}
+        if kwargs.get("stream"):
+            response.close()
         current = urljoin(current, str(headers.get("Location", "")))
         if not allowed(current):
             raise ValueError("source_redirect_not_supported")

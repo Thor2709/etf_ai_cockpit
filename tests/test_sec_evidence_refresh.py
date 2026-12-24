@@ -278,7 +278,14 @@ def test_int18_a_failed_8k_is_retried_and_its_release_time_is_then_recorded_as_a
     assert ACC_8K not in parsed and announcement()[0] == announced
 
 
-def test_weekly_stamp_waits_for_requested_sec_filings(tmp_path: Path, monkeypatch) -> None:
+@pytest.mark.parametrize(("gap", "reason"), [
+    ("download", f"8-K {ACC_8K}: OSError: filing download failed"),
+    ("cik", "no SEC CIK resolved"),
+    ("country", "issuer country unavailable"),
+    ("8-k", f"8-K {ACC_8K}: no acceptance time"),
+    ("form4", f"Form 4 {ACC_F4}: no acceptance time"),
+])
+def test_weekly_stamp_waits_for_requested_sec_filings(tmp_path: Path, monkeypatch, gap, reason) -> None:
     import shutil
     import subprocess
     import sys
@@ -287,11 +294,12 @@ def test_weekly_stamp_waits_for_requested_sec_filings(tmp_path: Path, monkeypatc
     from tests.test_scheduled_refresh_runner import RUNNER
 
     if sys.platform != "win32" or shutil.which("powershell.exe") is None:
-        pytest.skip("requires the Windows PowerShell runner")
+        pytest.skip("requires Windows PowerShell")
     pytest.importorskip("edgar")
 
     repo = RUNNER.parent.parent
     monkeypatch.setenv("PYTHONPATH", f"{repo / 'src'};{repo}")
+    monkeypatch.setenv("ETF_TEST_SEC_GAP", gap)
     scripts, root = tmp_path / "scripts", tmp_path / "data"
     scripts.mkdir()
     runner = RUNNER.read_text(encoding="utf-8").replace(
@@ -301,17 +309,36 @@ def test_weekly_stamp_waits_for_requested_sec_filings(tmp_path: Path, monkeypatc
     for name in ("refresh_macro.py", "sparebank_refresh.py"):
         (scripts / name).write_text("raise SystemExit(0)\n", encoding="utf-8")
     (scripts / "refresh_stock_fundamentals.py").write_text(dedent("""\
+        import json
         import os
         from pathlib import Path
         from unittest.mock import patch
 
         from scripts import refresh_stock_fundamentals as script
-        from tests.test_sec_evidence_refresh import NOW, _filing_documents, _setup, ser
+        from tests.test_sec_evidence_refresh import ACC_F4, ACC_8K, NOW, SUBMISSIONS_URL, _filing_documents, _setup, ser
 
         root = Path(os.environ["ETF_COCKPIT_ROOT"])
-        config, _, provider = _setup(root, _filing_documents())
+        gap = None if (root / "service-restored").exists() else os.environ["ETF_TEST_SEC_GAP"]
+        documents = _filing_documents()
+        if gap in ("8-k", "form4"):
+            submissions = json.loads(documents[SUBMISSIONS_URL])
+            recent = submissions["filings"]["recent"]
+            if gap == "8-k":
+                recent["acceptanceDateTime"][recent["accessionNumber"].index(ACC_8K)] = ""
+            else:
+                for name, value in {
+                    "accessionNumber": ACC_F4, "form": "4", "filingDate": "2026-08-13",
+                    "acceptanceDateTime": "", "items": "", "primaryDocument": "form4.xml",
+                }.items():
+                    recent[name].append(value)
+            documents[SUBMISSIONS_URL] = json.dumps(submissions).encode()
+        config, _, provider = _setup(root, documents)
+        if gap in ("cik", "country"):
+            snapshots = ser.sf.read_snapshots(root)
+            snapshots.loc[snapshots["instrument_id"].eq("ZZA"), gap] = None
+            snapshots.to_parquet(ser.sf.store_paths(root)["snapshots"])
         refresh = ser.refresh_sec_evidence
-        failure = None if (root / "service-restored").exists() else OSError("filing download failed")
+        failure = OSError("filing download failed") if gap == "download" else None
         with (
             patch("etf_cockpit.core.config.load_config", return_value=config),
             patch("etf_cockpit.application.stock_service.refresh_universe_stock_fundamentals") as stocks,
@@ -336,7 +363,7 @@ def test_weekly_stamp_waits_for_requested_sec_filings(tmp_path: Path, monkeypatc
 
     assert subprocess.run(command, timeout=60, check=False).returncode == 1
     assert any(
-        f"8-K {ACC_8K}: OSError: filing download failed" in log.read_text(encoding="utf-8-sig")
+        reason in log.read_text(encoding="utf-8-sig")
         for log in logs.glob("Weekly-*.log")
     )
     assert stamp.is_file() and not sec_stamp.exists()

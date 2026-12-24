@@ -528,6 +528,42 @@ def _stamped(prices: pd.DataFrame) -> pd.DataFrame:
     return prices.assign(known_at=pd.Timestamp(RUN_AT - timedelta(hours=20)))
 
 
+def test_backfill_reconstructs_listing_evidence_only_for_historical_runs(monkeypatch, tmp_path: Path) -> None:
+    modes = []
+    monkeypatch.setattr(
+        ListingHistory,
+        "from_root",
+        classmethod(lambda cls, _root, *, reconstructed=False: modes.append(reconstructed) or cls()),
+    )
+    for completed in (None, RUN_AT):
+        score_backfill.backfill_score_history(
+            tmp_path, AS_OF, AS_OF, config=_config(), prices=pd.DataFrame(), completed_at=completed,
+        )
+
+    assert modes == [True, False]
+
+
+def test_historical_scores_use_reconstructed_price_times_and_forward_scores_keep_stored_times(monkeypatch) -> None:
+    config = _config()
+    stamp = pd.Timestamp(RUN_AT)
+    prices = _prices(config).assign(known_at=stamp, available_at=stamp)
+    actual = score_backfill.build_universe_simple_scores
+    seen = []
+
+    def record_clock(config, signals, holdings, prices, **kwargs):
+        latest = prices.loc[pd.to_datetime(prices["date"]).dt.date.eq(AS_OF)].iloc[0]
+        seen.append((latest["known_at"], latest["available_at"], latest.get("pit_basis")))
+        return actual(config, signals, holdings, prices, **kwargs)
+
+    monkeypatch.setattr(score_backfill, "build_universe_simple_scores", record_clock)
+    score_backfill.score_as_of(config, prices, AS_OF, fx_rates=pd.DataFrame())
+    score_backfill.score_as_of(config, prices, AS_OF, fx_rates=pd.DataFrame(), completed_at=RUN_AT)
+
+    close = pd.Timestamp(AS_OF, tz="UTC") + pd.Timedelta(hours=23, minutes=59, seconds=59)
+    assert seen == [(close, close, "reconstructed"), (stamp, stamp, None)]
+    assert prices["known_at"].eq(stamp).all() and prices["available_at"].eq(stamp).all()
+
+
 def test_rows_carry_the_board_price_and_currency_inside_the_snapshot_hash() -> None:
     config = _config()
     run, _log = _run(config, _prices(config))

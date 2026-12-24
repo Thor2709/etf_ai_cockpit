@@ -47,6 +47,7 @@ from etf_cockpit.core.versioning import build_version_registry
 from etf_cockpit.data import duckdb_store
 from etf_cockpit.data.duckdb_store import load_prices
 from etf_cockpit.data.fx_data import fx_cross_rate_memo, fx_rates_for_prices, fx_run_memo
+from etf_cockpit.data.import_pipeline import reconstructed_price_availability
 from etf_cockpit.data.reference_data import load_reference_dataset
 from etf_cockpit.data.score_history_backfill import (
     BACKFILL_PROVENANCE,
@@ -277,7 +278,7 @@ def backfill_score_history(
         raise ValueError("a forward score run scores exactly one session (start == end)")
     say = progress or (lambda _message: None)
     config = config or load_config()
-    membership = ListingHistory.from_root(root, reconstructed=True)  # replay track: licensed history at its effective dates (OD-1 = b)
+    membership = ListingHistory.from_root(root, reconstructed=completed_at is None)
     config = _historical_config(config, membership)
     # Only the enabled ids, whole history: the next lines keep exactly these ids, and the split factors and the inputs hash read each one's full series.
     # (`or None`: load_prices cannot filter on an empty id list.) From the store two reads of one generation: here the
@@ -667,7 +668,7 @@ def score_as_of(
     if membership is None:
         from etf_cockpit.core.paths import ROOT
 
-        membership = ListingHistory.from_root(ROOT)
+        membership = ListingHistory.from_root(ROOT, reconstructed=completed_at is None)
     if reference_order_value_eur is None:
         from etf_cockpit.core.paths import ROOT
 
@@ -686,7 +687,9 @@ def score_as_of(
     rows = (run_prices.days <= np.datetime64(as_of, "D")) & kept_ids[run_prices.codes]
     known = with_as_traded_factors(prices).take(np.flatnonzero(rows))  # .loc[rows].copy() without its second copy
     known["date"] = run_prices.dates.to_numpy()[rows]
-    if completed_at is not None:
+    if completed_at is None:
+        known = reconstructed_price_availability(known)
+    else:
         stamps = pd.to_datetime(known["known_at"], utc=True, errors="coerce", format="mixed") if "known_at" in known.columns else pd.Series(pd.NaT, index=known.index)
         late = known.loc[stamps > pd.Timestamp(completed_at)]
         if not late.empty:

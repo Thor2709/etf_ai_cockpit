@@ -149,7 +149,7 @@ def test_merge_records_replaces_same_tier_ticker_collision() -> None:
     assert records == (replacement,)
 
 
-def test_onboarding_same_tier_replacement_drops_orphaned_policy_profile(tmp_path) -> None:
+def test_onboarding_ticker_match_preserves_verified_record_and_its_policy(tmp_path) -> None:
     original = UniverseRecord(
         "ORIGINAL",
         "Original",
@@ -189,8 +189,8 @@ def test_onboarding_same_tier_replacement_drops_orphaned_policy_profile(tmp_path
 
     snapshot = load_universe(tmp_path)
     assert result.saved is True
-    assert {record.instrument_id for record in snapshot.records} == {"SHARED"}
-    assert snapshot.policy_profiles == ()
+    assert snapshot.records == (original,)
+    assert snapshot.policy_profiles == (profile,)
 
 
 def test_merge_records_replaces_same_tier_isin_collision() -> None:
@@ -426,6 +426,18 @@ def _field_text_input(view, label):
         if isinstance(getattr(item, "data", None), dict) and item.data.get("kit") == "Field" and item.data.get("label") == label
     )
     return next(item for item in _walk_page(column) if isinstance(item, ft.TextField))
+
+
+@pytest.mark.parametrize("scope", [("stock", "etf"), ("stock", "etf", "fund", "bond"), ("etf", "bond")])
+def test_onboarding_page_round_trips_saved_scope(tmp_path, scope):
+    complete_onboarding(OnboardingProfile("EUR", "Europe", scope, "medium", "3M"), tmp_path)
+
+    view = onboarding_page(None, None)
+    _open_step(view, 3)
+    _by_key(view, "onboarding.save").on_click(None)
+
+    assert load_onboarding(tmp_path).asset_scope == scope
+
 
 def test_onboarding_ui_exposes_opt_in_online_validator_seam() -> None:
     control = onboarding_page(None, None, validator=lambda _ticker: True)

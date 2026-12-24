@@ -475,8 +475,9 @@ def test_pit_script_patch_reaches_history_import(tmp_path: Path, monkeypatch: py
     monkeypatch.setattr(script, "_imported_ids", lambda path: {("BANK", "filing-1")})
     logged = []
     monkeypatch.setattr(script, "_append_log", lambda path, row: logged.append(dict(row)))
-    filing = {"id": "filing-1", "date_added": "2026-03-05", "period_end": "2025-12-31", "package_url": "/filing.xbri"}
-    result = script.import_generic_history("BANK", "L", [filing], lambda filing: pytest.fail("patched history was bypassed"), tmp_path / "log.jsonl", importer=lambda *args, **kwargs: pytest.fail("already imported"))
+    lei = "969500A1YF1XUYYXS284"
+    filing = {"id": "filing-1", "entity_lei": lei, "date_added": "2026-03-05", "period_end": "2025-12-31", "package_url": "/filing.xbri"}
+    result = script.import_generic_history("BANK", lei, [filing], lambda filing: pytest.fail("patched history was bypassed"), tmp_path / "log.jsonl", importer=lambda *args, **kwargs: pytest.fail("already imported"))
     assert result[0]["status"] == "already_imported"
     assert logged == result
     assert not (tmp_path / "log.jsonl").exists()

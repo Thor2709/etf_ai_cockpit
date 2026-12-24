@@ -7,8 +7,8 @@ earnings rows. For the target positions, the latest 10-K risk-factor and MD&A se
 document chunk store (cache-first). A parsed 8-K (one with period evidence) and a stored Form 4 are never fetched again; a failed
 8-K filed in the last 120 days is retried on the next run and its release time then becomes a new
 earnings-row revision; an older 8-K is never fetched, so its earnings rows keep the release time unavailable. Without
-edgartools no filing document is downloaded. The report records reasons and marks the refresh incomplete
-after a provider or filing failure. Prices are passed empty: the stored prices carry no per-bar ``known_at``, so the filing
+edgartools no filing document is downloaded. Missing issuer identity or required acceptance evidence leaves
+the refresh incomplete, as do provider and filing failures. Prices are passed empty: the stored prices carry no per-bar ``known_at``, so the filing
 reaction stays unavailable and is not stored. Eight workers fetch and parse targets at once under the
 provider's one shared rate limit; the main thread alone reads and writes the ledger, in target order,
 so the stored rows and the report are those of a serial run.
@@ -199,11 +199,14 @@ def _fetch_target(
 ) -> _Fetched | _Gap:
     """Fetch and parse one target without reading or writing the ledger."""
 
-    if str(snap.get("country") or "").strip().upper() not in _US:
+    country = str(snap.get("country") or "").strip().upper()
+    if not country:
+        return _Gap("issuer country unavailable", incomplete=True)
+    if country not in _US:
         return _Gap("non_us_issuer")
     cik = target.cik or snap.get("cik")
     if not cik:
-        return _Gap("no SEC CIK resolved")
+        return _Gap("no SEC CIK resolved", incomplete=True)
     with cik_locks.setdefault(str(cik).lstrip("0"), threading.Lock()):  # share classes never fetch one CIK at once
         try:
             facts_path = provider.fetch_companyfacts(cik).path
@@ -224,6 +227,7 @@ def _fetch_target(
             if row["form"] != "8-K" or "2.02" not in row["items"].split(",") or (stored and "period_ends" in stored) or row["filingDate"] < since:
                 continue
             if not (acceptances.get(accession) or {}).get("accepted"):
+                fetched.gaps.append(_Gap(f"8-K {accession}: no acceptance time", incomplete=True))
                 continue
             try:
                 fetched.eight_ks.append((accession, fetch_8k(provider, cik, accession, tables=False)))  # the ledger keeps no tables
@@ -328,7 +332,7 @@ def _fetch_form4(
             continue
         accepted = (acceptances.get(accession) or {}).get("accepted")
         if not accepted:
-            out.append(_Gap(f"Form 4 {accession}: no acceptance time"))
+            out.append(_Gap(f"Form 4 {accession}: no acceptance time", incomplete=True))
             continue
         name = re.sub(r"^xslF345X\d\d/", "", row["primaryDocument"])
         url = f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/{accession.replace('-', '')}/{name}"

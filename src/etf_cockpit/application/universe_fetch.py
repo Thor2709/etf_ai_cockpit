@@ -54,6 +54,7 @@ from etf_cockpit.data.validation import validate_prices
 from etf_cockpit.data.yfinance_provider import YahooRateLimited, _refused
 
 _CENTRAL_BANK_FX_LEGS = {"IDR/EUR": {"EUR/IDR": "ecb"}, "TWD/EUR": {"USD/TWD": "cbc", "EUR/USD": "ecb"}}
+_CENTRAL_BANK_FX_MAX_BYTES = 50_000_000  # same cap as the scheduled central-bank transport
 
 
 @dataclass(frozen=True)
@@ -206,12 +207,21 @@ class SharedHostLimiter:
         raise RuntimeError("HTTP 429: retry budget exhausted; host cooldown retained")
 
 
-def _http_get(limiter: SharedHostLimiter, url: str, **kwargs):
+def _http_get(limiter: SharedHostLimiter, url: str, *, get=None, **kwargs):
+    get = get or requests.get
+
     def get_one(target, **arguments):
-        return limiter.request(lambda: requests.get(target, **arguments), target)
+        return limiter.request(lambda: get(target, **arguments), target)
 
     kwargs.pop("allow_redirects", None)
     return requests_get_checked(get_one, url, allowed=same_host_https(url), **kwargs)
+
+
+class _StreamingSession(requests.Session):
+    def get_redirect_target(self, response):
+        # Requests normally consumes a redirect body to prepare Response.next, even with allow_redirects=False.
+        # The checked GET owns redirect handling for this session.
+        return None
 
 
 def _yahoo_session(limiter: SharedHostLimiter):
@@ -340,9 +350,17 @@ class ProviderChain:
             from etf_cockpit.data.ecb_fx import fetch_ecb_fx, fetch_twd_eur_legs
 
             def central_bank_bytes(url: str) -> bytes:
-                response = _http_get(self.limiter, url, headers={"User-Agent": "ETF AI Evidence Cockpit/1.0"}, timeout=30)
-                response.raise_for_status()
-                return response.content
+                with _StreamingSession() as session, _http_get(
+                    self.limiter, url, get=session.get, headers={"User-Agent": "ETF AI Evidence Cockpit/1.0"},
+                    timeout=30, stream=True,
+                ) as response:
+                    response.raise_for_status()
+                    payload = bytearray()
+                    for chunk in response.iter_content(chunk_size=64 * 1024):
+                        if len(payload) + len(chunk) > _CENTRAL_BANK_FX_MAX_BYTES:
+                            raise ValueError("response too large")
+                        payload.extend(chunk)
+                    return bytes(payload)
 
             name = "ecb" if item.identifier == "IDR/EUR" else "cbc/ecb"
             try:
@@ -477,10 +495,14 @@ def _validate_frame(frame: pd.DataFrame, item: FetchItem, start: date, end: date
         result = validate_fx_rates(frame, today=end)
         if not result.ok:
             raise ValueError("; ".join(result.errors))
-        if not result.frame["pair"].eq(item.identifier).all():
+        direct = result.frame["pair"].eq(item.identifier)
+        if not direct.all():
             expected = _CENTRAL_BANK_FX_LEGS.get(item.identifier, {})
-            seen = set(zip(result.frame["pair"], frame["source"]))
-            if seen != set(expected.items()) or not result.frame.groupby("as_of_date")["pair"].nunique().eq(len(expected)).all():
+            native = result.frame.loc[~direct]
+            seen = set(zip(native["pair"], native["source"]))
+            complete_legs = native.groupby("as_of_date")["pair"].nunique().eq(len(expected)).all()
+            overlaps_direct = native["as_of_date"].isin(result.frame.loc[direct, "as_of_date"]).any()
+            if seen != set(expected.items()) or not complete_legs or overlaps_direct:
                 raise ValueError("provider returned the wrong FX pair or incomplete native legs")
         # The validator normalizes rates but intentionally projects its schema.
         # Keep source identifiers and actual fetch timestamps alongside it.
@@ -533,17 +555,19 @@ def _stored_item(groups, item):
     group = groups[item.kind]
     if group is None:
         return pd.DataFrame()
-    if item.identifier in group.indices:
-        return group.get_group(item.identifier)
+    direct = group.get_group(item.identifier) if item.identifier in group.indices else pd.DataFrame()
     expected = _CENTRAL_BANK_FX_LEGS.get(item.identifier) if item.kind == "fx" else None
     if not expected or not expected.keys() <= group.indices.keys():
-        return pd.DataFrame()
+        return direct
     legs = []
     for pair, source in expected.items():
         frame = group.get_group(pair)
         legs.append(frame.loc[frame["source"].eq(source)])
     common_days = set.intersection(*(set(pd.to_datetime(leg["as_of_date"]).dt.date) for leg in legs))
-    return pd.concat([leg.loc[pd.to_datetime(leg["as_of_date"]).dt.date.isin(common_days)] for leg in legs], ignore_index=True)
+    if not direct.empty:
+        common_days.difference_update(pd.to_datetime(direct["as_of_date"]).dt.date)
+    cross = [leg.loc[pd.to_datetime(leg["as_of_date"]).dt.date.isin(common_days)] for leg in legs]
+    return pd.concat([direct, *cross], ignore_index=True)
 
 
 def _limiter(options: FetchOptions) -> SharedHostLimiter:
@@ -694,6 +718,10 @@ def promote_staging(options: FetchOptions, rows: list[dict], items: list[FetchIt
             combined["as_of_date"] = pd.to_datetime(combined["as_of_date"])
             combined = prefer_ecb_rates(combined.drop_duplicates(["pair", "as_of_date"], keep="last"))
             combined = combined.sort_values(["pair", "as_of_date"]).reset_index(drop=True)
+            validation = validate_fx_rates(combined)
+            if not validation.ok:
+                raise ValueError("; ".join(validation.errors))
+            combined[["base_currency", "quote_currency"]] = validation.frame[["base_currency", "quote_currency"]]
             payload = _parquet_bytes(combined)
             checksum = sha256_dataframe(combined)
             snapshot_dir = f"data/snapshots/{kind}"

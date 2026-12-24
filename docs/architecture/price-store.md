@@ -374,6 +374,11 @@ It raises `FileNotFoundError` when there is no previous manifest.
 `DataService.rollback_latest_price_import` then loads the restored store and
 validates it in memory.
 
+Backup archives contain the price parts and manifests. The destination creates
+its own writer guards, locks and transaction journals. Restore checks the
+original checksums of these files in older archives before excluding them from
+the restore.
+
 ## 8. Migration
 
 `migrate_price_store(source, path)` converts the single file into generation 1.

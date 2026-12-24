@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import asdict, replace
-from datetime import date
+from datetime import date, datetime, timezone
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,8 +14,10 @@ from etf_cockpit.application import universe_fetch as fetch
 from etf_cockpit.core import atomic_io
 from etf_cockpit.core.config import DataProvidersConfig, ProviderSection
 from etf_cockpit.data import duckdb_store, import_pipeline
+from etf_cockpit.data.fx_data import validate_fx_rates
 from etf_cockpit.data.providers import ProviderResult
-from etf_cockpit.data.universe_store import UniverseRecord, universe_payload_revision
+from etf_cockpit.data.universe_store import UniverseRecord, load_universe, universe_payload_revision
+from tests.application.test_incremental_price_refresh import _fx_frame
 
 
 class FakeProvider:
@@ -77,6 +79,13 @@ def test_staging_validates_both_native_taiwan_fx_legs_at_their_own_known_times()
     assert fetch._covered(fetch._stored_item(fetch._coverage_groups({"fx": validated}), item), item, start, start)
     with pytest.raises(ValueError, match="wrong FX pair"):
         fetch._validate_frame(rates.iloc[:1], item, start, start)
+
+    # A promoted store can use a different route on the next session.
+    next_day = date(2024, 1, 4)
+    direct = _fx_frame(item.identifier, [(next_day, 0.03, datetime(2024, 1, 5, tzinfo=timezone.utc))])
+    canonical = pd.concat([validated, direct], ignore_index=True)
+    groups = fetch._coverage_groups({"fx": canonical})
+    assert fetch._covered(fetch._stored_item(groups, item), item, start, next_day)
 
 
 class _Response:
@@ -182,6 +191,32 @@ def _root(path):
 def _options(root, **kwargs):
     return fetch.FetchOptions(root, date(2024, 1, 2), date(2024, 1, 5), root / "staging",
                               warmup_days=0, fill_days=0, workers=1, rate_per_host=1000.0, **kwargs)
+
+
+def test_promote_staging_rejects_a_conflict_in_the_final_fx_merge(tmp_path):
+    root = _root(tmp_path / "root")
+    options = _options(root)
+    item = fetch.FetchItem("fx", "GBP/EUR", "GBPEUR=X", "EUR")
+    _, revision = fetch._items(root)
+    day = options.start
+    stored = fetch._stamp(pd.DataFrame([
+        {"as_of_date": day, "pair": "EUR/USD", "rate": 1.1, "source": "ecb"},
+        {"as_of_date": day, "pair": "USD/GBP", "rate": 0.8, "source": "manual"},
+    ]), item)
+    incoming = fetch._stamp(pd.DataFrame([
+        {"as_of_date": day, "pair": item.identifier, "rate": 1.5, "source": "yfinance"},
+    ]), item)
+    path = root / "data/clean/fx.parquet"
+    path.parent.mkdir(parents=True)
+    stored.to_parquet(path, index=False)
+    options.staging.mkdir()
+    incoming.to_parquet(options.staging / f"{item.key}.parquet", index=False)
+    before = _store_bytes(root)
+
+    with pytest.raises(ValueError, match="triangular/cycle quotes are inconsistent"):
+        fetch.promote_staging(options, [{"kind": "fx", "identifier": item.identifier, "status": "staged"}], [item], revision)
+
+    assert _store_bytes(root) == before
 
 
 def _prices(root):
@@ -401,6 +436,78 @@ def test_promotion_writes_the_fx_group_with_its_precondition_before_the_price_co
 
     assert report["promotion"] == "committed"
     assert order == [("fx", True), ("prices", None)]
+
+
+@pytest.mark.parametrize("fallback_first", [False, True])
+def test_promotion_taiwan_switch_keeps_the_first_available_route(tmp_path, fallback_first):
+    root = _root(tmp_path)
+    options = _options(root)
+    options.staging.mkdir()
+    path = root / "data/clean/fx.parquet"
+    path.parent.mkdir(parents=True)
+    item = fetch.FetchItem("fx", "TWD/EUR", "TWDEUR=X", "EUR")
+    day = date(2024, 1, 3)
+    cbc_at = datetime(2024, 1, 4, 12, tzinfo=timezone.utc)
+    direct_at = datetime(2024, 1, 4, 18 if fallback_first else 9, tzinfo=timezone.utc)
+    direct = _fx_frame(item.identifier, [(day, 0.03, direct_at)])
+    ecb = _fx_frame("EUR/USD", [(day, 1.1, cbc_at)]).assign(source="ecb")
+    cbc = _fx_frame("USD/TWD", [(day, 32.0, cbc_at)]).assign(source="cbc")
+    fallback = pd.concat([ecb, cbc], ignore_index=True)
+    stored, incoming = (fallback, direct) if fallback_first else (direct, fallback)
+    stored.drop(columns=["base_currency", "quote_currency"]).to_parquet(path)
+    incoming.to_parquet(options.staging / f"{item.key}.parquet")
+    rows = [{"kind": item.kind, "identifier": item.identifier, "status": "staged"}]
+
+    fetch.promote_staging(options, rows, [item], load_universe(root).revision)
+
+    clean = pd.read_parquet(path)
+    assert validate_fx_rates(clean).ok
+    assert (clean["base_currency"] + "/" + clean["quote_currency"]).equals(clean["pair"])
+    assert set(clean["source"]) == ({"ecb", "cbc"} if fallback_first else {"ecb", "yfinance"})
+    first = clean.loc[clean["source"].eq("cbc" if fallback_first else "yfinance")].iloc[0]
+    assert first["available_at"] == (cbc_at if fallback_first else direct_at)
+    (raw,) = (root / "data/raw/fx").glob("*.parquet")
+    assert set(pd.read_parquet(raw)["source"]) == set(incoming["source"])
+
+
+@pytest.mark.parametrize("pair", ["IDR/EUR", "TWD/EUR"])
+def test_central_bank_fallback_stops_reading_oversized_responses(tmp_path, monkeypatch, pair):
+    from etf_cockpit.data import ecb_fx
+
+    monkeypatch.setattr(ecb_fx, "legal_terms_block", lambda _: None)
+    monkeypatch.setattr(fetch.ProviderChain, "_candidates", lambda *_: [])
+    read = []
+
+    class OversizedResponse(_Response):
+        def iter_content(self, chunk_size):
+            for _ in range(2):
+                read.append(chunk_size)
+                yield b"x" * chunk_size
+            pytest.fail("the reader continued beyond the response limit")
+
+        def close(self):
+            read.append("closed")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            self.close()
+
+    def response(*_, **kwargs):
+        assert kwargs.get("stream") is True
+        return OversizedResponse(200, text="not a provider document")
+
+    monkeypatch.setattr(fetch.requests, "get", response)
+    monkeypatch.setattr(fetch.requests.Session, "get", response)
+    monkeypatch.setattr(fetch, "_CENTRAL_BANK_FX_MAX_BYTES", 128 * 1024 - 1, raising=False)
+    options = _options(tmp_path)
+    provider = fetch.ProviderChain(tmp_path, fetch._limiter(options))
+    item = fetch.FetchItem("fx", pair, pair.replace("/", "") + "=X", "EUR")
+
+    with pytest.raises(fetch.ProviderFetchError, match="response too large"):
+        provider.fetch(item, options.start, options.end)
+    assert read == [64 * 1024, 64 * 1024, "closed"]
 
 
 def test_resume_skips_covered_staging_and_canonical_but_refetches_gaps(tmp_path):

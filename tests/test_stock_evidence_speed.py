@@ -14,6 +14,7 @@ from etf_cockpit.analysis import peer_cohorts as pc
 from etf_cockpit.analysis import stock_universe as su
 from etf_cockpit.analysis.stock_peers import PeerIndex, PeerProfile, auto_peers, cohort_members
 from etf_cockpit.data import stock_fundamentals as store
+from etf_cockpit.data.import_pipeline import reconstructed_price_availability
 
 UTC = timezone.utc
 CONFIG = store.load_stock_config()
@@ -89,6 +90,26 @@ def test_known_price_rows_end_at_the_close_of_each_stored_day() -> None:
     at = su.market_inputs(prices, None, "EUR", datetime(2026, 3, 4, tzinfo=UTC), fx, CONFIG)
     assert (before.price_date.isoformat(), before.price) == ("2026-03-02", 10.0)
     assert (at.price_date.isoformat(), at.price) == ("2026-03-03", 11.0)
+
+
+def test_reconstructed_valuation_prices_use_the_replay_close() -> None:
+    prices = pd.DataFrame({
+        "date": pd.to_datetime(["2026-03-02", "2026-03-03"]), "close": [10.0, 11.0],
+        "currency": ["EUR", "EUR"], "stock_splits": [0.0, 0.0], "actions_evidenced": [True, True],
+        "known_at": pd.Timestamp("2026-03-04T08:00:00Z"),
+        "available_at": pd.Timestamp("2026-03-04T08:00:00Z"),
+    })
+    reconstructed = reconstructed_price_availability(prices)
+    fx = pd.DataFrame(columns=store.FX_COLUMNS)
+    close = datetime(2026, 3, 3, 23, 59, 59, tzinfo=UTC)
+    before = su.market_inputs(reconstructed, None, "EUR", close - timedelta(seconds=1), fx, CONFIG)
+    at = su.market_inputs(reconstructed, None, "EUR", close, fx, CONFIG)
+    strict = su.market_inputs(prices, None, "EUR", close, fx, CONFIG)
+
+    assert before.price == 10.0
+    assert at.price == 11.0
+    assert strict.price is None
+    assert su.as_traded_prefixes(reconstructed, [(2, close)])[0][0] == (11.0, None)
 
 
 def _write_store(root, revenue: float) -> None:

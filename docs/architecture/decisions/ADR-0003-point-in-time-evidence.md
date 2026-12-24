@@ -84,8 +84,8 @@ stored stamps alone shrink the strict past (97 of 142 tradable ETFs on
 - it applies at read time only. Stored `known_at` and `available_at` stamps are
   never rewritten; live readers keep them.
 
-Replay readers: ETF admission (`ListingHistory.with_observed_trading`), rank
-validation, the backtest and the paper-bot replay book
+Replay readers: ETF admission (`ListingHistory.with_observed_trading`), historical
+score backfill and its stock valuation inputs, rank validation, the backtest and the paper-bot replay book
 (`PriceBook.from_root(reconstructed=True)`; the run result carries `pit_basis`). Other sources under the same decision: Yahoo FX
 counts at its close (`stamp_fx_availability`); ECB euro reference rates
 (`data/ecb_fx.py`, source `ecb`, basis `ecb_publication`) count at their publish
@@ -93,8 +93,10 @@ time, 16:00 Frankfurt time (CET or CEST) on the rate day, or at the fetch time
 if that is earlier; S&P 500 membership changes at their effective date
 (`replay_membership.reconstructed_licensed_rows`: an incomplete licensed interval at
 `valid_from`, its end at `valid_to`, both 00:00 UTC, `pit_basis` "reconstructed"; readers
-`ListingHistory.from_root(reconstructed=True)` and `membership_frame(reconstructed=True)`); SEC
-data at its filed date. The FX store keeps one rate per quote day and currency
+`ListingHistory.from_root(reconstructed=True)` and `membership_frame(reconstructed=True)`);
+SEC data at its filed date. Historical score backfill and replay readiness use
+the same reconstructed membership. Forward scoring and its readiness check
+use the stored listing knowledge times. The FX store keeps one rate per quote day and currency
 against EUR (`prefer_ecb_rates`, applied by every FX writer): the ECB rate where
 the ECB publishes one, else the Yahoo rate (for example CLP, COP, and TWD after
 2020). A reader takes a row only from its own `available_at`, so before the

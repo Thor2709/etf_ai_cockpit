@@ -70,6 +70,7 @@ from etf_cockpit.data.sp500_history import (  # noqa: E402
 
 SEC_RATE, OTHER_RATE = 8.0, 1.0
 COVER_FILE_CAP = 2 * 1024**2
+SUBMISSIONS_FILE_CAP = 8 * 1024**2
 COVER_RANGE_BYTES = 256 * 1024
 COVER_READ_BYTES = 8 * 1024
 COVER_CACHE_BUDGET = 32 * 1024**2
@@ -635,13 +636,14 @@ def fetch_cover_issuer(task: tuple[str, Layout]) -> dict:
         url, http_status = request_url, None
         cache.check()
         # Reuse existing shared submissions, but never persist newly fetched ones.
-        if target is not None and target.is_file() and target.stat().st_size > COVER_FILE_CAP:
-            raise ValueError(f"cover per-file cap exceeded ({COVER_FILE_CAP} bytes): {url}")
+        cap = SUBMISSIONS_FILE_CAP if target is not None else COVER_FILE_CAP
+        if target is not None and target.is_file() and target.stat().st_size > cap:
+            raise ValueError(f"cover per-file cap exceeded ({cap} bytes): {url}")
         meta = recorded(target, meta_dir) if target is not None else None
         if meta is not None and meta.get("url") == url:
             http_status = meta.get("http_status")
             return target.read_bytes()
-        http_status, payload = http_get(url, "sec", max_bytes=COVER_FILE_CAP,
+        http_status, payload = http_get(url, "sec", max_bytes=cap,
                                        on_bytes=count_bytes, **kwargs)
         return payload
 

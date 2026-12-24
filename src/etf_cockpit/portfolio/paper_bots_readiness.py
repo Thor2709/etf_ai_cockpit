@@ -209,7 +209,9 @@ def _load_inputs(root: Path, reconstructed_prices: bool, day: date | None) -> Re
     inputs.fx = fx if fx is not None else pd.DataFrame()
     def membership_input():
         # Not ``from_root``: its price read would be replaced by the frame already loaded.
-        return ListingHistory._listing_records(root).with_observed_trading(inputs.prices, load_config(root / "configs"))
+        return ListingHistory._listing_records(root, reconstructed=reconstructed_prices).with_observed_trading(
+            inputs.prices, load_config(root / "configs"),
+        )
 
     inputs.membership = attempt("membership", membership_input)
     coverage_path = root / INDEX_COVERAGE_RELATIVE_PATH

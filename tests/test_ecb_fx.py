@@ -6,6 +6,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 
 import pandas as pd
+import pytest
 
 from etf_cockpit.application import data_service
 from etf_cockpit.data.ecb_fx import commit_ecb_fx, parse_ecb_fx_csv
@@ -179,3 +180,35 @@ def test_daily_refresh_keeps_both_taiwan_cross_legs_and_the_first_cbc_observatio
     after = fx_cross_rate(build_fx_rate_snapshot(rates, decision_time=_FETCHED), "TWD", "EUR")
     assert after is not None and len(after.legs) == 2
     assert abs(after.rate - 1 / (32 * 1.16)) < 1e-12
+
+
+@pytest.mark.parametrize("fallback_first", [False, True])
+def test_daily_taiwan_switch_keeps_the_first_available_route_for_overlapping_dates(monkeypatch, tmp_path, fallback_first):
+    monkeypatch.setattr(data_service, "CLEAN_DIR", tmp_path)
+    fx_path = tmp_path / "fx.parquet"
+    _capture_fx_commits(monkeypatch, tmp_path, fx_path)
+    day = date(2026, 11, 6)
+    other_day = date(2026, 11, 5)
+    before_cbc = datetime(2026, 11, 7, 12, tzinfo=_UTC)
+    direct_at = datetime(2026, 11, 9, 10, tzinfo=_UTC) if fallback_first else before_cbc
+    direct = _fx_frame("TWD/EUR", [(day, 0.03, direct_at), (other_day, 0.03, before_cbc)])
+    cbc = _fx_frame("USD/TWD", [(day, 32.0, _FETCHED)]).assign(source="cbc")
+    ecb = parse_ecb_fx_csv(_CSV, fetched_at=_FETCHED).loc[lambda rates: rates["as_of_date"].eq(day)]
+    legs = pd.concat([cbc, ecb], ignore_index=True)
+    monkeypatch.setattr("etf_cockpit.data.ecb_fx.fetch_twd_eur_legs", lambda **_: legs.copy())
+    yahoo, unavailable = _fx_result(direct), _fx_result(None, status="error")
+
+    for result in ((unavailable, yahoo) if fallback_first else (yahoo, unavailable)):
+        provider = _FakeProvider((), [], fx_results=[result])
+        assert data_service._refresh_yfinance_fx(
+            provider, _fx_config(("TWD",)), start_date=other_day, full_history=False,
+            prices=pd.DataFrame(), end_date=date(2026, 11, 10), publish_guard=None,
+        ) == []
+
+    stored = load_fx_rates(fx_path)
+    overlap = stored.loc[pd.to_datetime(stored["as_of_date"]).dt.date.eq(day)]
+    assert set(overlap["source"]) == ({"ecb", "cbc"} if fallback_first else {"ecb", "yfinance"})
+    assert stored.loc[pd.to_datetime(stored["as_of_date"]).dt.date.eq(other_day), "source"].tolist() == ["yfinance"]
+    as_of = _FETCHED if fallback_first else before_cbc
+    cross = fx_cross_rate(build_fx_rate_snapshot(overlap, decision_time=as_of), "TWD", "EUR")
+    assert cross is not None and cross.rate == pytest.approx(1 / (32 * 1.16) if fallback_first else 0.03)

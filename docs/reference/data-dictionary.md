@@ -305,6 +305,12 @@ Generated with `python scripts/generate_data_dictionary.py`. Regenerate after a 
 | schema_migrations | applied_at | TEXT | NOT NULL | etf_cockpit/data/local_storage.py |
 | schema_migrations | name | TEXT | NOT NULL | etf_cockpit/data/local_storage.py |
 | schema_migrations | version | INTEGER | PRIMARY KEY | etf_cockpit/data/local_storage.py |
+| sec_chunk_sources | accession | TEXT | NOT NULL | etf_cockpit/data/document_chunks.py |
+| sec_chunk_sources | available_at | TEXT | NOT NULL | etf_cockpit/data/document_chunks.py |
+| sec_chunk_sources | document_sha256 | TEXT | PRIMARY KEY | etf_cockpit/data/document_chunks.py |
+| sec_chunk_sources | form | TEXT | NOT NULL | etf_cockpit/data/document_chunks.py |
+| sec_chunk_sources | issuer_cik | TEXT | NOT NULL | etf_cockpit/data/document_chunks.py |
+| sec_chunk_sources | period_end | TEXT | NOT NULL | etf_cockpit/data/document_chunks.py |
 | storage_operations | completed_at | TEXT | NOT NULL | etf_cockpit/data/local_storage.py |
 | storage_operations | detail_json | TEXT | NOT NULL | etf_cockpit/data/local_storage.py |
 | storage_operations | operation | TEXT | NOT NULL | etf_cockpit/data/local_storage.py |
