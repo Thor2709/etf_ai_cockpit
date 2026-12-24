@@ -111,6 +111,37 @@ def test_backup_restore_round_trip_and_manifest_checksums(tmp_path: Path) -> Non
     assert manifest.execution_allowed is False
 
 
+@pytest.mark.parametrize("legacy", [False, True])
+def test_backup_recovery_leaves_writer_guards_and_journals_out_of_restored_data(tmp_path: Path, legacy: bool) -> None:
+    payload = "data/validated/prices/prices_daily/manifest.json"
+    runtime = (
+        "data/validated/prices/prices_daily/.atomic-write-group.guard",
+        "data/validated/prices/prices_daily/.atomic-write-group.lock",
+        "data/validated/prices/prices_daily/writer.guard",
+        "data/.atomic-transactions/previous/journal.json",
+    )
+    archive = tmp_path / "prices.zip"
+    writes = {payload: b"{}", **dict.fromkeys(runtime, b"{}")}
+    if legacy:
+        _write_manifest_archive(archive, writes)
+    else:
+        for name, data in writes.items():
+            path = tmp_path / "source" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        manifest = create_backup([tmp_path / "source" / "data"], archive, include_transient=True)
+        assert set(manifest.checksums) == {payload}
+
+    preview = validate_restore(archive)
+    assert preview.valid
+    assert preview.entries == (payload,)
+    assert set(runtime) <= set(preview.excluded)
+    result = commit_restore(preview, tmp_path / "restored")
+    assert result.ok, result.error
+    assert result.restored == 1
+    assert (result.destination / payload).read_bytes() == b"{}"
+
+
 def test_authentic_settings_bundle_round_trip_is_byte_identical(tmp_path: Path) -> None:
     repository_configs = Path(__file__).parents[1] / "configs"
     source_configs = tmp_path / "source" / "configs"

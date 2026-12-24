@@ -15,12 +15,26 @@ from etf_cockpit.data.replay_membership import MEMBERSHIP_POLICY, ListingHistory
 from etf_cockpit.core.config import load_config
 from etf_cockpit.data import score_history_backfill as store
 from etf_cockpit.portfolio import paper_bots, paper_bots_execution as execution
+from etf_cockpit.portfolio import paper_bots_readiness as readiness
 from tests._pit_listing import verified_listing_history  # noqa: F401 (autouse)
 from tests.test_paper_bots import _rows
 from tests.test_paper_bots_execution import _allow, _book, _exec_config, _history_with_columns, _records
 
 AS_OF = date(2022, 6, 30)
 CALENDAR = list(pd.bdate_range("2021-01-04", "2022-12-30"))
+
+
+def test_backfill_and_readiness_use_xetra_sessions_even_if_all_bars_are_missing() -> None:
+    start, holiday, gap, end = (date(2026, 4, 30), date(2026, 5, 1), date(2026, 5, 4), date(2026, 5, 5))
+    prices = pd.DataFrame(
+        [("VWCE", start, 100.0), ("VWCE", end, 102.0), ("US", holiday, 51.0)],
+        columns=["etf_id", "date", "adjusted_close"],
+    )
+    context = readiness._Context(readiness.ReadinessInputs(prices=prices, reconstructed_prices=True), readiness.load_thresholds())
+    assert score_backfill.session_dates(prices, start, end, every=1) == [start, gap, end]
+    assert context.schedule(start, end) == [start, gap, end]
+    coverage = readiness._benchmark_sessions_check(context, start, end)
+    assert not coverage.passed and coverage.counts == {"sessions": 3, "benchmark_sessions": 2}
 
 
 def _config():
@@ -512,6 +526,42 @@ RUN_AT = datetime(2022, 7, 1, 21, 31, tzinfo=timezone.utc)
 
 def _stamped(prices: pd.DataFrame) -> pd.DataFrame:
     return prices.assign(known_at=pd.Timestamp(RUN_AT - timedelta(hours=20)))
+
+
+def test_backfill_reconstructs_listing_evidence_only_for_historical_runs(monkeypatch, tmp_path: Path) -> None:
+    modes = []
+    monkeypatch.setattr(
+        ListingHistory,
+        "from_root",
+        classmethod(lambda cls, _root, *, reconstructed=False: modes.append(reconstructed) or cls()),
+    )
+    for completed in (None, RUN_AT):
+        score_backfill.backfill_score_history(
+            tmp_path, AS_OF, AS_OF, config=_config(), prices=pd.DataFrame(), completed_at=completed,
+        )
+
+    assert modes == [True, False]
+
+
+def test_historical_scores_use_reconstructed_price_times_and_forward_scores_keep_stored_times(monkeypatch) -> None:
+    config = _config()
+    stamp = pd.Timestamp(RUN_AT)
+    prices = _prices(config).assign(known_at=stamp, available_at=stamp)
+    actual = score_backfill.build_universe_simple_scores
+    seen = []
+
+    def record_clock(config, signals, holdings, prices, **kwargs):
+        latest = prices.loc[pd.to_datetime(prices["date"]).dt.date.eq(AS_OF)].iloc[0]
+        seen.append((latest["known_at"], latest["available_at"], latest.get("pit_basis")))
+        return actual(config, signals, holdings, prices, **kwargs)
+
+    monkeypatch.setattr(score_backfill, "build_universe_simple_scores", record_clock)
+    score_backfill.score_as_of(config, prices, AS_OF, fx_rates=pd.DataFrame())
+    score_backfill.score_as_of(config, prices, AS_OF, fx_rates=pd.DataFrame(), completed_at=RUN_AT)
+
+    close = pd.Timestamp(AS_OF, tz="UTC") + pd.Timedelta(hours=23, minutes=59, seconds=59)
+    assert seen == [(close, close, "reconstructed"), (stamp, stamp, None)]
+    assert prices["known_at"].eq(stamp).all() and prices["available_at"].eq(stamp).all()
 
 
 def test_rows_carry_the_board_price_and_currency_inside_the_snapshot_hash() -> None:

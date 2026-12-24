@@ -47,6 +47,7 @@ from etf_cockpit.data.score_history_backfill import (
     load_backfill_manifest,
     load_backfill_score_history,
 )
+from etf_cockpit.portfolio.valuation import PAPER_BENCHMARK_CALENDAR, expected_session_dates
 from etf_cockpit.signals.canonical_scoring import headline_evidence_weights
 
 # The fixed VWCE benchmark defines readiness sessions, as in score_backfill.
@@ -208,7 +209,9 @@ def _load_inputs(root: Path, reconstructed_prices: bool, day: date | None) -> Re
     inputs.fx = fx if fx is not None else pd.DataFrame()
     def membership_input():
         # Not ``from_root``: its price read would be replaced by the frame already loaded.
-        return ListingHistory._listing_records(root).with_observed_trading(inputs.prices, load_config(root / "configs"))
+        return ListingHistory._listing_records(root, reconstructed=reconstructed_prices).with_observed_trading(
+            inputs.prices, load_config(root / "configs"),
+        )
 
     inputs.membership = attempt("membership", membership_input)
     coverage_path = root / INDEX_COVERAGE_RELATIVE_PATH
@@ -480,16 +483,8 @@ class _Context:
         return bool(len(days) and days[-1] == np.datetime64(day, "D"))
 
     def schedule(self, start: date, end: date) -> list[date]:
-        """Expected sessions in ``[start, end]``, independent of benchmark rows: a date quoted by a strict majority of the
-        instruments, or by the benchmark. A session whose benchmark row is missing therefore stays scheduled (and fails)."""
-
-        window = self.prices.loc[(self.prices["date"] >= start) & (self.prices["date"] <= end)]
-        if window.empty:
-            return []
-        total = window["etf_id"].nunique()
-        per_day = window.groupby("date")["etf_id"].nunique()
-        benchmark = set(window.loc[window["etf_id"].eq(CALENDAR_INSTRUMENT_ID), "date"])
-        return sorted(day for day, count in per_day.items() if count * 2 > total or day in benchmark)
+        """Use the benchmark's exchange sessions even on dates with no stored bars."""
+        return list(expected_session_dates(start, end, PAPER_BENCHMARK_CALENDAR).date)
 
     def reason(self, name: str, default: str) -> str:
         reason = self.inputs.unavailable.get(name)

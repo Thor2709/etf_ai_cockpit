@@ -489,7 +489,12 @@ def _refresh_yfinance_fx(
                 price_starts[currency] = min(price_starts.get(currency, oldest.date()), oldest.date())
     pair_windows: dict[date, list[str]] = {}
     for pair in pairs:
-        pair_dates = stored_dates.loc[stored_pairs.eq(pair)].dropna()
+        matches = stored_pairs.eq(pair)
+        if pair == "IDR/EUR" and "source" in stored:
+            matches |= stored_pairs.eq("EUR/IDR") & stored["source"].eq("ecb")
+        if pair == "TWD/EUR" and "source" in stored:
+            matches |= stored_pairs.eq("USD/TWD") & stored["source"].eq("cbc")
+        pair_dates = stored_dates.loc[matches].dropna()
         needed = price_starts.get(pair.split("/")[0])
         if full_history or pair_dates.empty:
             start = start_date
@@ -540,15 +545,49 @@ def _refresh_yfinance_fx(
             if successful_template is None:
                 successful_template = result
 
+    if "IDR/EUR" in failed_pairs:
+        from etf_cockpit.data.ecb_fx import fetch_ecb_fx
+
+        start = next(day for day, window in pair_windows.items() if "IDR/EUR" in window)
+        try:
+            rows = fetch_ecb_fx(["IDR"], start=start)
+            dates = _fx_date_series(rows)
+            rupiah = rows.loc[_fx_pair_series(rows).eq("EUR/IDR") & dates.ge(start) & dates.lt(end_date)].copy()
+            if not rupiah.empty and validate_fx_rates(rupiah, source_name="ecb", provider_or_manual_source="ecb").ok:
+                fetched_parts.append(rupiah)
+                successful_template = successful_template or ProviderResult("ecb", "fx", "ok", "ECB reference rates", rupiah)
+                failed_pairs.remove("IDR/EUR")
+        except WorkflowTransitionError:
+            raise
+        except (OSError, ValueError, KeyError):
+            pass  # retain the original missing-pair result
+
+    if "TWD/EUR" in failed_pairs:
+        from etf_cockpit.data.ecb_fx import fetch_twd_eur_legs, retain_first_cbc_observation
+
+        start = next(day for day, window in pair_windows.items() if "TWD/EUR" in window)
+        try:
+            legs = fetch_twd_eur_legs(start=start, end=end_date)
+            if not legs.empty and validate_fx_rates(legs, source_name="cbc", provider_or_manual_source="cbc").ok:
+                legs = retain_first_cbc_observation(stored, legs)
+                fetched_parts.append(legs)
+                successful_template = successful_template or ProviderResult("cbc", "fx", "ok", "CBC and ECB cross-rate legs", legs)
+                failed_pairs.remove("TWD/EUR")
+        except WorkflowTransitionError:
+            raise
+        except (OSError, ValueError, KeyError, TypeError):
+            pass  # retain the original missing-pair result
+
     if fetched_parts and successful_template is not None:
         fetched = pd.concat(fetched_parts, ignore_index=True, sort=False)
         fetched_pairs = _fx_pair_series(fetched)
+        refreshed_pairs = set(fetched_pairs)
         fetched_dates = _fx_date_series(fetched)
         parts: list[pd.DataFrame] = []
         if not stored.empty:
             for pair in sorted(set(stored_pairs)):
                 old_rows = stored.loc[stored_pairs.eq(pair)].copy()
-                if pair not in pairs or pair in failed_pairs:
+                if pair not in refreshed_pairs:
                     parts.append(old_rows)
                     continue
                 replacement_dates = set(fetched_dates.loc[fetched_pairs.eq(pair)].dropna())
@@ -559,7 +598,7 @@ def _refresh_yfinance_fx(
         fx_result = dataclasses.replace(
             successful_template,
             status="ok",
-            message=f"Fetched and merged FX rates for {len(set(fetched_pairs))} pairs.",
+            message=f"Fetched and merged FX rates for {len(refreshed_pairs)} pairs.",
             data=merged,
         )
         try:

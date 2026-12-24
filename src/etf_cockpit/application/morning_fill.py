@@ -25,9 +25,7 @@ from etf_cockpit.portfolio.paper_bots_execution import (
     load_execution_config,
     pending_fill_instruments,
 )
-from etf_cockpit.portfolio.valuation import expected_session_dates
-
-BENCHMARK_CALENDAR = "XETR"  # the VWCE listing defines the sessions
+from etf_cockpit.portfolio.valuation import PAPER_BENCHMARK_CALENDAR as BENCHMARK_CALENDAR, expected_session_dates
 
 
 def _provider(root: Path) -> YFinanceProvider:

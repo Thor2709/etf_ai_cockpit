@@ -8,9 +8,31 @@ from types import SimpleNamespace
 import pandas as pd
 
 from etf_cockpit.application import data_readiness
+from etf_cockpit.data.universe_membership import import_licensed_history
 from etf_cockpit.portfolio import paper_bots_execution as execution
 from etf_cockpit.portfolio.paper_bots import run_paper_bots
 from etf_cockpit.portfolio.paper_bots_replay import run_historical_replay
+
+
+def test_replay_gate_uses_reconstructed_listing_evidence_only_when_requested(tmp_path: Path) -> None:
+    import_licensed_history(
+        [{
+            "scope": "listing:sp500:all",
+            "instrument_id": "HISTORICAL",
+            "valid_from": "2022-01-03",
+            "valid_to": "2022-12-30",
+            "snapshot_date": "2022-01-03",
+            "known_at": "2023-01-01T00:00:00Z",
+            "snapshot_complete": False,
+        }],
+        source="retained history fixture", licence_ref="fixture", root=tmp_path,
+    )
+    day = date(2022, 6, 30)
+    historical = data_readiness.load_inputs(tmp_path, reconstructed_prices=True)
+    forward = data_readiness.load_session_inputs(tmp_path, day)
+
+    assert historical.membership.snapshot(day, ["HISTORICAL"]).eligible_ids == ("HISTORICAL",)
+    assert forward.membership.snapshot(day, ["HISTORICAL"]).eligible_ids == ()
 
 
 def test_readiness_pass_is_not_autouse_and_absent_fixture_fails_closed(request, tmp_path: Path) -> None:

@@ -258,6 +258,7 @@ def prefer_ecb_rates(frame: pd.DataFrame) -> pd.DataFrame:
     Every FX writer applies this before it commits, so readers see one source per day and currency, each from its own
     ``available_at`` (ECB publish time, Yahoo close). Malformed frames pass unchanged; validation reports them.
     A replaced row stays in the snapshot of the previous store file; replays read the store as it is now.
+    When Yahoo and the CBC/ECB legs overlap for TWD, keep the route that became usable first.
     """
 
     date_column = _first_present(frame, DATE_COLUMNS)
@@ -270,7 +271,25 @@ def prefer_ecb_rates(frame: pd.DataFrame) -> pd.DataFrame:
     key = pd.to_datetime(frame[date_column], errors="coerce").dt.date.astype(str) + "|" + currency.fillna("")
     ecb = frame["source"].astype(str).eq(ECB_FX_SOURCE)
     covered = currency.notna() & ~ecb & key.isin(set(key[ecb & currency.notna()]))
-    return frame.loc[~covered]
+    keep = ~covered
+    direct = keep & frame["source"].eq("yfinance") & pairs.base_currency.eq("TWD") & pairs.quote_currency.eq("EUR")
+    cbc = keep & frame["source"].eq("cbc") & pairs.base_currency.eq("USD") & pairs.quote_currency.eq("TWD")
+    usd = keep & ecb & pairs.base_currency.eq("EUR") & pairs.quote_currency.eq("USD")
+    if direct.any() and cbc.any() and usd.any() and "ingested_at" in frame:
+        routes = frame.loc[direct | cbc | usd]
+        ingested = pd.to_datetime(routes["ingested_at"], errors="coerce", utc=True)
+        available, error = _effective_availability(routes, ingested)
+        if error is None and ingested.notna().all():
+            days = pd.to_datetime(routes[date_column], errors="coerce").dt.date
+            clocks = pd.DataFrame({"day": days, "source": routes["source"], "available": available})
+            if days.notna().all() and not clocks.duplicated(["day", "source"]).any():
+                times = clocks.pivot(index="day", columns="source", values="available").dropna()
+                cross_first = times["yfinance"].ge(times["cbc"]) & times["yfinance"].ge(times["ecb"])
+                direct_days = times.index[~cross_first]
+                cross_days = times.index[cross_first]
+                days = days.reindex(frame.index)
+                keep &= ~(direct & days.isin(cross_days)) & ~(cbc & days.isin(direct_days))
+    return frame.loc[keep]
 
 
 def merge_fx_rows(stored: pd.DataFrame, new: pd.DataFrame) -> pd.DataFrame:
@@ -1049,7 +1068,7 @@ def _parse_currency_pairs(frame: pd.DataFrame) -> _CurrencyPairs:
             if raw_explicit.isin(minor_codes).any():
                 has_minor_unit = True
             explicit = raw_explicit.str.upper()
-            if (explicit != parsed).any():
+            if (frame[field].notna() & explicit.ne(parsed)).any():
                 errors.append("FX rates contain contradictory pair and base/quote currency fields.")
                 break
     else:

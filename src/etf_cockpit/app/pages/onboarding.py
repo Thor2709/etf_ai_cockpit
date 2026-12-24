@@ -92,7 +92,20 @@ def onboarding_page(
         return lambda value: selected_values.__setitem__(key, value)
 
     selected_values["currency"] = profile.base_currency if profile else "EUR"
-    selected_values["scope"] = profile.asset_scope[0] if profile and profile.asset_scope else "stock+etf"
+    scope_choices = {
+        "stock": ("stock",),
+        "etf": ("etf",),
+        "fund": ("fund",),
+        "bond": ("bond",),
+        "stock+etf": ("stock", "etf"),
+        "all": ("stock", "etf", "fund", "bond"),
+    }
+    saved_scope = profile.asset_scope if profile else scope_choices["stock+etf"]
+    selected_values["scope"] = next(
+        (label for label, scope in scope_choices.items() if set(scope) == set(saved_scope)),
+        "+".join(saved_scope),
+    )
+    scope_choices[selected_values["scope"]] = saved_scope
     base_currency = Field(
         "Output currency",
         options=OUTPUT_CURRENCIES,
@@ -107,7 +120,7 @@ def onboarding_page(
     region = Field("Region", control=region_control, expand=True)
     asset_scope = Field(
         "Asset scope",
-        options=("stock", "etf", "fund", "bond", "stock+etf", "all"),
+        options=tuple(scope_choices),
         value=selected_values["scope"],
         on_change=remember("scope"),
         expand=True,
@@ -465,7 +478,7 @@ def onboarding_page(
         setup_profile = OnboardingProfile(
             selected_values["currency"],
             region_control.value or "",
-            (selected_values["scope"],),
+            scope_choices[selected_values["scope"]],
             selected_values["risk"],
             selected_values["horizon"],
             tuple(value.strip() for value in (tickers_control.value or "").split(",") if value.strip()),

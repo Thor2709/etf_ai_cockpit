@@ -10,7 +10,8 @@ Register the jobs with register_scheduled_refresh.ps1.
 param(
     [Parameter(Mandatory)][ValidateSet('Daily', 'Weekly', 'Fill')][string]$Job,
     [Parameter(Mandatory)][string]$Root,
-    [Parameter(Mandatory)][string]$Python
+    [Parameter(Mandatory)][string]$Python,
+    [switch]$IncludeSecEvidence
 )
 
 $env:CUDA_VISIBLE_DEVICES = '-1'   # an empty value deletes the variable and exposes the GPU
@@ -27,7 +28,8 @@ function Write-Log([string]$Text) { Add-Content -Path $log -Encoding UTF8 -Value
 function Add-LogLine($Line) { [IO.File]::AppendAllText($log, ('{0:s} {1}' -f (Get-Date), $Line) + "`r`n", [Text.Encoding]::UTF8) }
 
 $today = (Get-Date).Date
-$stamp = Join-Path $logDir 'weekly-fundamentals.ok'
+$fundamentalsStamp = Join-Path $logDir 'weekly-fundamentals.ok'
+$stamp = if ($IncludeSecEvidence) { Join-Path $logDir 'weekly-fundamentals-sec.ok' } else { $fundamentalsStamp }
 if ($Job -eq 'Weekly') {
     $saturday = $today.AddDays(-(([int]$today.DayOfWeek + 1) % 7))   # most recent Saturday, today included
     if (Test-Path $stamp) {
@@ -38,6 +40,7 @@ if ($Job -eq 'Weekly') {
         }
     }
     $arguments = @("$PSScriptRoot\refresh_stock_fundamentals.py", '--root', $Root)
+    if ($IncludeSecEvidence) { $arguments += '--include-sec-evidence' }
 } elseif ($Job -eq 'Fill') {
     $arguments = @("$PSScriptRoot\run_morning_fill.py", '--root', $Root)
 } else {
@@ -61,7 +64,11 @@ $started = Get-Date
 & $Python @arguments 2>&1 | ForEach-Object { Add-LogLine $_ }
 $code = $LASTEXITCODE
 Write-Log ('end {0} exit={1} duration={2:hh\:mm\:ss}' -f $Job, $code, ((Get-Date) - $started))
-if ($Job -eq 'Weekly' -and $code -eq 0) { Set-Content -Path $stamp -Value $today.ToString('yyyy-MM-dd') }
+if ($Job -eq 'Weekly' -and $code -eq 0) {
+    $completedDate = $today.ToString('yyyy-MM-dd')
+    Set-Content -Path $fundamentalsStamp -Value $completedDate
+    if ($IncludeSecEvidence) { Set-Content -Path $stamp -Value $completedDate }
+}
 if ($null -ne $mutex) { $mutex.ReleaseMutex() }
 if ($Job -eq 'Weekly') {
     # FRED vintages (context only) need no Yahoo mutex; the exit code is logged and never changes the job result

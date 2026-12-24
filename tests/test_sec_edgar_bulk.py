@@ -669,8 +669,9 @@ def test_dataset_policy_has_bounded_historical_submissions_headroom() -> None:
     facts = bulk._dataset_limits("companyfacts")
     submissions = bulk._dataset_limits("submissions")
     assert facts == (8 * 1024**3, 50_000, 32 * 1024**2)
-    assert submissions == (8 * 1024**3, 1_000_000, 256 * 1024**2)
-    assert submissions[1] > 781_211
+    assert submissions == (8 * 1024**3, 1_050_000, 256 * 1024**2)
+    assert submissions[1] >= 1_004_040  # SEC submissions ZIP acquired 2026-12-23
+    assert bulk._dataset_limits("nport_2026q3")[1] == 1_000_000
 
 @pytest.mark.parametrize("resumed", [False, True])
 def test_repeated_bulk_revalidation_preserves_acquisition_proof(tmp_path: Path, resumed: bool) -> None:

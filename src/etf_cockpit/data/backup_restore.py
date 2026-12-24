@@ -249,6 +249,11 @@ def validate_restore(
                     errors.append(consistency_error)
     except (OSError, zipfile.BadZipFile, json.JSONDecodeError, TypeError, ValueError, KeyError) as exc:
         errors.append(f"archive_invalid:{type(exc).__name__}")
+    writer_artifacts = {name for name in entries if _writer_artifact(name)}
+    if writer_artifacts:
+        excluded = tuple(sorted(set(excluded) | writer_artifacts))
+        entries = [name for name in entries if name not in writer_artifacts]
+        checksums = {name: checksum for name, checksum in checksums.items() if name not in writer_artifacts}
     return RestorePreview(Path(archive_path), not errors, tuple(sorted(set(entries))), tuple(errors), checksums, manifest_checksum, excluded)
 
 
@@ -347,6 +352,8 @@ def commit_incremental_restore(previews: list[RestorePreview] | tuple[RestorePre
                     return RestoreResult(Path(destination), 0, False, "incremental_base_manifest_mismatch")
                 for name in deleted_raw:
                     name = str(name)
+                    if _writer_artifact(name):
+                        continue
                     if name not in inventory:
                         return RestoreResult(Path(destination), 0, False, f"tombstone_outside_inventory:{name}")
                     inventory.discard(name)
@@ -522,7 +529,12 @@ def _collect_payloads(
     include_private: bool = False,
 ) -> tuple[dict[str, str], list[str], dict[str, bytes]]:
     found, skipped = _iter_files(paths)
-    files = sorted(found, key=lambda item: str(item))
+    files = []
+    for path in sorted(found, key=str):
+        if _writer_artifact(_archive_name(path)):
+            skipped.append(path)
+        else:
+            files.append(path)
     sqlite_mains = {
         path.resolve()
         for path in files
@@ -1105,6 +1117,15 @@ def _validate_config_consistency(
         payloads,
         Path(destination) if destination is not None else None,
         temp_parent=archive_parent,
+    )
+
+
+def _writer_artifact(name: str) -> bool:
+    """Writer state belongs to the destination's own transaction protocol."""
+    path = PurePosixPath(name.replace("\\", "/").casefold())
+    return (
+        path.name in {".atomic-write-group.guard", ".atomic-write-group.lock", "writer.guard"}
+        or ".atomic-transactions" in path.parts
     )
 
 

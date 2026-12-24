@@ -28,7 +28,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--thresholds", type=Path, default=None, help="thresholds file (default configs/data_readiness_v1.yaml)")
     parser.add_argument(
         "--reconstructed", action="store_true",
-        help="price availability by the historical replay rule (ADR-0003), as the replay gate applies it",
+        help="price and listing availability by the historical replay rules (ADR-0003)",
     )
     args = parser.parse_args(argv)
     if not args.root:

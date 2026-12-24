@@ -206,7 +206,11 @@ def _session_and_whole_reports(monkeypatch, root: Path):
                                 for key in ids])
     monkeypatch.setattr(readiness, "load_backfill_score_history", lambda *_args: history.copy())
     monkeypatch.setattr(readiness, "load_backfill_eligibility", lambda *_args: eligibility.copy())
-    monkeypatch.setattr(readiness.ListingHistory, "_listing_records", lambda *_args: listed_since(_SESSION_STOCKS))
+    monkeypatch.setattr(
+        readiness.ListingHistory,
+        "_listing_records",
+        lambda _root, *, reconstructed=False: listed_since(_SESSION_STOCKS),
+    )
     monkeypatch.setattr(readiness, "_SESSION_CHUNK_ROWS", 300)  # several month ranges
     thresholds = readiness.load_thresholds()
     whole = readiness.load_inputs(root)
@@ -240,7 +244,8 @@ def test_the_session_inputs_of_a_store_without_a_recent_or_visible_row_give_the_
     report, expected, inputs, whole, _calls = _session_and_whole_reports(monkeypatch, root)
 
     assert report == expected and report.format_text() == expected.format_text()
-    assert expected.interval["benchmark_sessions"].detail == "unavailable: no price session in the interval"  # prices usable
+    assert expected.interval["benchmark_sessions"].counts == {"sessions": 1, "benchmark_sessions": 0}
+    assert expected.interval["benchmark_sessions"].passed is False
     assert 0 < len(inputs.prices) < len(whole.prices) / 4
 
 

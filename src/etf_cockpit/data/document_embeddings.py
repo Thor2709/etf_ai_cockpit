@@ -116,6 +116,7 @@ def index_embeddings(path: Path) -> int:
 
 def dense_search(
     path: Path, query: str, *, as_of: str, limit: int = 10, chunker_version: str = chunk_store.CHUNKER_VERSION,
+    scope: chunk_store.FilingScope | None = None,
 ) -> dict[str, object]:
     """Cosine-ranked chunks known at ``as_of``; ``unavailable`` with the reason when any of them has no vector."""
 
@@ -126,11 +127,12 @@ def dense_search(
     except EmbeddingUnavailable as exc:
         return {"status": "unavailable", "reason": str(exc), "hits": []}
     with closing(_connect(path)) as connection:
+        selection, join, predicate, arguments = chunk_store._filing_search_sql(connection, scope, as_of)
         rows = connection.execute(
-            f"SELECT {', '.join('c.' + name for name in _HIT_FIELDS)}, e.vector FROM chunks c "
+            f"SELECT {', '.join('c.' + name for name in _HIT_FIELDS)}{selection}, e.vector FROM chunks c {join} "
             "LEFT JOIN chunk_embeddings e ON e.chunk_id = c.chunk_id AND e.index_version = ? AND e.model_revision = ? "
-            "WHERE c.known_at <= ? AND c.chunker_version = ?",
-            (INDEX_VERSION, _model_revision(), chunk_store._utc(as_of), chunker_version),
+            f"WHERE c.known_at <= ? AND c.chunker_version = ? {predicate}",
+            (INDEX_VERSION, _model_revision(), chunk_store._utc(as_of), chunker_version, *arguments),
         ).fetchall()
     if not rows:
         return {"status": "unavailable", "reason": "no chunks known at as_of", "hits": []}
@@ -144,7 +146,7 @@ def dense_search(
     query_vector = np.asarray(next(iter(embedder.query_embed(query))), dtype="<f4")
     scores = matrix @ query_vector / (np.linalg.norm(matrix, axis=1) * np.linalg.norm(query_vector))
     order = np.argsort(-scores, kind="stable")[:limit]
-    return {"status": "available", "reason": None, "hits": [dict(zip(_HIT_FIELDS, rows[i][:-1])) for i in order]}
+    return {"status": "available", "reason": None, "hits": [chunk_store._search_hit(rows[i][:-1]) for i in order]}
 
 
 def reciprocal_rank_fusion(rankings: Iterable[Sequence[str]], k: int = RRF_K) -> list[str]:
@@ -159,17 +161,23 @@ def reciprocal_rank_fusion(rankings: Iterable[Sequence[str]], k: int = RRF_K) ->
 
 def hybrid_search(
     path: Path, query: str, *, as_of: str, limit: int = 10, chunker_version: str = chunk_store.CHUNKER_VERSION,
+    scope: chunk_store.FilingScope | None = None,
 ) -> dict[str, object]:
     """Lexical and dense rankings fused by reciprocal-rank fusion; ``unavailable`` when either side is."""
 
     window = max(CANDIDATES, limit)
-    lexical: dict[str, Any] = chunk_store.search(path, query, as_of=as_of, limit=window, chunker_version=chunker_version)
-    dense: dict[str, Any] = dense_search(path, query, as_of=as_of, limit=window, chunker_version=chunker_version)
+    lexical: dict[str, Any] = chunk_store.search(path, query, as_of=as_of, limit=window, chunker_version=chunker_version, scope=scope)
+    if scope is not None and lexical["status"] != "available":
+        return lexical
+    dense: dict[str, Any] = dense_search(path, query, as_of=as_of, limit=window, chunker_version=chunker_version, scope=scope)
     for part in (lexical, dense):
         if part["status"] != "available":
             return {"status": "unavailable", "reason": part["reason"], "hits": []}
     by_id = {hit["chunk_id"]: hit for hit in [*dense["hits"], *lexical["hits"]]}
-    order = reciprocal_rank_fusion([[hit["chunk_id"] for hit in lexical["hits"]], [hit["chunk_id"] for hit in dense["hits"]]])
+    lexical_ids = [hit["chunk_id"] for hit in lexical["hits"]]
+    eligible = set(lexical_ids)
+    dense_ids = [hit["chunk_id"] for hit in dense["hits"] if scope is None or hit["chunk_id"] in eligible]
+    order = reciprocal_rank_fusion([lexical_ids, dense_ids])
     return {"status": "available", "reason": None, "hits": [by_id[chunk_id] for chunk_id in order[:limit]]}
 
 

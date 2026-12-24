@@ -28,6 +28,7 @@ from etf_cockpit.core.frame_signature import columns_key
 from etf_cockpit.core.pandas_values import aware_utc_timestamp_or_none
 from etf_cockpit.core.paths import ROOT
 from etf_cockpit.data import stock_fundamentals as store
+from etf_cockpit.data.import_pipeline import RECONSTRUCTED_PIT
 from etf_cockpit.data.validation import _business_days_between
 from etf_cockpit.data.stock_peer_picks import load_user_peers
 
@@ -297,6 +298,9 @@ def _valuation_price_cutoffs(frame: pd.DataFrame) -> pd.Series:
     """Apply the valuation day boundary and every recorded provenance cutoff."""
     days = frame["date"].dt.tz_localize(None)
     cutoffs = (days.dt.normalize() + pd.Timedelta(days=1)).dt.tz_localize("UTC")
+    if "pit_basis" in frame:
+        reconstructed = frame["pit_basis"].eq(RECONSTRUCTED_PIT).fillna(False)
+        cutoffs = cutoffs.where(~reconstructed, cutoffs - pd.Timedelta(seconds=1))
     for column in ("known_at", "available_at"):
         if column in frame:
             values = frame[column]

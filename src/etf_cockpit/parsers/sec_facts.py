@@ -479,6 +479,13 @@ def _statement_inventory_write_frame(source: RawDocument | Path, records: Iterab
     ], columns=["schema_version", "document_id", "instrument_id", "document_type", "path", "source_url", "source_authority", "as_of_date", "ingested_at", "checksum", "coverage_status", "fact_count", "mapped_fact_count", "source_ids", "mapping_warnings", "executable_authority"])
     existing = _existing_parquet(destination)
     if not existing.empty:
+        if isinstance(source, RawDocument) and source.document_type == "esef_report_package" and {
+            "document_id", "checksum", "ingested_at",
+        } <= set(existing.columns):
+            same_source = existing["document_id"].eq(frame.at[0, "document_id"]) & existing["checksum"].eq(checksum)
+            prior = existing.loc[same_source, "ingested_at"].dropna()
+            if not prior.empty and prior.iloc[0]:
+                frame.at[0, "ingested_at"] = prior.iloc[0]
         frame = pd.concat([existing, frame], ignore_index=True, sort=False)
     if not frame.empty:
         dedupe_columns = [column for column in ("document_id", "checksum") if column in frame.columns]

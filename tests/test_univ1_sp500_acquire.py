@@ -753,6 +753,34 @@ def test_ranged_inline_fallback_is_bounded_even_if_range_ignored(monkeypatch, tm
     assert all(p.suffix == ".json" for p in (layout.raw / "sec/covers").rglob("*") if p.is_file())
 
 
+@pytest.mark.parametrize("cached", [False, True])
+def test_cover_scan_accepts_submissions_index_larger_than_a_cover_document(monkeypatch, tmp_path, clock, cached):
+    layout = acq.Layout(tmp_path)
+    cik = "9000000001"
+    name = f"CIK{cik}.json"
+    url = acq.SUBMISSIONS.format(name=name)
+    payload = json.dumps({"cik": cik, "filings": {"recent": {}, "files": []}}).encode()
+    payload += b" " * acq.COVER_FILE_CAP
+    requests = []
+
+    def urlopen(request, **kwargs):
+        requests.append(request.full_url)
+        response = io.BytesIO(payload)
+        response.status, response.headers = 200, {}
+        return response
+
+    if cached:
+        acq.record(layout.subs / name, layout.subs_meta, payload, url=url)
+    monkeypatch.setattr(acq.urllib.request, "urlopen", urlopen)
+
+    result = acq.fetch_cover_issuer((cik, layout))
+
+    assert result["status"] == "ok"
+    assert result["bytes_downloaded"] == (0 if cached else len(payload))
+    assert requests == ([] if cached else [url])
+    assert (layout.subs / name).exists() is cached
+
+
 def test_cover_per_file_cap_records_reason_without_caching_oversize(monkeypatch, tmp_path, clock):
     layout = acq.Layout(tmp_path)
     cik = cached_cover_index(layout)

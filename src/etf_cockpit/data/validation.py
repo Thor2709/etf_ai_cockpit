@@ -67,8 +67,10 @@ def invalid_ohlc_mask(frame: pd.DataFrame) -> pd.Series:
         | (frame["high"] <= 0)
         | (frame["low"] <= 0)
         | (frame["high"] < frame["low"])
-        | (frame["high"] < frame[["open", "close"]].max(axis=1))
-        | (frame["low"] > frame[["open", "close"]].min(axis=1))
+        | (frame["high"] < frame["open"])
+        | (frame["high"] < frame["close"])
+        | (frame["low"] > frame["open"])
+        | (frame["low"] > frame["close"])
     )
 
 

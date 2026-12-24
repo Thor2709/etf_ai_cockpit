@@ -20,7 +20,7 @@ from etf_cockpit.core.file_guard import persistent_file_guard
 from etf_cockpit.core.workflow import PublicationScopeFactory, WorkflowTransitionError, publication_scope
 from etf_cockpit.data.bulk_cache import BulkCacheError, ContentAddressedCache
 from etf_cockpit.data.instrument_identity import CanonicalIdentity
-from etf_cockpit.data.sec_edgar_bulk import SecEdgarBulkError, _open_zipfile, _validate_zip_container, _is_reparse
+from etf_cockpit.data.sec_edgar_bulk import SEC_SUBMISSIONS_MAX_MEMBERS, SecEdgarBulkError, _open_zipfile, _validate_zip_container, _is_reparse
 from etf_cockpit.parsers.contracts import ParseWarning, RawDocument
 from etf_cockpit.parsers.sec_submissions import PARSER_NAME, PARSER_VERSION, SubmissionRecord, parse_submissions
 
@@ -31,7 +31,7 @@ MAX_SOURCE_BYTES = 8 * 1024 * 1024 * 1024
 MAX_MEMBER_BYTES = 256 * 1024 * 1024
 MAX_SELECTED_BYTES = 512 * 1024 * 1024
 MAX_COMPRESSION_RATIO = 200.0
-MAX_MEMBERS = 1_000_000
+MAX_MEMBERS = SEC_SUBMISSIONS_MAX_MEMBERS
 MANIFEST_SCHEMA = "sec_submissions_import.v2"
 MAX_MANIFEST_BYTES = 16 * 1024 * 1024
 

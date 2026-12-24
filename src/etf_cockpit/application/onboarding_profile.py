@@ -740,20 +740,6 @@ def _merge_records(
                     "ambiguous onboarding identity replacement: "
                     + ", ".join(sorted({existing.instrument_id for existing in matches}, key=str.casefold))
                 )
-            if (
-                record.group == _ONBOARDING_WATCHLIST_GROUP
-                and record.isin_status.strip().casefold() != "verified"
-            ):
-                verified_same_id = [
-                    existing
-                    for existing in matches
-                    if existing.instrument_id.strip().casefold() == record.instrument_id.strip().casefold()
-                    and existing.isin_status.strip().casefold() == "verified"
-                    and is_valid_isin(existing.isin)
-                ]
-                if verified_same_id:
-                    # Reuse the verified record; the output currency is a user setting, not instrument metadata.
-                    continue
             replacement_ids = {
                 id(existing)
                 for existing in matches
@@ -761,6 +747,18 @@ def _merge_records(
                 or existing.tier.strip().casefold() == record.tier.strip().casefold()
                 or not allow_cross_tier_duplicates
             }
+            if (
+                record.group == _ONBOARDING_WATCHLIST_GROUP
+                and record.isin_status.strip().casefold() != "verified"
+                and any(
+                    id(existing) in replacement_ids
+                    and existing.isin_status.strip().casefold() == "verified"
+                    and is_valid_isin(existing.isin)
+                    for existing in matches
+                )
+            ):
+                # A watchlist ticker can refer to a verified record with a different canonical ID.
+                continue
             merged = [existing for existing in merged if id(existing) not in replacement_ids]
             merged.append(record)
     return tuple(sorted(merged, key=lambda record: record.instrument_id.casefold()))

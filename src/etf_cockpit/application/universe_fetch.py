@@ -39,7 +39,7 @@ from etf_cockpit.core.file_guard import persistent_file_guard
 from etf_cockpit.core.http_fetch import requests_get_checked, same_host_https
 from etf_cockpit.core.session_log import redact_text
 from etf_cockpit.data.duckdb_store import load_prices, price_store_exists
-from etf_cockpit.data.fx_data import validate_fx_rates
+from etf_cockpit.data.fx_data import prefer_ecb_rates, validate_fx_rates
 from etf_cockpit.data.import_pipeline import (
     _json_validator,
     _parquet_bytes,
@@ -52,6 +52,9 @@ from etf_cockpit.data.providers import ProviderResult
 from etf_cockpit.data.universe_store import load_universe
 from etf_cockpit.data.validation import validate_prices
 from etf_cockpit.data.yfinance_provider import YahooRateLimited, _refused
+
+_CENTRAL_BANK_FX_LEGS = {"IDR/EUR": {"EUR/IDR": "ecb"}, "TWD/EUR": {"USD/TWD": "cbc", "EUR/USD": "ecb"}}
+_CENTRAL_BANK_FX_MAX_BYTES = 50_000_000  # same cap as the scheduled central-bank transport
 
 
 @dataclass(frozen=True)
@@ -204,12 +207,21 @@ class SharedHostLimiter:
         raise RuntimeError("HTTP 429: retry budget exhausted; host cooldown retained")
 
 
-def _http_get(limiter: SharedHostLimiter, url: str, **kwargs):
+def _http_get(limiter: SharedHostLimiter, url: str, *, get=None, **kwargs):
+    get = get or requests.get
+
     def get_one(target, **arguments):
-        return limiter.request(lambda: requests.get(target, **arguments), target)
+        return limiter.request(lambda: get(target, **arguments), target)
 
     kwargs.pop("allow_redirects", None)
     return requests_get_checked(get_one, url, allowed=same_host_https(url), **kwargs)
+
+
+class _StreamingSession(requests.Session):
+    def get_redirect_target(self, response):
+        # Requests normally consumes a redirect body to prepare Response.next, even with allow_redirects=False.
+        # The checked GET owns redirect handling for this session.
+        return None
 
 
 def _yahoo_session(limiter: SharedHostLimiter):
@@ -334,6 +346,35 @@ class ProviderChain:
                 attempts.append({"provider": name, "status": "missing", "reason": reason})
         if any(reason.endswith(": corporate_action_columns_missing") for reason in reasons):
             raise ProviderFetchError("corporate_action_columns_missing", attempts)
+        if item.kind == "fx" and item.identifier in _CENTRAL_BANK_FX_LEGS:
+            from etf_cockpit.data.ecb_fx import fetch_ecb_fx, fetch_twd_eur_legs
+
+            def central_bank_bytes(url: str) -> bytes:
+                with _StreamingSession() as session, _http_get(
+                    self.limiter, url, get=session.get, headers={"User-Agent": "ETF AI Evidence Cockpit/1.0"},
+                    timeout=30, stream=True,
+                ) as response:
+                    response.raise_for_status()
+                    payload = bytearray()
+                    for chunk in response.iter_content(chunk_size=64 * 1024):
+                        if len(payload) + len(chunk) > _CENTRAL_BANK_FX_MAX_BYTES:
+                            raise ValueError("response too large")
+                        payload.extend(chunk)
+                    return bytes(payload)
+
+            name = "ecb" if item.identifier == "IDR/EUR" else "cbc/ecb"
+            try:
+                if item.identifier == "IDR/EUR":
+                    frame = fetch_ecb_fx(["IDR"], start=start, transport=central_bank_bytes)
+                else:
+                    frame = fetch_twd_eur_legs(start=start, end=end + timedelta(days=1), transport=central_bank_bytes)
+                frame = _validate_frame(frame, item, start, end)
+                frame.attrs["provider_attempts"] = [*attempts, {"provider": name, "status": "accepted"}]
+                return frame
+            except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
+                reason = redact_text(str(exc))
+                reasons.append(f"{name}: {reason}")
+                attempts.append({"provider": name, "status": "missing", "reason": reason})
         raise ProviderFetchError("; ".join(reasons) or "no enabled provider", attempts)
 
 
@@ -427,7 +468,7 @@ def _validate_frame(frame: pd.DataFrame, item: FetchItem, start: date, end: date
     for column in ("fetched_at", "ingested_at", "available_at"):
         if column in frame and pd.to_datetime(frame[column], utc=True, errors="coerce").isna().any():
             raise ValueError(f"invalid {column}")
-    if frame.duplicated(["date" if item.kind == "prices" else "as_of_date"]).any():
+    if item.kind == "prices" and frame["date"].duplicated().any():
         raise ValueError("provider returned duplicate dates")
     if item.kind == "prices":
         _require_action_columns(frame)
@@ -454,14 +495,22 @@ def _validate_frame(frame: pd.DataFrame, item: FetchItem, start: date, end: date
         result = validate_fx_rates(frame, today=end)
         if not result.ok:
             raise ValueError("; ".join(result.errors))
-        if not result.frame["pair"].eq(item.identifier).all():
-            raise ValueError("provider returned the wrong FX pair")
+        direct = result.frame["pair"].eq(item.identifier)
+        if not direct.all():
+            expected = _CENTRAL_BANK_FX_LEGS.get(item.identifier, {})
+            native = result.frame.loc[~direct]
+            seen = set(zip(native["pair"], native["source"]))
+            complete_legs = native.groupby("as_of_date")["pair"].nunique().eq(len(expected)).all()
+            overlaps_direct = native["as_of_date"].isin(result.frame.loc[direct, "as_of_date"]).any()
+            if seen != set(expected.items()) or not complete_legs or overlaps_direct:
+                raise ValueError("provider returned the wrong FX pair or incomplete native legs")
         # The validator normalizes rates but intentionally projects its schema.
         # Keep source identifiers and actual fetch timestamps alongside it.
         frame = frame.reset_index(drop=True)
         for column in result.frame:
             frame[column] = result.frame[column].to_numpy()
-    return frame.sort_values("date" if item.kind == "prices" else "as_of_date").reset_index(drop=True)
+    columns = ["date"] if item.kind == "prices" else ["as_of_date", "pair"]
+    return frame.sort_values(columns).reset_index(drop=True)
 
 
 def _stamp(frame: pd.DataFrame, item: FetchItem) -> pd.DataFrame:
@@ -504,7 +553,21 @@ def _coverage_groups(frames):
 
 def _stored_item(groups, item):
     group = groups[item.kind]
-    return group.get_group(item.identifier) if group is not None and item.identifier in group.indices else pd.DataFrame()
+    if group is None:
+        return pd.DataFrame()
+    direct = group.get_group(item.identifier) if item.identifier in group.indices else pd.DataFrame()
+    expected = _CENTRAL_BANK_FX_LEGS.get(item.identifier) if item.kind == "fx" else None
+    if not expected or not expected.keys() <= group.indices.keys():
+        return direct
+    legs = []
+    for pair, source in expected.items():
+        frame = group.get_group(pair)
+        legs.append(frame.loc[frame["source"].eq(source)])
+    common_days = set.intersection(*(set(pd.to_datetime(leg["as_of_date"]).dt.date) for leg in legs))
+    if not direct.empty:
+        common_days.difference_update(pd.to_datetime(direct["as_of_date"]).dt.date)
+    cross = [leg.loc[pd.to_datetime(leg["as_of_date"]).dt.date.isin(common_days)] for leg in legs]
+    return pd.concat([direct, *cross], ignore_index=True)
 
 
 def _limiter(options: FetchOptions) -> SharedHostLimiter:
@@ -632,6 +695,11 @@ def promote_staging(options: FetchOptions, rows: list[dict], items: list[FetchIt
             if not batches:
                 continue
             incoming = pd.concat(batches, ignore_index=True)
+            if kind == "fx":
+                from etf_cockpit.data.ecb_fx import retain_first_cbc_observation
+
+                stored = _read(fx_path)
+                incoming = retain_first_cbc_observation(stored, incoming)
             raw_checksum = sha256_dataframe(incoming)
             provenance = {"raw_checksum": raw_checksum, "universe_revision": revision, "execution_allowed": False,
                           "sources": sorted(incoming["source"].astype(str).unique().tolist()),
@@ -646,10 +714,14 @@ def promote_staging(options: FetchOptions, rows: list[dict], items: list[FetchIt
                                       "from stamp_price_availability (C1)"}, sort_keys=True),
                 ))
                 continue
-            stored = _read(fx_path)
             combined = pd.concat([stored, incoming], ignore_index=True) if not stored.empty else incoming
             combined["as_of_date"] = pd.to_datetime(combined["as_of_date"])
-            combined = combined.drop_duplicates(["pair", "as_of_date"], keep="last").sort_values(["pair", "as_of_date"]).reset_index(drop=True)
+            combined = prefer_ecb_rates(combined.drop_duplicates(["pair", "as_of_date"], keep="last"))
+            combined = combined.sort_values(["pair", "as_of_date"]).reset_index(drop=True)
+            validation = validate_fx_rates(combined)
+            if not validation.ok:
+                raise ValueError("; ".join(validation.errors))
+            combined[["base_currency", "quote_currency"]] = validation.frame[["base_currency", "quote_currency"]]
             payload = _parquet_bytes(combined)
             checksum = sha256_dataframe(combined)
             snapshot_dir = f"data/snapshots/{kind}"

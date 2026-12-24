@@ -48,7 +48,7 @@ parsers = [
   "pdfplumber>=0.11.9,<0.12",
   "defusedxml>=0.7.1,<0.8",
   "feedparser>=6.0.11,<7",
-  "pypdf>=7.1.0,<8"
+  "pypdf>=7.2.0,<8"
 ]
 quant = [
   # Keep in step with requirements-quant.txt; install with -c requirements-release.txt.

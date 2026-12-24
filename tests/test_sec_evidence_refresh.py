@@ -265,15 +265,112 @@ def test_int18_a_failed_8k_is_retried_and_its_release_time_is_then_recorded_as_a
     documents[EIGHT_K_URL + ":down"] = documents.pop(EIGHT_K_URL)  # the SEC refuses the 8-K once (404)
     failed = ser.refresh_sec_evidence(config, root=tmp_path, provider=provider, now=later)
     assert ACC_8K in failed["reasons"]["ZZA"] and announcement()[0] == "unavailable"
+    assert failed["incomplete"] is True
 
     documents[EIGHT_K_URL] = documents.pop(EIGHT_K_URL + ":down")
-    ser.refresh_sec_evidence(config, root=tmp_path, provider=provider, now=later)
+    recovered = ser.refresh_sec_evidence(config, root=tmp_path, provider=provider, now=later)
+    assert recovered["incomplete"] is False
     announced, available_at = announcement()
     assert announced == "2026-07-30T20:05:00+00:00" and datetime.fromisoformat(available_at) == later  # no look-back
 
     parsed = _count_8k_parses(monkeypatch)
     ser.refresh_sec_evidence(config, root=tmp_path, provider=provider, now=later)
     assert ACC_8K not in parsed and announcement()[0] == announced
+
+
+@pytest.mark.parametrize(("gap", "reason"), [
+    ("download", f"8-K {ACC_8K}: OSError: filing download failed"),
+    ("cik", "no SEC CIK resolved"),
+    ("country", "issuer country unavailable"),
+    ("8-k", f"8-K {ACC_8K}: no acceptance time"),
+    ("form4", f"Form 4 {ACC_F4}: no acceptance time"),
+])
+def test_weekly_stamp_waits_for_requested_sec_filings(tmp_path: Path, monkeypatch, gap, reason) -> None:
+    import shutil
+    import subprocess
+    import sys
+    from textwrap import dedent
+
+    from tests.test_scheduled_refresh_runner import RUNNER
+
+    if sys.platform != "win32" or shutil.which("powershell.exe") is None:
+        pytest.skip("requires Windows PowerShell")
+    pytest.importorskip("edgar")
+
+    repo = RUNNER.parent.parent
+    monkeypatch.setenv("PYTHONPATH", f"{repo / 'src'};{repo}")
+    monkeypatch.setenv("ETF_TEST_SEC_GAP", gap)
+    scripts, root = tmp_path / "scripts", tmp_path / "data"
+    scripts.mkdir()
+    runner = RUNNER.read_text(encoding="utf-8").replace(
+        r"Global\ETF-Cockpit-Data-Jobs", f"ETF-Cockpit-Test-{tmp_path.name}",
+    )
+    (scripts / RUNNER.name).write_text(runner, encoding="utf-8")
+    for name in ("refresh_macro.py", "sparebank_refresh.py"):
+        (scripts / name).write_text("raise SystemExit(0)\n", encoding="utf-8")
+    (scripts / "refresh_stock_fundamentals.py").write_text(dedent("""\
+        import json
+        import os
+        from pathlib import Path
+        from unittest.mock import patch
+
+        from scripts import refresh_stock_fundamentals as script
+        from tests.test_sec_evidence_refresh import ACC_F4, ACC_8K, NOW, SUBMISSIONS_URL, _filing_documents, _setup, ser
+
+        root = Path(os.environ["ETF_COCKPIT_ROOT"])
+        gap = None if (root / "service-restored").exists() else os.environ["ETF_TEST_SEC_GAP"]
+        documents = _filing_documents()
+        if gap in ("8-k", "form4"):
+            submissions = json.loads(documents[SUBMISSIONS_URL])
+            recent = submissions["filings"]["recent"]
+            if gap == "8-k":
+                recent["acceptanceDateTime"][recent["accessionNumber"].index(ACC_8K)] = ""
+            else:
+                for name, value in {
+                    "accessionNumber": ACC_F4, "form": "4", "filingDate": "2026-08-13",
+                    "acceptanceDateTime": "", "items": "", "primaryDocument": "form4.xml",
+                }.items():
+                    recent[name].append(value)
+            documents[SUBMISSIONS_URL] = json.dumps(submissions).encode()
+        config, _, provider = _setup(root, documents)
+        if gap in ("cik", "country"):
+            snapshots = ser.sf.read_snapshots(root)
+            snapshots.loc[snapshots["instrument_id"].eq("ZZA"), gap] = None
+            snapshots.to_parquet(ser.sf.store_paths(root)["snapshots"])
+        refresh = ser.refresh_sec_evidence
+        failure = OSError("filing download failed") if gap == "download" else None
+        with (
+            patch("etf_cockpit.core.config.load_config", return_value=config),
+            patch("etf_cockpit.application.stock_service.refresh_universe_stock_fundamentals") as stocks,
+            patch("etf_cockpit.application.data_service.DataService.refresh_reference_data", return_value=[]),
+            patch("etf_cockpit.data.sec_balance_face.refresh_balance_faces", return_value=0),
+            patch("etf_cockpit.data.sec_balance_face.refresh_cover_shares", return_value=0),
+            patch.object(ser, "sec_provider", return_value=provider),
+            patch.object(ser, "fetch_8k", wraps=ser.fetch_8k, side_effect=failure),
+            patch.object(ser, "refresh_sec_evidence", side_effect=lambda *a, **kw: refresh(*a, root=root, now=NOW, **kw)),
+        ):
+            stocks.return_value.heavy_failure = False
+            raise SystemExit(script.main())
+        """), encoding="utf-8")
+
+    command = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(scripts / RUNNER.name),
+               "-Job", "Weekly", "-Root", str(root), "-Python", sys.executable, "-IncludeSecEvidence"]
+    logs = root / "logs" / "scheduled"
+    stamp = logs / "weekly-fundamentals.ok"
+    sec_stamp = logs / "weekly-fundamentals-sec.ok"
+    assert subprocess.run(command[:-1], timeout=60, check=False).returncode == 0
+    assert stamp.is_file() and not sec_stamp.exists()
+
+    assert subprocess.run(command, timeout=60, check=False).returncode == 1
+    assert any(
+        reason in log.read_text(encoding="utf-8-sig")
+        for log in logs.glob("Weekly-*.log")
+    )
+    assert stamp.is_file() and not sec_stamp.exists()
+
+    (root / "service-restored").touch()
+    assert subprocess.run(command, timeout=60, check=False).returncode == 0
+    assert stamp.is_file() and sec_stamp.is_file()
 
 
 def test_only_an_item_202_8k_filed_in_the_last_120_days_is_fetched(tmp_path: Path, monkeypatch) -> None:
